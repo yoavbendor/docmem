@@ -70,14 +70,19 @@ class Site:
                 else sources.fetch(f"{self.api}?{body}", opener=self.opener)
             )
             if raw is None:
-                raise SystemExit(f"docmem: no MediaWiki API at {self.api}")
+                raise sources.SourceUnavailable(f"docmem: no MediaWiki API at {self.api}")
             data = json.loads(raw)
             err = data.get("error") or {}
             if err.get("code") == "maxlag" and attempt < sources.TRIES - 1:
                 time.sleep(MAXLAG)
                 continue
+            if (err.get("code") == "upstream_error"
+                    and urllib.parse.urlsplit(self.api).hostname in ("127.0.0.1", "localhost", "::1")
+                    and attempt < sources.TRIES - 1):
+                time.sleep(2**attempt)
+                continue
             if err:
-                raise SystemExit(
+                raise sources.SourceUnavailable(
                     f"docmem: {self.api} answered {err.get('code')}: {err.get('info')}"
                 )
             return data

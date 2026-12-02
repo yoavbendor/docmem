@@ -3,8 +3,8 @@
 #   export DOCMEM_DECIDER_URL=https://<resource>.cognitiveservices.azure.com   # Foundry resource endpoint
 #   export DOCMEM_DECIDER_KEY=<api key>      # or: export DOCMEM_DECIDER_AUTH=entra  (needs: uv pip install azure-identity)
 #   export DOCMEM_DECIDER_MODEL=<deployment name of Microsoft-Decision-1>
-#   bash apps/docmem/tools/work/run_eval.sh            # all tasks (about 1,060 decisions)
-#   QUICK=20 bash apps/docmem/tools/work/run_eval.sh   # first 20 items per task, to try it out
+#   bash tools/work/run_eval.sh            # all tasks (about 1,060 decisions)
+#   QUICK=20 bash tools/work/run_eval.sh   # first 20 items per task, to try it out
 # Output: $DBENCH_SCRATCH (default ./dbench_work) and the paste-back report docmem_work_report.md.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

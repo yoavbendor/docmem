@@ -10,7 +10,26 @@ import re
 import cognee_egress
 
 
-def openai_client(api_base: str, api_key: str | None, role: str):
+def api_token(api_key: str | None, auth: str | None = None) -> str:
+    """Resolve the configured API token without persisting it."""
+    mode = auth if auth is not None else os.environ.get("DOCMEM_AUTH")
+    if mode == "token-cmd":
+        import shlex
+        import subprocess
+
+        cmd = os.environ.get("DOCMEM_TOKEN_CMD")
+        if not cmd:
+            raise SystemExit("docmem: DOCMEM_AUTH=token-cmd requires DOCMEM_TOKEN_CMD")
+        token = subprocess.check_output(shlex.split(cmd), text=True).strip()
+        if not token:
+            raise SystemExit("docmem: DOCMEM_TOKEN_CMD returned an empty token")
+        return token
+    if mode == "local":
+        return "none"
+    return api_key or os.environ.get("DOCMEM_API_KEY") or "none"
+
+
+def openai_client(api_base: str, api_key: str | None, role: str, auth: str | None = None):
     """An OpenAI client for ``api_base``, checked against the egress policy under ``role``."""
     from openai import OpenAI
 
@@ -23,28 +42,41 @@ def openai_client(api_base: str, api_key: str | None, role: str):
         if not os.path.isfile(ca_bundle):
             raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
         http_client = httpx.Client(verify=ca_bundle)
-    return OpenAI(base_url=api_base, api_key=api_key or os.environ.get("DOCMEM_API_KEY") or "none",
+    return OpenAI(base_url=api_base, api_key=api_token(api_key, auth=auth),
                   http_client=http_client)
 
 
 class Chat:
-    def __init__(self, api_base=None, api_key=None, model=None):
+    def __init__(self, api_base=None, api_key=None, model=None, auth=None):
         self.api_base = api_base or os.environ.get("DOCMEM_API_BASE")
         self.model = model or os.environ.get("DOCMEM_MODEL")
         if not self.api_base or not self.model:
             raise SystemExit("docmem: answering needs --api-base and --model (or DOCMEM_API_BASE, DOCMEM_MODEL)")
-        self.client = openai_client(self.api_base, api_key, role="llm")
+        self.client = openai_client(self.api_base, api_key, role="llm", auth=auth)
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
     def complete(self, system: str, user: str, max_tokens: int = 600) -> str:
-        r = self.client.chat.completions.create(
-            model=self.model, temperature=0, max_tokens=max_tokens,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+        from openai import BadRequestError
+
+        try:
+            r = self.client.chat.completions.create(
+                model=self.model, temperature=0, max_tokens=max_tokens,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+        except BadRequestError as e:
+            message = str(e)
+            if 'maximum context length' in message.lower() or 'context_length_exceeded' in message.lower():
+                raise SystemExit(f"docmem: answer exceeds the model context: {message}\n"
+                                 "Use fewer passages with -k, or increase the local server context. "
+                                 "Fewer passages can miss relevant evidence.") from None
+            raise
         self.usage["calls"] += 1
         if r.usage:
             self.usage["prompt_tokens"] += r.usage.prompt_tokens or 0
             self.usage["completion_tokens"] += r.usage.completion_tokens or 0
-        return (r.choices[0].message.content or "").strip()
+        text = (r.choices[0].message.content or "").strip()
+        if not text:
+            raise ValueError(f"the model returned an empty answer (finish reason: {r.choices[0].finish_reason})")
+        return text
 
     def complete_json(self, system: str, user: str, max_tokens: int = 400):
         text = self.complete(system, user, max_tokens)

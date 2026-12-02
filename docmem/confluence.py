@@ -58,7 +58,7 @@ def _headers(url: str) -> dict:
         )
     token = os.environ.get("DOCMEM_CONFLUENCE_TOKEN")
     if not token:
-        raise SystemExit(
+        raise sources.SourceUnavailable(
             "docmem: set DOCMEM_CONFLUENCE_TOKEN (a personal access token; with "
             "DOCMEM_CONFLUENCE_USER, a Cloud API token)"
         )
@@ -76,7 +76,7 @@ def get(url: str) -> dict | None:
         body = sources.fetch(url, _headers(url))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise SystemExit(
+            raise sources.SourceUnavailable(
                 f"docmem: Confluence refused {url} (HTTP {e.code}): check DOCMEM_CONFLUENCE_TOKEN"
                 f"{' and DOCMEM_CONFLUENCE_USER' if os.environ.get('DOCMEM_CONFLUENCE_USER') else ''}"
                 f" and the token's access to the space"

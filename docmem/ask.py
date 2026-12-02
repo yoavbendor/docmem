@@ -13,8 +13,9 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import store
+from . import sources, store
 from .decide import DeciderError, DeciderResponseError
 
 ANSWER_SYSTEM = (
@@ -32,6 +33,18 @@ ANSWER_SYSTEM_HOPS = (
     "that fact>', and nothing else. Otherwise answer. Reply 'NOT FOUND:' and one sentence only if the "
     "excerpts clearly do not cover it. Do not use outside knowledge.")
 
+DILIGENT_SYSTEM = (
+    "Answer only from the numbered excerpts. Cite the supporting excerpt for each factual claim. "
+    "Distinguish facts from inferences, identify disagreements between sources, and explicitly say "
+    "when evidence is missing or insufficient to establish that a list is complete. "
+    "Do not use outside knowledge. If the excerpts cannot answer, say NOT FOUND."
+)
+DILIGENT_SYSTEM_HOPS = DILIGENT_SYSTEM + (
+    " Before answering, consider whether the question requires facts from another page, "
+    "a referenced document, or missing parts of a list. If further evidence is needed, reply ONLY "
+    "with one or two lines of SEARCH: followed by a focused query. Otherwise answer."
+)
+
 RERANK_SYSTEM = (
     "You rank document excerpts by how well they answer a question. Reply with JSON only: "
     '{"scores": [s1, s2, ...]}, one integer per excerpt in order, 0 = irrelevant, 1 = related, '
@@ -41,11 +54,14 @@ RERANK_SYSTEM = (
 async def retrieve(question: str, k: int, candidates: int | None = None):
     """The nearest passages: [{rank, distance, uri, path, offset, length, line, end_line, sha256, ...}]."""
     graph, vector = await store.engines()
-    t = time.time()
-    results = await vector.search(store.PASSAGES, query_text=question, limit=candidates or k)
-    t_vec = time.time() - t
+    t = time.perf_counter()
+    query_vector = (await vector.embed_text([question]))[0]
+    t_embed = time.perf_counter()
+    results = await vector.search(store.PASSAGES, query_vector=query_vector, limit=candidates or k)
+    t_vec = time.perf_counter()
     ids = [str(r.id) for r in results]
     nodes = {n["id"]: store.node_props(n) for n in await graph.get_nodes(ids)}
+    t_nodes = time.perf_counter()
     hits = []
     for r in results:
         n = nodes.get(str(r.id))
@@ -57,7 +73,11 @@ async def retrieve(question: str, k: int, candidates: int | None = None):
     for i, h in enumerate(hits, 1):
         h["rank"] = i
         h["uri"] = h.pop("name")
-    return hits, {"vector_ms": round(t_vec * 1000, 1), "total_ms": round((time.time() - t) * 1000, 1)}
+    return hits, {"vector_ms": round((t_vec - t) * 1000, 1),
+                  "embed_ms": round((t_embed - t) * 1000, 1),
+                  "lance_search_ms": round((t_vec - t_embed) * 1000, 1),
+                  "graph_lookup_ms": round((t_nodes - t_vec) * 1000, 1),
+                  "total_ms": round((time.perf_counter() - t) * 1000, 1)}
 
 
 def span(h, offset, length, sha256=None):
@@ -580,27 +600,91 @@ async def link_notes(hits) -> list[str]:
 
 
 async def notes_for(hits, a):
-    """--link-notes: the notes for the excerpts the model will see (stale ones are not shown)."""
-    return await link_notes([h for h in hits if h["status"] == "ok"]) if a.link_notes else None
+    """Navigation hints only; never treat inferred relationships as source evidence."""
+    notes = await link_notes(hits) if a.link_notes and all(h["status"] == "ok" for h in hits) else []
+    if getattr(a, 'agent_links', False):
+        from .relationships import list_assertions
+
+        graph, _ = await store.engines()
+        ids = [h['id'] for h in hits if h.get('status') == 'ok' and h.get('id')]
+        targets = {dst for _, dst, _, _ in graph.edges(rels=['links_to'], src=ids)} if ids else set()
+        for claim in await list_assertions(graph, node_ids=set(ids) | targets):
+            if claim['status'] != 'candidate' or not (claim['support_sources'] or claim['dispute_sources']):
+                continue
+            subject = claim['subject'].get('name', claim['subject_id'])
+            obj = claim['object'].get('name', claim['object_id'])
+            direction = '<->' if claim['bidirectional'] else '->'
+            notes.append(f"Candidate only: {subject} {direction} {obj}; relation={claim['predicate']}; "
+                         f"scope={claim['scope'] or 'unspecified'}; support agents={claim['support_agents']}, "
+                         f"sources={claim['support_sources']}, vision agents={claim['support_vision_agents']}; "
+                         f"dispute agents={claim['dispute_agents']}. "
+                         f"Assertion ID: {claim['id']}.")
+    return notes or None
 
 
-def read_hits(hits, context: str, max_bytes: int):
+def source_kind(hit):
+    uri = hit['uri']
+    host = (urlsplit(uri).hostname or '').lower()
+    if uri.startswith('file:'):
+        return 'local_file'
+    if host in ('127.0.0.1', 'localhost', '::1'):
+        title = hit.get('path', '').split(' › ', 1)[0]
+        if title.startswith('SharePoint/'):
+            return 'bridge_sharepoint'
+        if title.startswith(('Polarion/', 'PolarionItem/')):
+            return 'bridge_polarion'
+        if title.startswith('File:'):
+            return 'bridge_published_media'
+        return 'bridge_other'
+    if '/spaces/' in uri and '/pages/' in uri:
+        return 'confluence'
+    return 'other_web'
+
+
+def read_hits(hits, context: str, max_bytes: int, timings=None):
     """Attach each hit's text. context "section" reads the enclosing section instead of the passage
     (once per section), cut at max_bytes."""
     seen = set()
+    failures = {}
+    vision_by_document = {}
     out = []
     for h in hits:
-        if context == "section":
-            sec = (h["uri"], h["section_offset"])
-            if sec in seen:
-                continue
-            seen.add(sec)
-            text, status = span(h, h["section_offset"], min(h["section_length"], max_bytes))
-            # the section's bytes are not hashed; the passage's are, so check the passage
-            _, status = span(h, h["offset"], h["length"], h["sha256"])
-        else:
-            text, status = span(h, h["offset"], h["length"], h["sha256"])
-        out.append({**h, "text": text, "status": status})
+        started = time.perf_counter()
+        if h['uri'] in failures:
+            out.append({**h, 'text': '', 'status': 'unavailable', 'error': failures[h['uri']]})
+            if timings is not None:
+                timings.append({'source': source_kind(h), 'uri': h['uri'], 'seconds': 0.0, 'status': 'unavailable'})
+            continue
+        try:
+            if context == "section":
+                sec = (h["uri"], h["section_offset"])
+                if sec in seen:
+                    continue
+                seen.add(sec)
+                text, status = span(h, h["section_offset"], min(h["section_length"], max_bytes))
+                if status == "ok":
+                    _, status = span(h, h["offset"], h["length"], h["sha256"])
+            else:
+                text, status = span(h, h["offset"], h["length"], h["sha256"])
+            generated = 'AI-generated description' in h.get('path', '')
+            if status == 'ok' and h['uri'].startswith('docmem-docx://'):
+                key = (h['uri'], h.get('doc_sha256'))
+                if key not in vision_by_document:
+                    from .docx_pdf import read_markdown
+                    from .units import vision_ranges
+                    raw, raw_status = read_markdown(*key)
+                    if raw_status != 'ok':
+                        raise sources.SourceUnavailable('DOCX vision provenance is unavailable')
+                    vision_by_document[key] = vision_ranges(raw)
+                generated = any(start <= h['offset'] < end for start, end in vision_by_document[key])
+            out.append({**h, "text": text, "status": status,
+                        **({'origin': 'generated_vision'} if generated and status == 'ok' else {})})
+        except (sources.SourceUnavailable, OSError) as e:
+            failures[h['uri']] = str(e)
+            out.append({**h, "text": "", "status": "unavailable", "error": str(e)})
+        if timings is not None:
+            timings.append({'source': source_kind(h), 'uri': h['uri'],
+                            'seconds': round(time.perf_counter() - started, 4), 'status': out[-1]['status']})
     return out
 
 
@@ -614,11 +698,13 @@ def where(h) -> str:
 def label(h) -> str:
     """Where an excerpt is from: its file and lines and heading path; an aligned item names its kind first."""
     kind = f"{h['aligned']}: " if h.get("aligned") else ""
-    return f"{kind}{where(h)} — {h['path']}"
+    origin = ' [AI-generated vision interpretation]' if h.get('origin') == 'generated_vision' else ''
+    return f"{kind}{where(h)} — {h['path']}{origin}"
 
 
-def excerpts(hits) -> str:
-    return "\n\n".join(f"[{i}] {label(h)}\n{h['text']}" for i, h in enumerate(hits, 1))
+def excerpts(hits, current_only=False) -> str:
+    return "\n\n".join(f"[{i}] {label(h)}\n{h['text']}" for i, h in enumerate(hits, 1)
+                       if not current_only or h["status"] == "ok")
 
 
 def rerank(chat, question: str, hits, k: int):
@@ -630,12 +716,56 @@ def rerank(chat, question: str, hits, k: int):
     return [{**hits[i], "rerank": int(scores[i])} for i in order[:k]]
 
 
-def answer(chat, question: str, hits, system: str = ANSWER_SYSTEM, notes=None) -> str:
+def cohere_rerank(question: str, hits, k: int, api_base: str, api_key: str | None):
+    """Rerank verified excerpts through a Bedrock-compatible rerank endpoint."""
+    import json
+    from . import sources
+    from .llm import api_token
+    import cognee_egress
+
+    usable = [h for h in hits if h["status"] == "ok"]
+    if not usable:
+        return hits[:k]
+    if not api_base:
+        raise SystemExit("docmem: Cohere reranking needs --api-base or DOCMEM_API_BASE")
+    url = api_base.rstrip('/') + '/rerank'
+    cognee_egress.check_url(url, role="llm", method="POST")
+    payload = {
+        "queries": [{"type": "TEXT", "textQuery": {"text": question}}],
+        "sources": [{"type": "INLINE", "inlineDocumentSource": {
+            "type": "TEXT", "textDocument": {"text": h["path"] + "\n\n" + h["text"]}}} for h in usable],
+        "rerankingConfiguration": {"type": "BEDROCK_RERANKING_MODEL", "bedrockRerankingConfiguration": {
+            "modelConfiguration": {"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/cohere.rerank-v3-5:0"},
+            "numberOfResults": min(k, len(usable))}},
+    }
+    raw = sources.fetch(url, headers={"Authorization": "Bearer " + api_token(api_key),
+                                     "Content-Type": "application/json"},
+                        data=json.dumps(payload).encode('utf-8'))
+    if raw is None:
+        raise ValueError(f"rerank endpoint not found: {url}")
+    results = json.loads(raw).get('results')
+    expected = min(k, len(usable))
+    if not isinstance(results, list) or len(results) != expected:
+        raise ValueError('rerank response has an unexpected number of results')
+    indices = [r.get('index') for r in results]
+    if any(type(i) is not int or i < 0 or i >= len(usable) for i in indices) or len(set(indices)) != len(indices):
+        raise ValueError('rerank response contains invalid or duplicate indices')
+    return [{**usable[i], 'rerank': r.get('relevanceScore')} for i, r in zip(indices, results)]
+
+
+def answer(chat, question: str, hits, system: str = ANSWER_SYSTEM, notes=None, max_tokens=None) -> str:
     usable = [h for h in hits if h["status"] == "ok"]
     if not usable:
         return "NOT FOUND: no passage could be read back from its file."
+    if any(h.get('origin') == 'generated_vision' for h in usable):
+        system += (" Excerpts marked AI-generated vision interpretation are model interpretations, "
+                   "not native document text or verified drawing topology. Identify them as interpretations "
+                   "and state uncertainty where the original drawing has not been verified.")
+    if notes:
+        system += " Connection notes are navigation hints, not evidence; cite only verified excerpts."
     extra = ("\n\nHow the excerpts are linked:\n" + "\n".join(notes)) if notes else ""
-    return chat.complete(system, f"Excerpts:\n\n{excerpts(usable)}{extra}\n\nQuestion: {question}")
+    prompt = f"Excerpts:\n\n{excerpts(hits, current_only=True)}{extra}\n\nQuestion: {question}"
+    return chat.complete(system, prompt, max_tokens=max_tokens) if max_tokens is not None else chat.complete(system, prompt)
 
 
 def search_queries(reply: str) -> list[str]:
@@ -648,13 +778,17 @@ def search_queries(reply: str) -> list[str]:
     return out
 
 
-async def follow(queries: list[str], hits, a):
+async def follow(queries: list[str], hits, a, omitted=None, source_details=None, search_details=None):
     """Retrieve for each query, add the passages not already gathered (in order), cap the list at
     --max-passages and renumber the ranks."""
     have = {h["id"] for h in hits}
     for q in queries:
-        new, _ = await retrieve(q, a.hop_k)
-        for h in read_hits(new, a.context, a.max_bytes):
+        new, search_timing = await retrieve(q, a.hop_k)
+        if search_details is not None:
+            search_details.append(search_timing)
+        for h in read_hits(new, a.context, a.max_bytes, source_details):
+            if h['status'] != 'ok' and omitted is not None:
+                omitted.append(h)
             if h["id"] not in have:
                 have.add(h["id"])
                 hits.append(h)
@@ -665,6 +799,7 @@ async def follow(queries: list[str], hits, a):
 
 
 async def ask_one(question: str, a, chat):
+    sources.begin_query()
     before = chat.usage["calls"] if chat else 0
     if a.keywords:
         hits, timing = await hybrid(question, a.rerank or a.k, a.db)
@@ -702,10 +837,22 @@ async def ask_one(question: str, a, chat):
         timing["links_ms"] = round((time.time() - t) * 1000, 1)
         if before is not None:
             timing["decide"] = {k: round(a.decider.stats[k] - before[k], 3) for k in before}
-    hits = read_hits(hits, a.context, a.max_bytes)
     t = time.time()
-    if a.rerank and chat:
-        hits = rerank(chat, question, hits, a.k)
+    source_details = []
+    hits = read_hits(hits, a.context, a.max_bytes, source_details)
+    timing['source_read_s'] = round(time.time() - t, 2)
+    omitted = [h for h in hits if h['status'] != 'ok']
+    t = time.time()
+    if a.rerank and (chat or getattr(a, 'rerank_with', 'chat') in ('cohere', 'local')):
+        if getattr(a, 'rerank_with', 'chat') == 'cohere':
+            import os
+            hits = cohere_rerank(question, hits, a.k, a.api_base or os.environ.get('DOCMEM_API_BASE'), a.api_key)
+        elif getattr(a, 'rerank_with', 'chat') == 'local':
+            from .local_rerank import rerank as local_rerank
+            hits = local_rerank(question, hits, a.k, a.rerank_model)
+        else:
+            usable = [h for h in hits if h['status'] == 'ok']
+            hits = rerank(chat, question, usable, a.k) if usable else hits
         timing["rerank_s"] = round(time.time() - t, 2)
     if a.with_model or a.with_prose:
         from . import align
@@ -719,28 +866,65 @@ async def ask_one(question: str, a, chat):
     searches = []
     if chat:
         t = time.time()
+        model_seconds = 0.0
+        followup_searches = []
+        diligent = getattr(a, 'diligent', False)
+        answer_tokens = getattr(a, 'answer_tokens', None)
+        system = DILIGENT_SYSTEM if diligent else ANSWER_SYSTEM
+        hop_system = DILIGENT_SYSTEM_HOPS if diligent else ANSWER_SYSTEM_HOPS
         if a.hops > 0:
             for _ in range(a.hops):
-                reply = answer(chat, question, hits, ANSWER_SYSTEM_HOPS, await notes_for(hits, a))
+                notes = await notes_for(hits, a)
+                model_started = time.perf_counter()
+                reply = answer(chat, question, hits, hop_system, notes, answer_tokens)
+                model_seconds += time.perf_counter() - model_started
                 queries = search_queries(reply)
                 if not queries:
                     text = reply
                     break
                 searches.append(queries)
-                hits = await follow(queries, hits, a)
+                hits = await follow(queries, hits, a, omitted, source_details, followup_searches)
             else:
                 # still asking after the last hop: answer from everything gathered, without the option
-                text = answer(chat, question, hits, notes=await notes_for(hits, a))
+                notes = await notes_for(hits, a)
+                model_started = time.perf_counter()
+                text = answer(chat, question, hits, system, notes=notes, max_tokens=answer_tokens)
+                model_seconds += time.perf_counter() - model_started
         else:
-            text = answer(chat, question, hits, notes=await notes_for(hits, a))
+            notes = await notes_for(hits, a)
+            model_started = time.perf_counter()
+            text = answer(chat, question, hits, system, notes=notes, max_tokens=answer_tokens)
+            model_seconds += time.perf_counter() - model_started
         timing["answer_s"] = round(time.time() - t, 2)
+        timing['answer_model_s'] = round(model_seconds, 3)
+        if followup_searches:
+            timing['followup_searches'] = followup_searches
+    grouped = {}
+    for item in source_details:
+        group = grouped.setdefault(item['source'], {'seconds': 0, 'passages': 0, 'uris': set()})
+        group['seconds'] += item['seconds']
+        group['passages'] += 1
+        group['uris'].add(item['uri'])
+    timing['sources'] = {name: {'seconds': round(group['seconds'], 3), 'passages': group['passages'],
+                                'documents': len(group['uris'])} for name, group in grouped.items()}
+    timing['all_source_reads_s'] = round(sum(item['seconds'] for item in source_details), 3)
+    timing['source_details'] = source_details
     calls = chat.usage["calls"] - before if chat else 0
     return {"question": question, "answer": text, "hits": hits, "timing": timing,
-            "searches": searches, "calls": calls, "linked": linked, "pivot_concepts": pivots}
+            "searches": searches, "calls": calls, "linked": linked, "pivot_concepts": pivots,
+            "omitted_sources": omitted}
 
 
 def add_common(ap):
     ap.add_argument("--db", type=Path, required=True)
+    ap.add_argument("--llm", choices=("api", "gemma-cpu", "gemma-gpu"),
+                    help="select the answer server; Gemma requires its persistent local server")
+    ap.add_argument("--diligent", action="store_true",
+                    help="request claim-level citations, source conflicts and explicit uncertainty")
+    ap.add_argument("--answer-tokens", type=int, help="maximum output tokens per answer call")
+    ap.add_argument("--rerank-with", choices=("chat", "cohere", "local"), default="chat",
+                    help="reranker for --rerank: chat, Cohere API, or local ONNX cross-encoder")
+    ap.add_argument("--rerank-model", type=Path, help="directory of the local ONNX reranker model")
     ap.add_argument("--api-base", help="OpenAI-compatible base URL, e.g. https://api.openai.com/v1 (or DOCMEM_API_BASE)")
     ap.add_argument("--api-key", help="its key (or DOCMEM_API_KEY); never stored")
     ap.add_argument("--model", help="chat model name (or DOCMEM_MODEL)")
@@ -790,6 +974,8 @@ def add_common(ap):
                     help="--pivot takes the C concepts nearest the question by vector, besides those it names")
     ap.add_argument("--link-notes", action="store_true",
                     help="tell the model how the excerpts are linked (shared link targets), from the graph")
+    ap.add_argument("--agent-links", action="store_true",
+                    help="include evidence-checked agent relationship candidates as navigation hints")
     ap.add_argument("--hops", type=int, default=0, metavar="N",
                     help="multi-hop: when the model asks for SEARCH:, retrieve for each query and ask again, "
                          "at most N times, then answer (at most N+1 answer calls); 0 = off")
@@ -812,6 +998,20 @@ def add_common(ap):
 
 
 def open_db(a):
+    selected_auth = None
+    if getattr(a, 'llm', None):
+        from .crawl import check_local_llm, llm_config
+        a.api_base, a.model, selected_auth = llm_config(a.llm, a.api_base, a.model)
+        if a.llm.startswith('gemma-') and not a.no_answer:
+            check_local_llm(a.api_base, a.model)
+    if getattr(a, 'answer_tokens', None) is not None and a.answer_tokens < 1:
+        raise SystemExit('docmem: --answer-tokens must be at least 1')
+    if getattr(a, 'rerank_with', 'chat') == 'cohere' and not a.rerank:
+        raise SystemExit('docmem: --rerank-with cohere requires --rerank')
+    if getattr(a, 'rerank_with', 'chat') == 'cohere' and (getattr(a, 'llm', None) or '').startswith('gemma-'):
+        raise SystemExit('docmem: Cohere reranking requires the API server; use --rerank-with local with Gemma')
+    if getattr(a, 'rerank_with', 'chat') == 'local' and (not a.rerank or not a.rerank_model):
+        raise SystemExit('docmem: --rerank-with local requires --rerank and --rerank-model')
     if a.hops < 0 or a.hop_k < 1 or a.max_passages < 1:
         raise SystemExit("docmem: --hops must be 0 or more; --hop-k and --max-passages at least 1")
     if not 0 <= a.link_lambda <= 1:
@@ -832,9 +1032,10 @@ def open_db(a):
             raise SystemExit(f"docmem: --link-weights decide: {e}")
     store.configure(a.db, api_base=a.api_base or os.environ.get("DOCMEM_API_BASE"),
                     api_key=a.api_key or os.environ.get("DOCMEM_API_KEY"))
+    sources.enable_disk_cache(a.db)
     from .llm import Chat
 
-    return None if a.no_answer else Chat(a.api_base, a.api_key, a.model)
+    return None if a.no_answer else Chat(a.api_base, a.api_key, a.model, auth=selected_auth)
 
 
 def main(argv=None):
@@ -842,11 +1043,37 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common(ap)
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("question", nargs="+")
+    ap.add_argument("--interactive", action="store_true", help="ask multiple questions with a process-local source cache")
+    ap.add_argument("question", nargs="*")
     a = ap.parse_args(argv)
+    if a.interactive == bool(a.question):
+        ap.error('provide a question, or use --interactive without a question')
     chat = open_db(a)
-    r = asyncio.run(ask_one(" ".join(a.question), a, chat))
-    if a.json:
+    if not a.interactive:
+        print_result(asyncio.run(ask_one(" ".join(a.question), a, chat)), a.json)
+        return
+    print('Interactive session: :refresh clears cached sources; :quit exits.', file=sys.stderr)
+    while True:
+        try:
+            print('docmem> ', end='', file=sys.stderr, flush=True)
+            question = input().strip()
+        except EOFError:
+            break
+        if question == ':quit':
+            break
+        if question == ':refresh':
+            sources.force_next_query()
+            print('The next question will reread its sources.', file=sys.stderr)
+            continue
+        if question:
+            try:
+                print_result(asyncio.run(ask_one(question, a, chat)), a.json)
+            except (Exception, SystemExit) as exc:
+                print(f'docmem: {exc}', file=sys.stderr)
+
+
+def print_result(r, as_json=False):
+    if as_json:
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return
     for i, qs in enumerate(r["searches"], 1):
@@ -855,6 +1082,14 @@ def main(argv=None):
         print()
     if r["answer"] is not None:
         print(r["answer"], "\n")
+    if r['omitted_sources']:
+        print(f"Source coverage: {len(r['omitted_sources'])} retrieved passages could not be used; "
+              "the answer may be incomplete.")
+        for h in r['omitted_sources']:
+            print(f"  {h['uri']} [{h['status']}]" + (f": {h['error']}" if h.get('error') else ""))
+        print()
+    else:
+        print("Source coverage: all retrieved passages were readable; completeness is not guaranteed.\n")
     for i, h in enumerate(r["hits"], 1):
         flag = "" if h["status"] == "ok" else f"  [{h['status'].upper()}: re-run scan | index]"
         if h.get("found_by"):

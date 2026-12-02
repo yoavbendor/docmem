@@ -56,6 +56,20 @@ _CODE_MACROS = {"code", "noformat"}
 _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 _CDATA_TAG = "docmem-cdata"
 
+# UI tabs carry their label in a macro parameter, outside the visible body.
+_TAB_TITLE = re.compile(
+    r'(<ac:structured-macro\b[^>]*\bac:name="ui-tab"[^>]*>)'
+    r'(\s*<ac:parameter\s+ac:name="title">(.*?)</ac:parameter>\s*)'
+    r'(<ac:rich-text-body>)', re.DOTALL
+)
+
+
+def to_markdown_with_tabs(title: str, storage: str) -> tuple[str, list[dict]]:
+    """confluence/2: preserve UI tab titles as headings."""
+    storage = _TAB_TITLE.sub(lambda m: m.group(1) + m.group(2) + m.group(4)
+                             + '<h1>' + m.group(3) + '</h1>', storage)
+    return to_markdown_with_links(title, storage)
+
 
 class _Writer(HTMLParser):
     def __init__(self, title: str):

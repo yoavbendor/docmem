@@ -134,15 +134,25 @@ class Budget:
 
 class Enricher:
     def __init__(self, api_base, api_key, model, concurrency=2, budget=None, json_mode=True,
-                 max_tokens=500):
+                 max_tokens=2000, auth=None):
         from openai import AsyncOpenAI
+        import cognee_egress
+        from .llm import api_token
 
         api_base = api_base or os.environ.get("DOCMEM_API_BASE")
         self.model = model or os.environ.get("DOCMEM_MODEL")
         if not api_base or not self.model:
             raise SystemExit("docmem: --enrich needs --api-base and --model (or DOCMEM_API_BASE, DOCMEM_MODEL)")
-        self.client = AsyncOpenAI(base_url=api_base, api_key=api_key or os.environ.get("DOCMEM_API_KEY") or "none",
-                                  timeout=600)
+        cognee_egress.check_url(api_base, role="llm", method="POST")
+        http_client = None
+        ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
+        if ca_bundle:
+            import httpx
+            if not os.path.isfile(ca_bundle):
+                raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
+            http_client = httpx.AsyncClient(verify=ca_bundle)
+        self.client = AsyncOpenAI(base_url=api_base, api_key=api_token(api_key, auth=auth),
+                                  timeout=600, http_client=http_client)
         self.sem = asyncio.Semaphore(concurrency)
         self.budget = budget or Budget()
         self.json_mode, self.max_tokens = json_mode, max_tokens

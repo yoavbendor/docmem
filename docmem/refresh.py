@@ -62,6 +62,8 @@ def main(argv=None):
     ap.add_argument("--target-words", type=int, default=180, help="as given to scan")
     ap.add_argument("--max-words", type=int, default=320, help="as given to scan")
     a = ap.parse_args(argv)
+    if not a.enrich:
+        ap.error('--no-enrich is incompatible with gap enrichment; use docmem rebuild --refresh --no-enrich')
     store.configure(a.db, api_base=a.api_base or os.environ.get("DOCMEM_API_BASE"),
                     api_key=a.api_key or os.environ.get("DOCMEM_API_KEY"))
     a.enrich, a.prune = True, False

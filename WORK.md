@@ -18,14 +18,14 @@ in `examples/decision_bench/` (public text only: Wikipedia excerpts, the Airbus 
 ## 1. Clone and set up (about 5 minutes)
 
 ```sh
-git clone https://github.com/yoavbendor/cppognee
-cd cppognee
-bash apps/docmem/tools/work/setup.sh
+git clone https://github.com/yoavbendor/docmem
+cd docmem
+bash tools/work/setup.sh
 ```
 
-This creates `apps/docmem/.venv` with nanolance (built from `yoavbendor/nanolance@main`), cognee-egress and
+This creates `.venv` with nanolance (built from `yoavbendor/nanolance@main`), cognee-egress and
 docmem, fetches the embedding model, then checks that they import. cognee and Ladybug are not installed (since
-docmem 0.2; the packages are listed in `apps/docmem/pyproject.toml`, about 45 with their dependencies).
+docmem 0.2; the packages are listed in `pyproject.toml`, about 45 with their dependencies).
 Variables, all optional: `DOCMEM_VENV` (venv path), `DOCMEM_PYTHON` (default 3.12), `DOCMEM_EMBED_MODEL`
 (the fastembed model fetched at setup, default `BAAI/bge-small-en-v1.5`; `none` skips it when you provision
 the model yourself under `FASTEMBED_CACHE_PATH`), and where nanolance comes from, `NANOLANCE_INSTALL`:
@@ -48,10 +48,10 @@ during setup and at runtime), and export it before setup and before every run:
 
 ```sh
 export COGNEE_EGRESS_POLICY=$HOME/cognee-egress.json
-NANOLANCE_INSTALL=index bash apps/docmem/tools/work/setup.sh       # nanolance from your Artifactory
+NANOLANCE_INSTALL=index bash tools/work/setup.sh       # nanolance from your Artifactory
 # or a wheel your Artifactory does not have yet:  NANOLANCE_INSTALL=/path/to/nanolance-*.whl bash ...
 # or build it:  NANOLANCE_GIT_URL=https://<your-gitlab>/<group>/nanolance bash ...
-apps/docmem/.venv/bin/python -m cognee_egress.isolate -- bash apps/docmem/tools/work/run_eval.sh
+.venv/bin/python -m cognee_egress.isolate -- bash tools/work/run_eval.sh
 ```
 
 When nanolance is built from source (`NANOLANCE_INSTALL=git`), its C++ build clones five dependencies. Point them at your mirrors too, either all under one
@@ -75,7 +75,7 @@ export DOCMEM_DECIDER_URL=https://<your-resource>.cognitiveservices.azure.com   
 export DOCMEM_DECIDER_MODEL=<your Decision-1 deployment name>                   # deployment, not model, name
 export DOCMEM_DECIDER_KEY=<api key>
 # or, instead of a key, Entra ID:  export DOCMEM_DECIDER_AUTH=entra
-#                                  apps/docmem/.venv/bin/python -m pip install azure-identity   (then az login)
+#                                  .venv/bin/python -m pip install azure-identity   (then az login)
 ```
 
 The client calls `<URL>/providers/microsoft/v1/systemone`. A URL already ending in `/systemone` is used as it is.
@@ -83,7 +83,7 @@ The client calls `<URL>/providers/microsoft/v1/systemone`. A URL already ending 
 Try one request first:
 
 ```sh
-apps/docmem/.venv/bin/python -m docmem decide-check
+.venv/bin/python -m docmem decide-check
 ```
 
 It prints the parsed decision and the raw JSON response. Microsoft's documentation does not name the probability
@@ -94,8 +94,8 @@ output either way, so a mismatch can be fixed from it.
 ## 3. Run the evaluation
 
 ```sh
-QUICK=20 bash apps/docmem/tools/work/run_eval.sh    # first 20 items per task: a few minutes
-bash apps/docmem/tools/work/run_eval.sh             # all 7 tasks, about 1,060 decisions
+QUICK=20 bash tools/work/run_eval.sh    # first 20 items per task: a few minutes
+bash tools/work/run_eval.sh             # all 7 tasks, about 1,060 decisions
 ```
 
 Outputs go to `./dbench_work/` (decisions are cached there, so a rerun only sends what is new), and the report to

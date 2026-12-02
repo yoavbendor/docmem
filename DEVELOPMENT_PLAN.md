@@ -1,0 +1,85 @@
+# Docmem enrichment: future work
+
+The running crawl uses interactive API inference. Changes here do not alter the running
+process or its index.
+
+## Batch API enrichment
+
+1. Choose a supported batch model and verify its actual price and quota. A live synthetic
+   request to the API server using `claude-haiku-4-5` was rejected by Bedrock:
+   batch inference is not supported for that model. Bedrock documents a 100-request
+   minimum and a completion window of up to 24 hours for Bedrock jobs.
+2. Split indexing from enrichment: index each page and persist a pending enrichment
+   job with its source revision, passage hashes and request IDs. Resume outstanding
+   jobs after a restart and retain individual failures for retry.
+3. Submit groups through the server's batch API and apply responses by `custom_id`, only
+   when the source and passage hashes still match. Record gaps and reconcile partial
+   failures without losing successful responses.
+4. Design handling of batch inputs and outputs explicitly: requests contain document
+   excerpts, and the Bedrock batch path uploads a JSONL file to S3. Docmem's index must
+   continue to exclude passage text. Confirm permitted storage and retention before use.
+5. Test with synthetic data and then compare cost, latency, extraction quality and
+   graph provenance against the interactive Haiku path. Keep batch opt-in.
+
+## Local Gemma 4 E4B
+
+1. Start with CPU inference using Google's instruction-tuned, quantization-aware
+   `google/gemma-4-E4B-it-qat-q4_0-gguf` model. Its text model file is 5.15 GB;
+   runtime RAM also includes context, buffers and the serving process.
+2. Evaluate a CPU build of `llama-cpp-python[server]` with a version of llama.cpp
+   that supports this model. Its OpenAI-compatible Python server can use a local
+   port distinct from the document bridge on 8000. Configure docmem's API base and
+   model explicitly when local inference is selected; keep the existing embedding
+   model pinned to its index. Verify the server's JSON output and chat template.
+3. An optional L40S experiment may use at most 8 GB of GPU memory in total,
+   including model, context and runtime allocations. Use GPU only when the runtime
+   can enforce that ceiling, and monitor actual usage; otherwise use CPU only.
+4. Verify package and model compatibility, checkpoint access and disk space before
+   provisioning. Do not interfere with the running crawl or other host users.
+5. On synthetic and curated examples, compare extraction quality, JSON correctness,
+   latency, CPU/RAM use and throughput with the remote Haiku API. Test restart and failure
+   handling before treating local inference as ready.
+
+Proof of concept (2026-11-29): Google's Q4 GGUF ran with `llama-cpp-python` 0.3.38.
+On one synthetic docmem enrichment prompt, CPU-only produced valid structured output
+in 21.8 seconds with 7.9 GiB peak RSS. Full GPU offload produced the same counts in
+8.59 seconds, with sampled peak VRAM 4,112 MiB and peak RSS 5,271 MiB. The model
+and isolated environments are configured via `DOCMEM_LOCAL_LLM_DIR`.
+The OpenAI-compatible CPU server also wrote an enriched synthetic page to a temporary
+docmem graph. These are single-prompt measurements, not a production quality or
+performance evaluation; the running crawl still uses the remote API server.
+
+`docmem crawl --llm api`, `--llm gemma-cpu` and `--llm gemma-gpu` select the
+enrichment provider for a future run. `tools/run_local_gemma.py` starts the CPU or
+GPU local server with an explicitly chosen context size; the GPU wrapper stops the
+server if less than 20 GiB is free or another compute process starts. The two local
+options passed synthetic end-to-end graph-write checks. Batch API enrichment is not implemented.
+
+Local reranking and offline answering: the quantized MiniLM CPU reranker is selectable
+with `ask --rerank-with local --rerank-model DIR`; weights are pre-provisioned. Compare it
+on representative labeled questions against the API reranker using `tools/compare_rerank.py` before
+relying on it. Cohere rerank-v3.5 and Gemini Embedding 2 are hosted models; exact output
+equivalence or local weights are not established. The existing index uses local BGE-small
+embeddings. A disconnected test with cached BGE, the local reranker, local Gemma and local
+synthetic documents passed; live Confluence and bridge sources still require their services.
+On 26 passages from an indexed schematic drawing, one comparison with the API reranker had different
+top-ranked passages, 2/5 top-five overlap and 73.5% pairwise ordering agreement. This is
+not sufficient to establish local reranking quality: evaluate additional stronger local
+models and a representative, labeled question set before making it a default.
+
+References: [Google's Q4 GGUF model](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf),
+[llama-cpp-python](https://github.com/abetlen/llama-cpp-python).
+
+## Agent-readable evidence and contributed relationships
+
+Docmem is a separate nanolance application; cognee session feedback and `improve()` do not automatically apply to it. Agents may propose connections as evidence-backed assertions. A vote increases the priority for review or retrieval, not the truth of the underlying claim.
+
+1. Expose source-verified, ordered paragraph, table-row and figure units with stable source revision, offsets, hashes, heading and worksheet context. Keep generated descriptions visibly distinct from native source evidence. Validate with Unicode, wide tables, and unavailable/changed revisions.
+2. Preserve and expose native Visio page, shape and connector IDs, endpoints, labels, geometry, and per-page images alongside vision interpretations and their model/version. Keep original identifiers and ambiguous endpoints, and compare extracted topology to actual drawings.
+3. Add explicit system/variant and workbook-sheet scope based on source evidence and user-supplied mappings. Shared material must stay shared; do not infer component equivalence solely from similar names. Verify with multi-variant and shared workbook sheets.
+4. Record attributed relationship assertions with stable endpoint identities, direction and relation type, source revision, evidence spans and hashes, scope, author/agent, rationale, and status. Preserve disagreements and supersession; reject invalid or stale evidence, and never silently merge source relationships with interpretations.
+5. Record support, dispute and correction as separate attributed events, deduplicated by agent identity and evidence provenance. Repeated reports from the same agent or derived from the same source are not independent votes; record uncertainty and conflicting evidence rather than converting votes into probability. Establish an auditable scoring policy before making votes affect retrieval.
+6. Offer agent-facing commands to propose, inspect, support and dispute assertions and follow both incoming and outgoing relationships. Surface evidence and stale status with each result. Promote only under a transparent policy and test wrong, disputed, duplicated, changed-source and cross-variant cases.
+7. Optionally add document and table orientation summaries for navigation; summaries and other generated descriptions are not evidence. Measure retrieval coverage and performance on representative questions before enabling scoring or prompt changes.
+
+Implemented initial candidate assertion, evidence, feedback and bidirectional traversal commands. Counts deduplicate contributor labels and source identities, and `ask --agent-links` exposes candidates as navigation hints only. Identity is currently caller-supplied and automatic fact promotion is not implemented. `docmem topology` exposes native Visio shapes, explicit and inferred edges, and geometry from the original; it does not yet index topology as graph nodes and its locally computed original hash is not independently verified against a publication digest. `docmem units --sheet` selects one explicit worksheet without inferring variant membership. Remaining work includes graph-indexed Visio topology, full variant/shared-sheet scoping, authenticating contributors where appropriate, evidence-directed retrieval, and evaluating ranking against curated questions.

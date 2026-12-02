@@ -257,6 +257,48 @@ def test_maxlag_is_waited_out(wiki):
     ] == ["Apollo 12"]
 
 
+def test_verified_wikitext_is_reused_for_matching_aliases(monkeypatch):
+    import hashlib
+    from docmem import sources
+
+    text = '== Details ==\nShared engineering facts.\n'
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    calls = []
+    class Site:
+        def revision_text(self, revid):
+            calls.append(revid)
+            return text
+    monkeypatch.setattr(sources, '_mediawiki_site', lambda _: Site())
+    sources._verified_mediawiki_raw.clear()
+    sources._mediawiki_markdown.cache_clear()
+    try:
+        first_title = 'SharePoint/example.sharepoint.com/%3Au%3A/s/team/item?e%3Done'
+        second_title = 'SharePoint/example.sharepoint.com/%3Au%3A/s/team/item?e%3Dtwo'
+        first, status1 = sources._mediawiki_markdown('http://localhost/w/index.php', 1, first_title, digest, 'wikiplain/2')
+        second, status2 = sources._mediawiki_markdown('http://localhost/w/index.php', 2, second_title, digest, 'wikiplain/2')
+        assert calls == [1]
+        assert status1 == status2 == 'ok'
+        assert first.startswith(('# ' + first_title).encode())
+        assert second.startswith(('# ' + second_title).encode())
+        sources._mediawiki_markdown('http://localhost/w/index.php', 3,
+                                    'SharePoint/example.sharepoint.com/other?e%3Done', digest, 'wikiplain/2')
+        assert calls == [1, 3]
+    finally:
+        sources._verified_mediawiki_raw.clear()
+        sources._mediawiki_markdown.cache_clear()
+
+
+def test_local_bridge_upstream_error_is_retried(monkeypatch):
+    from docmem import mediawiki, sources
+
+    responses = iter([b'{"error":{"code":"upstream_error","info":"temporary"}}', b'{"query":{}}'])
+    waits = []
+    monkeypatch.setattr(sources, 'fetch', lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr(mediawiki.time, 'sleep', waits.append)
+    assert mediawiki.Site('http://127.0.0.1:8000/w/api.php').call({}) == {'query': {}}
+    assert waits == [1]
+
+
 def test_a_missing_category_is_an_error_not_an_empty_scan(wiki):
     with pytest.raises(SystemExit, match="no members"):
         scan("--api", wiki.api, "--category", "Apolo program missions")

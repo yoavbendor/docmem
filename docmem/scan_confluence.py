@@ -21,7 +21,6 @@ import json
 import sys
 
 from . import PROTOCOL, confluence, sources
-from .extract import confluence as extract
 from .scan import scan_bytes
 
 
@@ -29,7 +28,7 @@ def log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
-def page_records(page: dict, base: str, target_words: int, max_words: int) -> list[dict]:
+def page_records(page: dict, base: str, target_words: int, max_words: int, extractor: str = "confluence/1") -> list[dict]:
     """The stream records of one page version (doc, sections, passages, links, end)."""
     raw = page["storage"].encode("utf-8")
     doc = {
@@ -39,13 +38,16 @@ def page_records(page: dict, base: str, target_words: int, max_words: int) -> li
         "mtime": page["mtime"],
         "title": page["title"],
         "format": "confluence-storage",
-        "extractor": extract.EXTRACTOR,
+        "extractor": extractor,
         "space": page["space"],
         "page_id": page["id"],
         "version": page["version"],
         "url": page["url"],
     }
-    md, links = extract.to_markdown_with_links(page["title"], page["storage"])
+    from .extract import RENDERERS
+    md, links = RENDERERS[extractor](page["title"], page["storage"])
+    from .identifiers import mentions
+    links.extend(mentions(md))
     for ln in links:  # a link to a page of the same space names no space
         if ln["kind"] == "confluence" and ln["target"].startswith(":"):
             ln["target"] = page["space"] + ln["target"]
@@ -109,6 +111,7 @@ def main(argv=None):
         "--space", action="append", default=[], help="a space key: every current page of it"
     )
     ap.add_argument("--page", action="append", default=[], help="one page id (its current version)")
+    ap.add_argument("--extractor", choices=["confluence/1", "confluence/2"], default="confluence/1")
     ap.add_argument(
         "--target-words", type=int, default=180, help="merge blocks up to this many words"
     )
@@ -121,7 +124,7 @@ def main(argv=None):
     out.write(json.dumps({"type": "scan_start", "protocol": PROTOCOL}) + "\n")
     uris, checked, n = [], False, 0
     for page in pages(a):
-        records = page_records(page, base, a.target_words, a.max_words)
+        records = page_records(page, base, a.target_words, a.max_words, a.extractor)
         if not checked and any(r["type"] == "passage" for r in records):
             check_read_back(records)
             checked = True

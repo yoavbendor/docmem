@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Set up docmem from a fresh clone of cppognee: one venv with cognee-egress, nanolance and docmem. cognee
+# Set up docmem from a fresh clone: one venv with cognee-egress, nanolance and docmem. cognee
 # itself is not installed: docmem writes its own store with nanolance.
-# Run from anywhere inside the clone:  bash apps/docmem/tools/work/setup.sh
+# Run from anywhere inside the clone:  bash tools/work/setup.sh
 # Needs: git, uv (https://docs.astral.sh/uv/) and network access to your package index; to build nanolance
 # from source also a C++17 compiler and access to the nanolance git repository.
 # Variables (all optional): DOCMEM_VENV, DOCMEM_PYTHON (3.12), and where nanolance comes from,
@@ -16,7 +16,6 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docmem="$(cd "$here/../.." && pwd)"
-repo="$(cd "$docmem/../.." && pwd)"
 venv="${DOCMEM_VENV:-$docmem/.venv}"
 python="${DOCMEM_PYTHON:-3.12}"
 embed_model="${DOCMEM_EMBED_MODEL:-BAAI/bge-small-en-v1.5}"
@@ -36,7 +35,7 @@ esac
 if [ -n "${COGNEE_EGRESS_POLICY:-}" ] && [ -z "${COGNEE_SETUP_ISOLATED:-}" ]; then
   echo "== isolated install: only the 'install' hosts of $COGNEE_EGRESS_POLICY are reachable"
   export COGNEE_SETUP_ISOLATED=1
-  exec env PYTHONPATH="$repo" python3 -m cognee_egress.isolate --policy "$COGNEE_EGRESS_POLICY" \
+  exec env PYTHONPATH="$docmem" python3 -m cognee_egress.isolate --policy "$COGNEE_EGRESS_POLICY" \
     --phase install --without-guard -- bash "${BASH_SOURCE[0]}" "$@"
 fi
 
@@ -50,8 +49,8 @@ echo "== venv: $venv (Python $python)"
 uv venv --clear --python "$python" "$venv"
 py="$venv/bin/python"; [ -x "$py" ] || py="$venv/Scripts/python.exe"
 
-echo "== nanolance ($nanolance_from), cognee-egress and docmem (editable)"
-uv pip install --python "$py" "$nanolance_spec" "$repo/cognee_egress" -e "$docmem"
+echo "== nanolance ($nanolance_from) and docmem (editable)"
+uv pip install --python "$py" "$nanolance_spec" -e "$docmem"
 
 if [ "$embed_model" != none ]; then
   echo "== embedding model $embed_model (fetched now, so the runtime never downloads it)"

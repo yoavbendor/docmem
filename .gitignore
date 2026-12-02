@@ -1,2 +1,6 @@
 __pycache__/
 *.egg-info/
+.venv/
+.pytest_cache/
+dbench_work/
+docmem_work_report.md

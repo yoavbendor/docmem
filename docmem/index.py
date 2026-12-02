@@ -84,8 +84,8 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
 
     old_pas = {n["id"] for n in await store.nodes_of(graph, "DocPassage", [uri])} if old else set()
     old_secs = {n["id"] for n in await store.nodes_of(graph, "DocSection", [uri])} if old else set()
-    embed = [p for p in pas if str(p.id) not in old_pas]
-    keep = [p for p in pas if str(p.id) in old_pas]
+    embed = [p for p in pas if force or str(p.id) not in old_pas]
+    keep = [p for p in pas if not force and str(p.id) in old_pas]
     new_ids = {str(p.id) for p in pas} | {str(s.id) for s in secs}
     delete = sorted((old_pas | old_secs) - new_ids)
     st["passages_embedded"] += len(embed)
@@ -93,10 +93,10 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
     st["nodes_deleted"] += len(delete)
     # sections are re-embedded with the doc's new passages (their vector is just the heading path);
     # a doc whose passages all survived keeps its section vectors too
-    sec_embed = [s for s in secs if str(s.id) not in old_secs]
-    sec_keep = [s for s in secs if str(s.id) in old_secs]
+    sec_embed = [s for s in secs if force or str(s.id) not in old_secs]
+    sec_keep = [s for s in secs if not force and str(s.id) in old_secs]
     link_nodes, link_edges = plan_links(doc, f, pas, links or [], st)
-    new_idx = {i for i, p in enumerate(pas) if str(p.id) not in old_pas}
+    new_idx = {i for i, p in enumerate(pas) if force or str(p.id) not in old_pas}
     if gap_paths:
         new_idx |= {i for i, p in enumerate(pas) if p.path in gap_paths}
     if unchanged:  # a refresh of an unchanged document: graph writes only, keep its earlier enrichment
@@ -104,7 +104,7 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
         return {"embed": [], "graph": pas + secs + [f] + link_nodes, "delete": [], "file": f, "passages": pas,
                 "raw": passages, "new": new_idx, "edges": link_edges}
     # the keyword index takes each new passage's text once, and forgets the passages that are gone
-    kw_add = [(str(p.id), passages[i]["text"]) for i, p in enumerate(pas) if str(p.id) not in old_pas]
+    kw_add = [(str(p.id), passages[i]["text"]) for i, p in enumerate(pas) if force or str(p.id) not in old_pas]
     kw_del = sorted(old_pas - {str(p.id) for p in pas})
     return {"embed": embed + sec_embed + [f], "graph": keep + sec_keep + link_nodes, "delete": delete, "file": f,
             "edges": link_edges, "kw_add": kw_add, "kw_del": kw_del,
@@ -122,8 +122,25 @@ def plan_links(doc, f, pas, links, st: Stats):
     me = store.self_target(doc)
     nodes[me.key] = me
     edges.append((str(f.id), str(me.id), "is_target", {"edge_text": f"{f.title} is {me.name}"}))
+    # A derived document and its bridge page also answer to their SharePoint URL.
+    from . import sources
+    source_url = sources._sharepoint_identity(doc.get('title', '')) or doc.get('url', '')
+    if source_url.startswith(('http://', 'https://')):
+        alias = store.target('url', source_url.split('#', 1)[0])
+        nodes[alias.key] = alias
+        edges.append((str(f.id), str(alias.id), 'is_target', {'edge_text': f'{f.title} is {alias.name}'}))
     for ln in links:
-        t = store.target(ln["kind"], ln["target"])
+        target_name = ln['target']
+        if ln['kind'] == 'url':
+            from urllib.parse import urlsplit
+            parsed = urlsplit(target_name)
+            if (parsed.hostname or '').lower().endswith('.sharepoint.com'):
+                target_name = sources._sharepoint_identity('SharePoint/' + target_name.removeprefix('https://')) or target_name
+            elif (parsed.path.startswith('/polarion') or
+                  (os.environ.get('DOCMEM_POLARION_URL') and
+                   parsed.hostname == urlsplit(os.environ['DOCMEM_POLARION_URL']).hostname)) and ln.get('fragment'):
+                target_name += '#' + ln['fragment']
+        t = store.target(ln["kind"], target_name)
         if t.key == me.key:
             continue  # a link to the document itself
         nodes.setdefault(t.key, t)
@@ -273,7 +290,8 @@ async def run(lines, a):
         from . import enrich as en
 
         enricher = en.Enricher(a.api_base, a.api_key, a.model, a.enrich_concurrency,
-                               en.Budget(a.enrich_max_calls, a.enrich_max_tokens), json_mode=not a.no_json_mode)
+                               en.Budget(a.enrich_max_calls, a.enrich_max_tokens), json_mode=not a.no_json_mode,
+                               auth=getattr(a, 'enrich_auth', None))
 
     async def drain_window():
         nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, window
@@ -351,7 +369,9 @@ async def run(lines, a):
     if enricher:
         st["enrich_seconds"] = round(st["enrich_seconds"], 1)
         st["enrich_usage"] = enricher.budget.as_dict()
+        await enricher.client.close()
     print(json.dumps(dict(st)))
+    return dict(st)
 
 
 def parser(prog="docmem index", doc=__doc__):
@@ -365,9 +385,11 @@ def parser(prog="docmem index", doc=__doc__):
     ap.add_argument("--batch", type=int, default=1000, help="DataPoints per store write")
     ap.add_argument("--force", action="store_true", help="re-index documents whose hash is unchanged")
     ap.add_argument("--prune", action="store_true", help="remove indexed files the scan no longer saw")
-    ap.add_argument("--enrich", action="store_true",
-                    help="have the chat model (--api-base, --model) write summaries, entities, relations and "
-                         "topics while the text passes through")
+    enrichment = ap.add_mutually_exclusive_group()
+    enrichment.add_argument("--enrich", dest="enrich", action="store_true", default=True,
+                            help="extract summaries, entities, relations and topics with the chat model (default)")
+    enrichment.add_argument("--no-enrich", dest="enrich", action="store_false",
+                            help="skip graph LLM enrichment")
     ap.add_argument("--model", help="chat model for --enrich (or DOCMEM_MODEL)")
     ap.add_argument("--enrich-words", type=int, default=900, help="passage words per enrichment call")
     ap.add_argument("--enrich-concurrency", type=int, default=2, help="enrichment calls in flight")

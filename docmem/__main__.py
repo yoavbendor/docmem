@@ -3,9 +3,21 @@ import sys
 USAGE = """usage: docmem <command> ...
 
   scan   cut markdown files into sections and passages (JSON lines on stdout)
+  scan-structured  scan local XLSX, XLSM, and ARXML files with source-verified row/element context
   scan-wiki  a random sample of English Wikipedia articles, read from the dump (JSON lines on stdout)
   scan-confluence  the pages of Confluence spaces, linked to their versions (JSON lines on stdout)
+  crawl-heads  add priority crawl roots or retry failed sources in the shared frontier
+  crawl        process the shared crawl frontier
   scan-mediawiki   pages of any MediaWiki by title, category or links, linked to their revisions (JSON lines)
+  media  resolve a published Visio file page to its original and PNG preview
+  topology  expose Visio shapes, connections and geometry
+  identifiers  find passages linked to an exact engineering identifier
+  documents  enumerate indexed Visio or DOCX files, or read verified passages of one document
+  linked-documents  traverse indexed document links with source provenance
+  units  traverse verified paragraphs, rows, XML elements and figures in one document
+  relationships  propose, review and query evidence-backed agent connections
+  cache  show persistent source cache usage and size limit
+  docx-pdf  enrich indexed SharePoint Word documents and retrieve their cached assets
   scan-sysml a SysML v2 textual model as JSON lines, for a model DB only (never a prose DB)
   model-resolve  resolve a model DB's references to qualified names; write the edges and metaclasses (no LLM)
   model-show     one model element: metaclass, owner, types, owned and inherited features
@@ -19,6 +31,8 @@ USAGE = """usage: docmem <command> ...
   stats  what the index holds and how big it is
   scan-wiki  random Wikipedia articles from the dump (by HTTP Range), linked to their revisions
   refresh    close the index's gaps with one more read per source
+  rebuild    refresh one indexed source and rebuild its index and derived content
+  refresh-topic  select and refresh documents related to systems or topics
   improve    link entities across documents, group topics (stored records only, no source reads)
   kwsearch   BM25 keyword search over an index's passages (no vectors, no LLM)
   ontology   load a SKOS concept scheme (IPTC Media Topics JSON or SKOS RDF) into an index (no LLM)
@@ -36,12 +50,34 @@ def main():
     cmd, argv = sys.argv[1], sys.argv[2:]
     if cmd == "scan":
         from .scan import main as m
+    elif cmd == "scan-structured":
+        from .structured import main as m
     elif cmd == "scan-wiki":
         from .scan_wiki import main as m
     elif cmd == "scan-confluence":
         from .scan_confluence import main as m
+    elif cmd == "crawl":
+        from .crawl import main as m
+    elif cmd == "crawl-heads":
+        from .crawl_heads import main as m
     elif cmd == "scan-mediawiki":
         from .scan_mediawiki import main as m
+    elif cmd == "media":
+        from .media import main as m
+    elif cmd == "topology":
+        from .topology import main as m
+    elif cmd == "identifiers":
+        from .identifiers import main as m
+    elif cmd == "documents":
+        from .documents import main as m
+    elif cmd == "units":
+        from .units import main as m
+    elif cmd == "relationships":
+        from .relationships import main as m
+    elif cmd == "cache":
+        from .source_cache import main as m
+    elif cmd == "docx-pdf":
+        from .docx_pdf import main as m
     elif cmd == "scan-sysml":
         from .scan_sysml import main as m
     elif cmd == "model-resolve":
@@ -64,6 +100,12 @@ def main():
         from .evaluate import main as m
     elif cmd == "refresh":
         from .refresh import main as m
+    elif cmd == "linked-documents":
+        from .linked_documents import main as m
+    elif cmd == "refresh-topic":
+        from .refresh_topic import main as m
+    elif cmd == "rebuild":
+        from .rebuild import main as m
     elif cmd == "improve":
         from .improve import main as m
     elif cmd == "stats":

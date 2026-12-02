@@ -7,17 +7,20 @@ license = "Apache-2.0"
 # Everything docmem imports. cognee is not among them: docmem's store (docmem/kb.py) writes its own
 # graph and vector tables with nanolance.
 dependencies = [
-    "cognee-egress",      # ../../cognee_egress: standard library only
     "nanolance",          # built from source or taken from your package index (see WORK.md)
     "numpy",
     "pyarrow",
     "pydantic>=2",
     "filelock",
     "fastembed",          # local embeddings (onnxruntime); the model is downloaded once, or pre-provisioned
+    "onnxruntime",        # local CPU reranker
+    "tokenizers",         # local CPU reranker tokenizer
     "openai>=1.0",        # your OpenAI-compatible LLM / embedding server
     "mwparserfromhell",   # scan-wiki, wikiplain
     "rdflib",             # ontology, wiki-categories
     "openpyxl",           # tools/import_anzsrc.py (the ANZSRC .xlsx workbook)
+    "pymupdf>=1.24",      # PDF text, tables and rendered pages
+    "anthropic>=0.39",    # Anthropic-compatible vision descriptions
 ]
 
 [project.optional-dependencies]
@@ -31,4 +34,4 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["docmem*"]
+include = ["docmem*", "cognee_egress*"]

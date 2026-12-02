@@ -53,6 +53,8 @@ def page_records(
         "url": site.page_url(page["title"]),
     }
     md, links = RENDERERS[extractor](page["title"], page["wikitext"])
+    from .identifiers import mentions
+    links.extend(mentions(md))
     return list(
         scan_bytes(md.encode("utf-8"), doc, page["title"], target_words, max_words, links=links)
     )

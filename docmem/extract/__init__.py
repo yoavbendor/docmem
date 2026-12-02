@@ -11,6 +11,7 @@ RENDERERS = {
     wikiplain.EXTRACTOR: wikiplain.to_markdown_with_links,
     wikivalues.EXTRACTOR: wikivalues.to_markdown_with_links,
     confluence.EXTRACTOR: confluence.to_markdown_with_links,
+    "confluence/2": confluence.to_markdown_with_tabs,
 }
 
 

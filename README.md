@@ -2,7 +2,8 @@
 
 > At work: see [WORK.md](WORK.md) to set up from a fresh clone and run the decision-model evaluation.
 
-Index local documents into **Lance tables written by nanolance**, keeping only vectors and provenance, never the text.
+Index documents into **Lance tables written by nanolance**, keeping vectors and provenance rather than passage text.
+The separately managed, private source cache can retain source content on disk for version-validated reuse.
 docmem does not need cognee or Ladybug: its store is `docmem/kb.py` (see *The store*).
 Questions are answered by reading the cited byte ranges back from the files. Your OpenAI-compatible
 server writes the answers.
@@ -23,18 +24,33 @@ or by hand:
 
 ```sh
 uv venv && source .venv/bin/activate
-uv pip install <nanolance>/bindings/python ../../cognee_egress -e .
+uv pip install <nanolance>/bindings/python -e .
 ```
 
-Everything installed is in `pyproject.toml`: nanolance, cognee-egress (this repository, standard library only),
-numpy, pyarrow, pydantic, filelock, fastembed, openai, mwparserfromhell, rdflib and openpyxl, plus their own dependencies,
-about 45 packages in all. `azure-identity` is optional (`docmem[entra]`). The repository's `cognee` package is not
-installed.
+Everything installed is in `pyproject.toml`: nanolance, numpy, pyarrow, pydantic, filelock, fastembed, openai,
+mwparserfromhell, rdflib and openpyxl (plus vendored `cognee_egress`, standard library only), and their own
+dependencies, about 45 packages in all. `azure-identity` is optional (`docmem[entra]`).
 
 A server behind a corporate TLS proxy: set `DOCMEM_CA_BUNDLE` to the PEM file of the CA certificates to trust for the
 calls to `--api-base` (chat and embeddings).
 
+### Corporate OpenAI / Anthropic API server with short-lived tokens
+
+If your organization serves models behind an OpenAI/Anthropic-compatible gateway and issues short-lived bearer tokens via an internal CLI, point `DOCMEM_AUTH=token-cmd` at that command:
+
+```sh
+export DOCMEM_AUTH=token-cmd
+export DOCMEM_TOKEN_CMD="your-auth-cli get-token"
+export DOCMEM_API_BASE=https://llm.corp.example/v1
+export DOCMEM_MODEL=claude-haiku-4-5
+```
+
+The token is resolved on demand and never stored in the docmem index.
+The default local embedding model works with any OpenAI-compatible chat server.
+
 ## Use
+
+`index`, `crawl`, `docx-pdf`, and `rebuild` use LLM graph enrichment by default and require a configured chat model. Pass `--no-enrich` to skip it. For DOCX files, this does not disable the separate vision descriptions.
 
 ```sh
 docmem scan ~/docs | docmem index --db ~/kb          # first time, and after any edit (only changes are re-embedded)
@@ -52,11 +68,62 @@ docmem stats --db ~/kb
   questions must be embedded with the same one.
 - **ask options:**
   - `-k 6`: passages given to the model.
+  - `--diligent`: request claim-level citations, source conflicts and explicit uncertainty about completeness.
+  - `--answer-tokens N`: set the output budget for each answer call when the default is insufficient.
   - `--context section`: give the whole enclosing section, up to `--max-bytes`.
-  - `--rerank 20`: fetch 20 candidates and let the chat model keep the best k.
-  - `--no-answer`: retrieval only, no API.
+  - `--rerank 20`: fetch 20 candidates and let the chat model keep the best k. Add
+    `--rerank-with cohere` to use a Bedrock-compatible Cohere Rerank endpoint instead; the chat model then answers
+    from the reranked passages. This reranks the initial retrieval, not follow-up searches.
+  - `--rerank-with local --rerank-model /path/to/model`: use a pre-provisioned quantized
+    `Xenova/ms-marco-MiniLM-L-6-v2` ONNX cross-encoder on CPU. This is a different model from
+    Cohere: scores and ordering are not interchangeable. Long passages are split at the model's
+    own context length and ranked by their best-scoring chunk. The model directory must contain
+    `config.json`, `tokenizer.json`, and `onnx/model_quantized.onnx`; inference does not download it.
+  - `--no-answer`: skip answer generation; Cohere reranking still calls the configured API server if selected.
+- **Timing:** `ask` reports query embedding, Lance vector search, graph lookup, initial source reads,
+  reranking and answer time. Source-read timings group passages by Confluence, bridge SharePoint,
+  bridge Polarion, published media and other sources, and also list per-document reads. Repeated
+  passages may use the process's in-memory source cache. `answer_s` includes follow-up work when
+  hops are enabled; `answer_model_s` times answer calls, and follow-up search timings are separate.
 - **Changed files:** every passage's SHA-256 is checked when it is read back. A file changed since indexing shows
   `[CHANGED: re-run scan | index]`, and that passage is not given to the model.
+- **Unavailable sources:** `ask` answers from readable, verified passages and reports retrieved passages it
+  could not use. Coverage of retrieved passages does not establish that the index or answer is complete.
+
+Use `docmem ask --db ~/kb --llm gemma-gpu --interactive` to keep source reads in memory across
+questions in the same process. `:refresh` forces the next question to reread its sources and `:quit` exits.
+`ask` enables the private persistent source cache by default with an OpenAI/Anthropic API server, local Gemma, or another chat server;
+it is reused across runs for the same database path. Confluence pages and SharePoint files are validated against the
+current Confluence version or SharePoint eTag on each question. Content is stored separately from the
+index under `DB/source-cache`, with a SQLite LRU index and private permissions. The default disk budget is
+5,000,000,000 bytes; set `MAX_MRU_SIZE` in bytes or `DOCMEM_CACHE_DIR` to change it. `docmem cache --db DB`
+shows usage. Least-recently-used entries are evicted, and entries larger than the budget are not cached.
+Polarion LiveDocs, work items and images do not yet have a reliable complete dependency-version contract and
+are read from their source rather than treated as current from this disk cache. Existing indexed byte-range
+checks remain in use; an updated source with an old index is reported changed and needs reindexing.
+
+Published Visio `File:` pages can be added as priority crawl heads using their local bridge URL in
+`crawl-heads --file`. Their MediaWiki text contains the separately labelled AI-generated description,
+page-by-page shapes, and connector descriptions, including inferred and unresolved endpoints. The crawler
+indexes those sections and enriches them like other pages; generated descriptions and inferred connectors
+are not verified diagram facts. `docmem media 'File:Drawing.vsdx'` returns JSON with the current original
+and PNG URLs and the text revision URI. The PNG is not embedded or searched as an image by docmem. The
+bridge currently publishes a preview of one page, although it can expose extracted text from other pages.
+For exhaustive agent access, `docmem documents --db ~/kb --visio` lists indexed Visio document revisions;
+each entry includes the indexed description's revision URI and section, plus current bridge image and
+original-file URLs when available. `media_status` compares the bridge's text revision with the indexed
+revision; it does not verify the image bytes. A bridge error is reported per item.
+`docmem documents --db ~/kb --uri 'REVISION_URI'` returns every indexed passage in source order, with
+its read-back status and text only when verified. `docmem media 'File:Drawing.vsdx'` gives the current
+image and original links. A list of indexed revisions is not a list of every drawing in SharePoint.
+
+Confluence and MediaWiki scans extract exact mentions of observed engineering identifier prefixes
+`AS`, `IT`, `ITM`, `SY`, `BH`, `CAB`, and `CAM` followed by digits. Whitespace between the prefix and
+digits is normalized for matching; the original spelling and passage location remain on the graph edge.
+For example, `docmem identifiers --db ~/kb AS5000013` lists indexed passage references as JSON. These
+edges represent mentions, not verified system identity, BOM membership, or physical connectivity.
+Documents indexed before this feature need identifier backfill or reindexing; an already running crawler
+loads the new extractor only when restarted.
 
 ### Multi-hop
 
@@ -210,6 +277,43 @@ indexes are unchanged; a document's `extractor` says which one made its passages
 
 ## Confluence pages (`scan-confluence`)
 
+The shared crawl frontier can be prepared with `docmem crawl-heads --db DB --file roots.txt` (one
+Confluence or Polarion URL per line). Roots go before already pending sources, in the order given;
+previously visited roots are scheduled again. `--retry-failed` returns failed sources to the queue,
+and `--revisit-all` schedules all known sources again. `docmem crawl --db DB` processes the frontier;
+preparing it does not start the worker. When the worker marks a page complete, its source, title, revision and discovered-link count
+are appended as JSON lines to `DB/crawl.log`. The log contains no passage text.
+The frontier is stored in `DB/crawl_queue.sqlite3`; the graph and vectors remain in nanolance.
+Use `docmem crawl --db DB --enrich` with `DOCMEM_API_BASE`, `DOCMEM_MODEL` and authentication configured
+to extract summaries, entities, topics and relations while each page is indexed.
+Alternatively choose `--llm api`, `--llm gemma-cpu` or `--llm gemma-gpu`; this enables enrichment.
+The Gemma options connect to already running local servers on ports 8001 and 8002 respectively. Override
+their base URL or model name with `--llm-base` and `--llm-model`. The worker checks the local model is
+available before touching the queue and never sends external auth credentials to it.
+
+The local proof-of-concept environments on this host can be served from the repository root with
+`python3 apps/docmem/tools/run_local_gemma.py cpu --context 4096` or `gpu --context 4096`.
+
+For answering, start the GPU server once in a persistent terminal or tmux session:
+
+```bash
+tmux new-session -d -s docmem-gemma-gpu \
+  'python3 apps/docmem/tools/run_local_gemma.py gpu --context 4096'
+docmem ask --db ~/.local/share/docmem/kb --llm gemma-gpu "Your question"
+```
+
+Each `ask` connects to the already loaded model; it does not start or stop the server.
+The server disables per-token logits because docmem does not request log probabilities; this avoids
+materializing logits for every prompt token. Requests requiring log probabilities are unsupported.
+`--llm gemma-cpu` selects the CPU server. The 4096-token context in this example includes
+both source passages and the answer. The existing GPU guard stops the server if free VRAM
+falls below 20 GiB or another GPU compute process appears. Local answer selection does not
+change the index's embedding model or make remote document sources available offline.
+The context size is explicit: choose a size that fits the documents and available memory. GPU mode
+uses full offload and stops if fewer than 20 GiB remain free or another compute process appears.
+The worker follows supported Confluence content links, child pages and bridge wiki links; it does not
+assess topical relevance. Failed sources remain in the frontier until `--retry-failed` is requested.
+
 The Wikipedia trick on your own Confluence: each page version is a document, the index keeps byte ranges and
 vectors, and `ask` fetches the version again to read a passage. No page text is stored.
 
@@ -229,6 +333,8 @@ docmem ask --db ~/kb "what is our retry budget?"
 - **Text:** the `confluence/1` extractor turns the page's storage format into markdown: headings, paragraphs,
   lists, table rows (cells joined by ` | `), the code and noformat macros as fenced blocks, other macros' bodies.
   Images, attachments, user mentions and macro parameters are dropped.
+- **Tabs:** `scan-confluence --extractor confluence/2` also preserves `ui-tab` titles as section headings.
+  Choose it when creating a new index so tab content can be retrieved with its label.
 - **Links:** labels become categories; links to pages become link targets (`<space>:<title>`), so `ask --links`
   follows them as it follows Wikipedia links, and `ask --link-notes` names them.
 - **Self-check:** before writing anything, the first page's first passage is read back the way `ask` will read it.
@@ -466,3 +572,130 @@ docmem align --from-provenance --kb ~/kb --model ~/model_db --model-name NAME --
   them unchanged. `meta.json` counts the annotations, the anchor forms and the sources whose file is not in the KB.
 - **Code and text files** (`scan --ext`, `--name`) are cut with no heading detection, so a `#` comment in CMake or YAML
   is not a section; their passage path is the file name. `--include-hidden` reads hidden directories such as `.github`.
+
+### SharePoint Word PDF enrichment
+
+The crawler prepares an additional, revision-bound extraction for SharePoint `.docx` files. It exports the document through the local bridge and uses docmem to extract every PDF page's text and detected tables, render a PNG, and obtain a vision model description. The generated Markdown, PDF and images are stored together in the database's private, size-bounded source cache; passages, vectors and identifier links are indexed separately. Vision text is a model-generated interpretation, and detected tables can be inaccurate or incomplete.
+
+Install docmem with its declared dependencies and set `DOCMEM_AUTH=token-cmd` (or configure `ANTHROPIC_AUTH_TOKEN` / `DOCMEM_API_KEY`) for vision descriptions. The PDF and Visio extraction code is included in docmem. Every described page invokes the configured vision model. The running crawler must be restarted to load code changes before it can process newly discovered Word documents.
+
+To prepare and index all previously indexed SharePoint DOCX revisions, run:
+
+```bash
+.venv/bin/docmem docx-pdf --db ~/.local/share/docmem/kb
+```
+
+List the Word documents already indexed, along with any indexed extraction URIs, using
+`docmem documents --db ~/.local/share/docmem/kb --docx`. This inventory contains
+indexed revisions; it does not include pending or failed crawl queue entries.
+To inspect the frontier instead, add `--status pending`, `--status failed`, or
+`--status done`; failed entries include the recorded error. `--status all` returns
+both the indexed inventory and the matching queue entries. Queue entries can be
+different links to the same file.
+
+The backfill prepares artifacts while crawling continues, then waits for the current crawl item before indexing so the two processes do not write the keyword index concurrently. Rerunning reuses complete artifacts that remain in the cache. `--uri` selects a single original bridge revision. Graph enrichment is enabled by default; use `--no-enrich` to skip it.
+
+A derived URI begins with `docmem-docx://`. Read passages with `docmem documents --db DB --uri DERIVED_URI`; materialize its PDF, Markdown, and page images into an empty private directory with:
+
+```bash
+.venv/bin/docmem docx-pdf --db ~/.local/share/docmem/kb \
+  --uri "$DERIVED_URI" --assets /path/to/private/output
+```
+
+Read-back checks the current SharePoint file identity and eTag. A changed file is reported as changed; an artifact evicted from the bounded MRU is reported missing and needs reprocessing. LLM-generated descriptions cannot be reconstructed byte-for-byte after eviction. The extracted Markdown includes links to images relative to the materialized output directory. The original bridge text remains separately indexed.
+
+### Structured Excel and ARXML
+
+List indexed sources or inspect the crawl frontier:
+
+```bash
+docmem documents --db "$HOME/.local/share/docmem/kb" --xlsx --status all
+docmem documents --db "$HOME/.local/share/docmem/kb" --arxml --status all
+```
+
+Scan local `.xlsx`, `.xlsm`, or `.arxml` files into the normal indexing protocol:
+
+```bash
+docmem scan-structured /path/to/matrix.xlsx /path/to/system.arxml | docmem index --db /path/to/index
+```
+
+For an indexed SharePoint `.xlsx` or `.arxml` bridge revision, after restarting the bridge with the updated `/docmem/structured` endpoint:
+
+```bash
+docmem scan-structured --db /path/to/index --bridge-revision "$REVISION_URI" | docmem index --db /path/to/index
+```
+
+Excel passages retain each worksheet, row number, cell column and value, plus formulas and local-file hyperlinks where available. A header-scoring heuristic proposes header names; they are explicitly marked as inferred, and rows above the candidate header remain present. Check the source for merged cells, multiple table regions, formula results and inferred labels. ARXML passages preserve XML element paths, occurrence numbers, attributes and text; this is generic XML extraction, not a validated AUTOSAR semantic model. Local scans verify the original file hash at read-back. SharePoint scans cache the structured source under its file identity and eTag and check the revision before reuse. The SharePoint workbook API reports an error for ranges above 10,000 cells; docmem will not silently index a partial sheet. The MCP text reader limits SharePoint ARXML files to 5 MB. SharePoint `.xlsm` and legacy `.xls` are not currently supported by the structured bridge route. Restart the crawler to load automatic structured indexing for newly visited SharePoint `.xlsx` and `.arxml` files. Coordinate writes with the active crawler: the current keyword index is not safe for concurrent indexers.
+
+### Rebuild a source with the current extractors
+
+To redownload and reprocess one document and force its index entries to be rebuilt, use its indexed source revision URI, one of its derived extraction URIs, or its SharePoint URL (including a short link):
+
+```bash
+docmem rebuild --db "$HOME/.local/share/docmem/kb" \
+  --uri "$DOCUMENT_URI" --refresh
+```
+
+Graph topics, entities and summaries are regenerated by default using the configured docmem LLM; use `--no-enrich` to skip graph enrichment. DOCX refresh also regenerates its PDF, page images and vision descriptions. XLSX and ARXML refresh re-downloads the structured source through the bridge. The bridge resolves SharePoint short links to the upstream filename before choosing the extractor; the original sharing URL is retained when fetching. Rebuild prepares the source while the crawler runs, then takes priority for the index lock after the current crawl item completes. The bridge and crawler need the current code; the structured bridge endpoint is unavailable until the bridge is restarted. Local files are read again. The command refreshes one document and does not refresh the documents it links to.
+
+Generated artifacts receive a content-specific URI, so older citations are not silently changed. Older indexed extractions can still appear in search results; inspect their revision and URI when comparing them. Cache eviction may remove either artifact. Agents must query docmem again to see the rebuilt content; existing conversation context is not rewritten. Large SharePoint sheets and ARXML files are still subject to the upstream limits described above.
+
+### Traverse evidence units
+
+Agents can read a document's verified passages as ordered units:
+
+```bash
+docmem units --db "$HOME/.local/share/docmem/kb" --uri "$DOCUMENT_URI"
+docmem units --db "$HOME/.local/share/docmem/kb" --uri "$DOCUMENT_URI" --after "$UNIT_ID"
+docmem units --db "$HOME/.local/share/docmem/kb" --uri "$DOCUMENT_URI" --sheet 'VAR1 (B1)'
+```
+
+Each unit includes its heading path, extracted-source byte offset, length, SHA-256 and stable unit ID. Structured spreadsheet rows and ARXML elements include parsed `data`. `--sheet` selects the exact named worksheet; it does not infer system variants or automatically include shared sheets. DOCX vision blocks and published Visio AI descriptions are marked `generated_vision`; verify their assertions against the page image or native topology. `--after` resumes only if that unit is still present; unavailable or changed passages are reported without their text. Unit boundaries follow existing indexed passages, so a previously split large table or row may still need adjacent passages.
+
+### Agent-contributed relationships
+
+Agents can propose directed or bidirectional **candidate** connections between existing graph nodes. First obtain endpoint IDs with `docmem relationships --db DB identifier AS1234`, or use the document `node_id` and a unit's `passage_id`. Obtain a verified `unit_id` and its revision URI with `docmem units`.
+
+```bash
+docmem relationships --db "$DB" propose \
+  --subject "$SUBJECT_NODE_ID" --predicate connected_to --object "$OBJECT_NODE_ID" \
+  --scope 'SYS-A B0' --agent "$AGENT_ID" --evidence-uri "$DOCUMENT_URI" --unit-id "$UNIT_ID"
+
+docmem relationships --db "$DB" vote --assertion "$ASSERTION_ID" \
+  --stance dispute --agent "$OTHER_AGENT_ID" --evidence-uri "$DOCUMENT_URI" --unit-id "$UNIT_ID" \
+  --rationale 'Explain the interpretation without copying source passages'
+
+docmem relationships --db "$DB" list --node "$SUBJECT_NODE_ID"
+```
+
+Add `--bidirectional` when proposing a symmetric relation. Every proposal includes an initial support event; events retain the contributor, stance, rationale, unit identity, source revision, byte span and hash. `--agent` is a caller-supplied label, not authenticated identity. Repeat submissions do not count as additional agents. The review output distinguishes distinct source identities from agents, separates generated-vision support, and shows disputes. Counts include only evidence that is still readable and verified; missing endpoints are marked orphaned. Source identity groups a SharePoint original and its derived extractions together. Counts are not probabilities and do not prove the claim; every relation remains a candidate. The list is ranked by verified source-extraction sources, all verified sources, then distinct supporting agents. Candidate links can be inspected and traversed explicitly. `docmem ask --agent-links` supplies related candidates as navigation hints to the chat model; they are not cited evidence and do not automatically retrieve their evidence sources. Use `relationships list` to inspect the actual supporting and disputing sources.
+
+### Inspect native Visio topology
+
+```bash
+docmem topology --db "$HOME/.local/share/docmem/kb" --uri "$VISIO_REVISION_URI"
+```
+
+For an indexed published `File:…vsdx` revision, this returns all pages' native shape IDs, labels, grouping, connectors, explicit and inferred edges, unresolved endpoints, text bindings, and geometry. It checks that the published text revision is the indexed one, reports a locally computed SHA-256 for the downloaded original and links the one published preview page. The original hash is not compared against a publication digest; verify inferred endpoints against the drawing. Parsed topology is reused from the private bounded source cache by revision and original byte hash; the original is downloaded to calculate that hash on each call. This command exposes structured data to agents but does not yet index each shape or connector as a graph node.
+
+### Refresh systems or topics
+
+Preview all indexed documents matching any supplied keyword, title or graph topic:
+
+```bash
+docmem refresh-topic --db "$HOME/.local/share/docmem/kb" \
+  --topic SYS-A --topic VAR1
+```
+
+Add `--uri` for an indexed source URI or SharePoint URL that the search did not find; repeat it for additional sources. By default this includes all indexed documents reachable through recorded outgoing links, which may include a large part of the dataset. Add `--no-follow-links` to restrict selection to directly matching documents. Add `--run` to create a persistent job and redownload, reprocess and reindex the selection, including supported derived documents. The command prints the job ID; resume an interrupted job and retry failed items with `docmem refresh-topic --db "$HOME/.local/share/docmem/kb" --resume JOB_ID`. Completed items are not repeated. Refreshes coordinate writes with the crawler; configure the same LLM and SharePoint environment used for `docmem rebuild`. The selection is based on what is already indexed and is not proof that all related documents were found.
+
+SharePoint PDF exports are inspected for hyperlink annotations. The bridge indexes those links and the PDF extraction retains them with page context; supported Confluence, Polarion and SharePoint destinations are placed in the shared crawl queue after indexing. The graph records a `links_to` edge from the source passage or document to a target, and an `is_target` edge from a matching indexed destination. A PDF export may omit links present in the original Office document, and image-only links cannot be guaranteed; verify the original when completeness is required. Previously indexed documents need a refresh to acquire newly extracted links, and the crawler must be restarted to load new link-discovery code.
+
+### Explore linked documents
+
+```bash
+docmem linked-documents --db "$HOME/.local/share/docmem/kb" \
+  --uri 'http://127.0.0.1:8000/w/index.php?oldid=6561'
+```
+
+The JSON contains reachable indexed documents with their hop distances, directed `links` with the source passage and anchor, and `unresolved` targets for which no indexed destination is connected. `--direction incoming` finds documents linking to the root, and `--direction both` traverses in either direction. Traversal visits each source revision once and terminates on cycles; cycle edges are retained as evidence. DOCX and structured extractions are grouped with their source revision. This reads the existing graph without checking live sources; missing, older, unrefreshed or differently encoded links can make the results incomplete. Following all links may return much of the dataset.
