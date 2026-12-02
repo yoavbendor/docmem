@@ -206,3 +206,31 @@ def test_inplace_upgrade_idempotent_zero_text_and_prune(tmp_path, monkeypatch):
     remaining_units = kb._rows(kb._nodes, "type = 'DocUnit'")
     assert all("thermal_spec.md" not in r["name"] for r in remaining_units)
     assert kb._vectors(store.FILE_CENTROIDS).count_rows() == 1
+
+
+def test_robust_centroid_resists_outliers():
+    import numpy as np
+
+    core = [
+        np.array([1.0, 0.02, 0.0, 0.0], dtype=np.float32),
+        np.array([1.0, -0.02, 0.01, 0.0], dtype=np.float32),
+        np.array([1.0, 0.0, -0.01, 0.02], dtype=np.float32),
+        np.array([1.0, 0.01, 0.02, -0.01], dtype=np.float32),
+        np.array([1.0, -0.01, 0.0, 0.01], dtype=np.float32),
+    ]
+    outliers = [
+        np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32),
+        np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+    ]
+    clean = np.mean(core, axis=0)
+    clean /= np.linalg.norm(clean)
+
+    noisy = core + outliers
+    plain = np.mean([v / np.linalg.norm(v) for v in noisy], axis=0)
+    plain /= np.linalg.norm(plain)
+    robust = hierarchy._mean_unit_vec(noisy)
+
+    plain_drift = 1.0 - float(np.dot(plain, clean))
+    robust_drift = 1.0 - float(np.dot(robust, clean))
+    assert robust_drift < plain_drift * 0.5
+

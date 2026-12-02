@@ -314,12 +314,34 @@ def cut_units(
 # ---------------------------------------------------------------- centroids (free, offline)
 
 
-def _mean_unit_vec(vecs: list[np.ndarray]) -> np.ndarray | None:
+def _mean_unit_vec(vecs: list[np.ndarray], iters: int = 10, eps: float = 1e-5) -> np.ndarray | None:
+    """Robust centroid via Weiszfeld geometric median on the unit sphere (smoothly down-weights
+    boilerplate/outlier passages without hard-dropping any passage)."""
     if not vecs:
         return None
-    m = np.mean(np.stack(vecs, axis=0), axis=0, dtype=np.float32)
-    norm = float(np.linalg.norm(m))
-    return (m / norm).astype(np.float32) if norm > 0 else m.astype(np.float32)
+    X = np.stack(vecs, axis=0).astype(np.float32)
+    norms = np.linalg.norm(X, axis=1, keepdims=True)
+    X = np.where(norms > 0, X / np.maximum(norms, eps), X)
+    c = np.mean(X, axis=0)
+    nc = float(np.linalg.norm(c))
+    if nc == 0.0:
+        return c.astype(np.float32)
+    c = c / nc
+    if len(X) <= 2:
+        return c.astype(np.float32)
+    for _ in range(iters):
+        d = np.linalg.norm(X - c, axis=1)
+        w = 1.0 / np.maximum(d, eps)
+        c_new = (w[:, None] * X).sum(axis=0) / w.sum()
+        nc = float(np.linalg.norm(c_new))
+        if nc == 0.0:
+            break
+        c_new = c_new / nc
+        if float(np.linalg.norm(c_new - c)) < eps:
+            c = c_new
+            break
+        c = c_new
+    return c.astype(np.float32)
 
 
 def build_centroids(kb) -> dict:
