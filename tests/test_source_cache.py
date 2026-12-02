@@ -15,7 +15,7 @@ def test_cache_checks_version_and_survives_restart(tmp_path):
 
 def test_cache_evicts_least_recently_used_to_stay_within_disk_budget(tmp_path):
     block = os.statvfs(tmp_path).f_frsize or 1
-    size = block + 1
+    size = max(block + 1, 80_000)
     cache = SourceCache(tmp_path / 'cache', max(4 * block, 200_000))
     assert cache.put('one', '1', b'a' * size)
     assert cache.put('two', '1', b'b' * size)
@@ -35,7 +35,7 @@ def test_oversized_entry_is_not_cached(tmp_path):
 def test_lower_budget_evicts_old_entries_on_reopen(tmp_path):
     root = tmp_path / 'cache'
     block = os.statvfs(tmp_path).f_frsize or 1
-    size = block + 1
+    size = max(block + 1, 80_000)
     cache = SourceCache(root, max(10 * block, 1_000_000))
     assert cache.put('one', '1', b'a' * size)
     assert cache.put('two', '1', b'b' * size)

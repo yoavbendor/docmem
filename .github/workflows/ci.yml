@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build nanolance & run pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install C++ build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build
+
+      - name: Cache HuggingFace embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-bge-small-en-v1.5
+
+      - name: Build nanolance and install docmem
+        run: |
+          bash tools/work/setup.sh
+          uv pip install --python .venv/bin/python pytest
+
+      - name: Syntax check
+        run: .venv/bin/python -m compileall -q docmem tests tools cognee_egress
+
+      - name: Run unit & integration tests
+        run: .venv/bin/pytest tests/ -v
+
+      - name: Run before/after hierarchy benchmark
+        run: .venv/bin/python tools/eval_hierarchy.py
