@@ -11,14 +11,14 @@ from . import ask, docx_pdf, sources, store
 
 
 def vision_ranges(raw):
-    """Locate generated vision blocks within page-aligned DOCX extraction markdown."""
+    """Locate generated vision blocks within page-aligned PDF/DOCX or Confluence extraction markdown."""
     text = raw.decode('utf-8')
-    marks = list(re.finditer(r'^## Page \d+\s*$|^### Visual content — .*\(vision\)\s*$', text, re.MULTILINE))
+    marks = list(re.finditer(r'^## [^\n]+$|^### Visual content — .*\(vision\)\s*$', text, re.MULTILINE))
     spans = []
     for i, match in enumerate(marks):
         if not match.group().startswith('### Visual content'):
             continue
-        end = next((m.start() for m in marks[i + 1:] if m.group().startswith('## Page ')), len(text))
+        end = next((m.start() for m in marks[i + 1:] if m.group().startswith('## ')), len(text))
         spans.append((len(text[:match.start()].encode('utf-8')), len(text[:end].encode('utf-8'))))
     return spans
 

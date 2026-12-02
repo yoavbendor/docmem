@@ -471,6 +471,14 @@ class KB:
             return None
         return self._db.create_table(collection, schema=self._vector_schema())
 
+    def upsert_vectors(self, collection: str, items: list[tuple[str, Any]]) -> None:
+        """Upsert pre-computed (id, vector) pairs into ``collection`` under the write lock."""
+        if not items:
+            return
+        rows = [{"id": str(i), "vector": np.asarray(v, dtype=np.float32).tolist()} for i, v in items]
+        with self.writing():
+            self._upsert(self._vectors(collection, create=True), "id", rows, self._vector_schema())
+
     async def has_collection(self, collection: str) -> bool:
         return self._vectors(collection) is not None
 

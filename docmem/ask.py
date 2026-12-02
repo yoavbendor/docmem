@@ -165,11 +165,17 @@ async def best_of(question: str, cands, n: int):
     return await hits_for([pid for _, pid in scored], {pid: round(d, 4) for d, pid in scored})
 
 
-async def hybrid(question: str, k: int, db):
+async def hybrid(question: str, k: int, db, use_hierarchy: bool = False):
     """Vector and keyword (BM25) results fused by reciprocal rank (1 / (60 + rank) summed), top k."""
     from .keywords import KeywordIndex
 
-    vec, timing = await retrieve(question, 3 * k)
+    if use_hierarchy:
+        from . import hierarchy
+
+        graph, vector = await store.engines()
+        vec, timing = await hierarchy.hierarchical_retrieve(graph, vector, question, 3 * k)
+    else:
+        vec, timing = await retrieve(question, 3 * k)
     t = time.time()
     kw = KeywordIndex(db).search(question, 3 * k)
     timing["keyword_ms"] = round((time.time() - t) * 1000, 1)
@@ -801,8 +807,14 @@ async def follow(queries: list[str], hits, a, omitted=None, source_details=None,
 async def ask_one(question: str, a, chat):
     sources.begin_query()
     before = chat.usage["calls"] if chat else 0
+    use_hierarchy = bool(getattr(a, "hierarchy", False))
     if a.keywords:
-        hits, timing = await hybrid(question, a.rerank or a.k, a.db)
+        hits, timing = await hybrid(question, a.rerank or a.k, a.db, use_hierarchy=use_hierarchy)
+    elif use_hierarchy:
+        from . import hierarchy
+
+        graph, vector = await store.engines()
+        hits, timing = await hierarchy.hierarchical_retrieve(graph, vector, question, a.k, a.rerank or a.k)
     else:
         hits, timing = await retrieve(question, a.k, a.rerank or a.k)
     linked = []
@@ -940,6 +952,9 @@ def add_common(ap):
                          "each part separately; no LLM; 0 = off")
     ap.add_argument("--keywords", action="store_true",
                     help="hybrid retrieval: fuse vector and keyword (BM25) results by reciprocal rank")
+    ap.add_argument("--hierarchy", action="store_true",
+                    help="multi-level retrieval: combine atomic unit (sentence/row/vision), passage, "
+                         "section centroid, and page centroid embeddings")
     ap.add_argument("--terms", type=int, default=0, metavar="N",
                     help="add up to N passages of other documents sharing the hits' rarest terms; no LLM")
     ap.add_argument("--links", type=int, default=0, metavar="N",
@@ -1112,7 +1127,7 @@ def stats_main(argv=None):
     async def go():
         graph, _ = await store.engines()
         out = {"embed": cfg["embed"], "dims": cfg["dims"], "store": cfg["store"]}
-        for t in ("DocFile", "DocSection", "DocPassage", "DocSummary", "DocEntity", "DocTopic", "DocGap"):
+        for t in ("DocFile", "DocSection", "DocPassage", "DocUnit", "DocSummary", "DocEntity", "DocTopic", "DocGap"):
             out[t] = graph.count_nodes(t)
         size = {}
         for root in (a.db / "store", a.db / "system" / "databases"):
