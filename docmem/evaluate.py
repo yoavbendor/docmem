@@ -71,7 +71,8 @@ async def run(a):
                                                           "two-source" if ranks else "unanswerable"),
                "all_sources": bool(ranks) and len(found) == len(ranks),
                "question": q["question"], "answerable": bool(q.get("sources")),
-               "first_rank": min(found) if found else None, "sources_found": f"{len(found)}/{len(ranks)}",
+               "first_rank": min(found) if found else None, "source_ranks": ranks,
+               "sources_found": f"{len(found)}/{len(ranks)}",
                "stale_hits": sum(h["status"] != "ok" for h in hits), "timing": r["timing"],
                "seconds": round(time.time() - t, 2), "searches": r["searches"], "calls": r["calls"],
                "linked": r["linked"], "pivot_concepts": r["pivot_concepts"],
@@ -96,9 +97,21 @@ async def run(a):
     return rows, (chat.usage if chat else None)
 
 
+def _ndcg(ranks: list[int | None], k: int) -> float:
+    import math
+
+    found = sorted(r for r in ranks if r and r <= k)
+    if not ranks:
+        return 0.0
+    dcg = sum(1.0 / math.log2(r + 1) for r in found)
+    ideal = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(ranks), k) + 1))
+    return dcg / ideal if ideal > 0 else 0.0
+
+
 def summarize(rows, a, usage):
     ans = [r for r in rows if r["answerable"]]
     s = {"questions": len(rows), "answerable": len(ans), "k": a.k, "context": a.context, "rerank": a.rerank,
+         "hierarchy": bool(getattr(a, "hierarchy", False)), "keywords": bool(getattr(a, "keywords", False)),
          "hops": a.hops, "links": a.links, "terms": a.terms, "concepts": a.concepts, "pivot": a.pivot}
     if a.hops:
         s.update({"hop_k": a.hop_k, "max_passages": a.max_passages})
@@ -116,6 +129,7 @@ def summarize(rows, a, usage):
     for k in sorted({1, 3, a.k}):
         s[f"hit@{k}"] = round(sum(1 for r in ans if r["first_rank"] and r["first_rank"] <= k) / max(len(ans), 1), 3)
     s["mrr"] = round(sum(1 / r["first_rank"] for r in ans if r["first_rank"]) / max(len(ans), 1), 3)
+    s[f"ndcg@{a.k}"] = round(sum(_ndcg(r.get("source_ranks") or ([r["first_rank"]] if r["first_rank"] else []), a.k) for r in ans) / max(len(ans), 1), 3)
     gathered = ("all sources gathered" if (a.hops or a.links or a.terms or a.split or a.concepts or a.pivot
                                            or a.with_model or a.with_prose)
                 else f"all sources in top {a.k}")

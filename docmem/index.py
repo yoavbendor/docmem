@@ -243,6 +243,9 @@ async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None):
     t = time.time()
     with graph.writing():
         if delete_ids:
+            from . import hierarchy
+
+            await hierarchy.delete_units_for_passages(graph, delete_ids)
             await graph.delete_nodes(delete_ids)
             for coll in (store.PASSAGES, store.SECTIONS):
                 if await vector.has_collection(coll):
@@ -276,12 +279,14 @@ async def prune(graph, roots: list[str], seen: set[str], st: Stats, kw: KeywordI
 
 
 async def run(lines, a):
-    graph, _ = await store.engines()
+    graph, vector = await store.engines()
     st = Stats(batches=0)
     t0 = time.time()
     kw = None if a.no_keywords else KeywordIndex(a.db, create=True)
+    do_hierarchy = bool(getattr(a, "hierarchy", False)) or await vector.has_collection(store.UNITS)
     pend_embed, pend_graph, pend_delete, pend_edges = [], [], [], []
     pend_kw_add, pend_kw_del = [], []
+    pend_unit_items = []
     doc, sections, passages, links = None, [], [], []
     scan_end = None
     window = []
@@ -294,7 +299,7 @@ async def run(lines, a):
                                auth=getattr(a, 'enrich_auth', None))
 
     async def drain_window():
-        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, window
+        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, pend_unit_items, window
         if enricher and window:
             t = time.time()
             await enrich_plans(window, enricher, a, st)
@@ -306,12 +311,33 @@ async def run(lines, a):
             pend_edges += plan.get("edges", [])
             pend_kw_add += plan.get("kw_add", [])
             pend_kw_del += plan.get("kw_del", [])
+            if do_hierarchy:
+                f = plan["file"]
+                pas = plan["passages"]
+                raw = plan["raw"]
+                for i in sorted(plan.get("new", ())):
+                    p = pas[i]
+                    pend_unit_items.append({
+                        "uri": p.name,
+                        "passage_id": str(p.id),
+                        "section_id": str(p.section.id),
+                        "file_id": str(f.id),
+                        "path": p.path,
+                        "offset": p.offset,
+                        "text": raw[i]["text"],
+                        "extractor": p.extractor,
+                        "doc_sha256": p.doc_sha256,
+                    })
         window = []
 
     async def flush():
-        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del
+        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, pend_unit_items
         if pend_embed or pend_graph or pend_delete:
             await write(pend_embed, pend_graph, pend_delete, st, pend_edges)
+            if do_hierarchy and pend_unit_items:
+                from . import hierarchy
+
+                st["units_embedded"] += await hierarchy.index_passage_units(graph, pend_unit_items)
             if kw:  # only once the batch is in the graph and the vector store
                 kw.delete(pend_kw_del)
                 for pid, text in pend_kw_add:
@@ -322,6 +348,7 @@ async def run(lines, a):
                 f"{time.time() - t0:.0f}s")
         pend_embed, pend_graph, pend_delete, pend_edges = [], [], [], []
         pend_kw_add, pend_kw_del = [], []
+        pend_unit_items = []
 
     for n, line in enumerate(lines, 1):
         if not line.strip():
@@ -361,6 +388,10 @@ async def run(lines, a):
         if scan_end is None:
             raise SystemExit("docmem index: --prune needs a complete scan (no scan_end record)")
         await prune(graph, scan_end["roots"], set(scan_end["uris"]), st, kw)
+    if do_hierarchy or await vector.has_collection(store.SECTION_CENTROIDS):
+        from . import hierarchy
+
+        st["centroids"] = await hierarchy.build_centroids_async(graph)
     st["seconds"] = round(time.time() - t0, 1)
     st["store_seconds"] = round(st["store_seconds"], 1)
     if kw:
@@ -400,6 +431,9 @@ def parser(prog="docmem index", doc=__doc__):
     ap.add_argument("--no-keywords", action="store_true",
                     help="do not build the keyword (BM25) index; passages it would have covered are not searchable "
                          "by kwsearch, so re-index into a new --db to add them later")
+    ap.add_argument("--hierarchy", action="store_true",
+                    help="also index atomic units (sentences, table rows, list items, vision blocks) and "
+                         "section/page centroids for multi-level retrieval")
     return ap
 
 

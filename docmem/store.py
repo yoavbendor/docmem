@@ -19,6 +19,9 @@ from urllib.parse import unquote, urlparse
 
 PASSAGES = "DocPassage_embed_text"
 SECTIONS = "DocSection_path"
+UNITS = "DocUnit_embed_text"
+SECTION_CENTROIDS = "DocSection_centroid"
+FILE_CENTROIDS = "DocFile_centroid"
 STORE_FORMAT = "kb1"  # docmem.kb tables; an index without it was built through cognee and Ladybug
 
 
@@ -182,6 +185,38 @@ def models():
 
         _models = (DocFile, DocSection, DocPassage, DocEntity, DocSummary, DocTopic, DocGap, DocTarget)
     return _models
+
+
+_unit_model = None
+
+
+def unit_model():
+    """The DocUnit DataPoint type (atomic sentence, table row, list item, code, or vision span)."""
+    global _unit_model
+    if _unit_model is None:
+        from pydantic import Field
+
+        from .kb import DataPoint
+
+        class DocUnit(DataPoint):
+            name: str  # source URI
+            key: str
+            kind: str  # sentence | table_row | list_item | code | xml_element | vision
+            origin: str = "source_extraction"  # source_extraction | generated_vision
+            path: str  # enclosing heading path
+            offset: int
+            length: int
+            sha256: str
+            passage_id: str
+            section_id: str = ""
+            file_id: str = ""
+            extractor: str = ""
+            doc_sha256: str = ""
+            embed_text: str = Field(default="", exclude=True)
+            metadata: dict = {"index_fields": ["embed_text"], "identity_fields": ["key"]}
+
+        _unit_model = DocUnit
+    return _unit_model
 
 
 def target(kind: str, name: str):
