@@ -16,9 +16,13 @@ Single user, local directory. Writes hold a file lock in the directory, so two d
 ``--db`` take turns; reads take no lock.
 """
 
+import argparse
+import datetime
+import inspect
 import json
+import os
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +48,16 @@ _EDGE_SCHEMA = pa.schema(
         ("props", pa.string()),
     ]
 )
+
+
+def _default_embed_batch_size() -> int:
+    raw = os.environ.get("DOCMEM_EMBED_BATCH_SIZE")
+    if not raw:
+        return _EMBED_BATCH
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"DOCMEM_EMBED_BATCH_SIZE must be positive, got {value}")
+    return value
 
 
 class DataPoint(BaseModel):
@@ -90,13 +104,19 @@ class Embedder:
     their vectors averaged, instead of being cut off by the tokenizer."""
 
     def __init__(
-        self, spec: str, dims: int, api_base: str | None = None, api_key: str | None = None
+        self,
+        spec: str,
+        dims: int,
+        api_base: str | None = None,
+        api_key: str | None = None,
+        batch_size: int | None = None,
     ):
         self.spec, self.dims = spec, dims
+        self.batch_size = _default_embed_batch_size() if batch_size is None else int(batch_size)
+        if self.batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {self.batch_size}")
         kind, _, self.model = spec.partition(":")
         if kind == "fastembed":
-            import os
-
             from fastembed import TextEmbedding
             from huggingface_hub import constants
 
@@ -117,14 +137,22 @@ class Embedder:
                 f"docmem: unknown embedding model {spec!r}: use fastembed:<model> or openai:<model>"
             )
 
-    def embed(self, texts: list[str]) -> list[np.ndarray]:
-        out: list[np.ndarray | None] = [None] * len(texts)
-        todo = [i for i, t in enumerate(texts) if t and t.strip()]
-        for i in set(range(len(texts))) - set(todo):
+    def embed(self, texts: Sequence[str], *, batch_size: int | None = None) -> list[np.ndarray]:
+        items = list(texts)
+        size = (
+            getattr(self, "batch_size", _EMBED_BATCH)
+            if batch_size is None
+            else int(batch_size)
+        )
+        if size <= 0:
+            raise ValueError(f"batch_size must be positive, got {size}")
+        out: list[np.ndarray | None] = [None] * len(items)
+        todo = [i for i, t in enumerate(items) if t and t.strip()]
+        for i in set(range(len(items))) - set(todo):
             out[i] = np.zeros(self.dims, dtype=np.float32)
-        for start in range(0, len(todo), _EMBED_BATCH):
-            idx = todo[start : start + _EMBED_BATCH]
-            for i, v in zip(idx, self._embed_batch([texts[i] for i in idx])):
+        for start in range(0, len(todo), size):
+            idx = todo[start : start + size]
+            for i, v in zip(idx, self._embed_batch([items[i] for i in idx])):
                 out[i] = v
         for v in out:
             if v.shape != (self.dims,):
@@ -170,6 +198,59 @@ class Embedder:
             for p, long in zip(parts, self._overflows(parts))
         ]
         return (vecs[0] + vecs[1]) / 2
+
+
+def embed_batch(
+    texts: Sequence[str],
+    embedder: Any | Callable[[list[str]], Sequence[Sequence[float] | np.ndarray]],
+    *,
+    batch_size: int | None = None,
+    dims: int | None = None,
+) -> list[np.ndarray]:
+    """Embed ``texts`` in batches using either a docmem ``Embedder`` (local ``fastembed:*`` or
+    external ``openai:*`` such as ``openai:gemma-embeddings``) or any callable
+    ``(batch: list[str]) -> Sequence[vector]``."""
+    items = list(texts)
+    if not items:
+        return []
+    if hasattr(embedder, "embed") and callable(embedder.embed):
+        sig = inspect.signature(embedder.embed)
+        if batch_size is not None and "batch_size" in sig.parameters:
+            vecs = embedder.embed(items, batch_size=batch_size)
+        else:
+            vecs = embedder.embed(items)
+        return [np.asarray(v, dtype=np.float32) for v in vecs]
+    if not callable(embedder):
+        raise TypeError("embedder must be an Embedder instance or a callable(list[str])")
+
+    size = _default_embed_batch_size() if batch_size is None else int(batch_size)
+    if size <= 0:
+        raise ValueError(f"batch_size must be positive, got {size}")
+    out: list[np.ndarray | None] = [None] * len(items)
+    todo = [i for i, t in enumerate(items) if t and t.strip()]
+    inferred_dims = dims
+    for start in range(0, len(todo), size):
+        idx = todo[start : start + size]
+        batch_vecs = [np.asarray(v, dtype=np.float32) for v in embedder([items[i] for i in idx])]
+        if len(batch_vecs) != len(idx):
+            raise ValueError(
+                f"embedder returned {len(batch_vecs)} vectors for a batch of {len(idx)} texts"
+            )
+        for i, v in zip(idx, batch_vecs):
+            if inferred_dims is None:
+                inferred_dims = int(v.shape[0])
+            elif v.shape != (inferred_dims,):
+                raise ValueError(
+                    f"embedder returned {v.shape[0]} dims, expected {inferred_dims}"
+                )
+            out[i] = v
+    if any(v is None for v in out):
+        if inferred_dims is None:
+            raise ValueError("cannot produce zero vectors for all-empty texts without dims")
+        for i, v in enumerate(out):
+            if v is None:
+                out[i] = np.zeros(inferred_dims, dtype=np.float32)
+    return out  # type: ignore[return-value]
 
 
 def _quote(values: Iterable[str]) -> str:
@@ -421,34 +502,39 @@ class KB:
         points: list[DataPoint],
         graph_only: bool = False,
         custom_edges: list[tuple] | None = None,
+        graph_only_points: list[DataPoint] | None = None,
         **_ignored,
     ) -> None:
-        """Store ``points`` and every DataPoint they reach: nodes, the edges between them, and (unless
-        ``graph_only``) the vectors of their index fields. ``custom_edges`` are written last."""
-        nodes, edges = {}, []
+        """Store ``points`` (and optional ``graph_only_points``) and every DataPoint they reach in
+        a single node upsert and a single edge upsert (nested + ``custom_edges`` combined), and
+        embed all index fields of ``points`` together in one batched pass unless ``graph_only``."""
+        embed_nodes: dict[str, DataPoint] = {}
+        edges: list[tuple] = []
         for p in points:
-            _walk(p, nodes, edges)
+            _walk(p, embed_nodes, edges)
+        all_nodes = dict(embed_nodes)
+        if graph_only_points:
+            graph_nodes: dict[str, DataPoint] = {}
+            for p in graph_only_points:
+                _walk(p, graph_nodes, edges)
+            all_nodes.update(graph_nodes)
+        edge_rows = [
+            {
+                "ekey": _edge_key(str(s), r, str(d)),
+                "src": str(s),
+                "rel": r,
+                "dst": str(d),
+                "props": json.dumps(p_ or {}, default=str),
+            }
+            for s, d, r, p_ in (*edges, *(custom_edges or ()))
+        ]
         with self.writing():
-            self._upsert(self._nodes, "id", [_node_row(n) for n in nodes.values()], _NODE_SCHEMA)
             self._upsert(
-                self._edges,
-                "ekey",
-                [
-                    {
-                        "ekey": _edge_key(s, r, d),
-                        "src": s,
-                        "rel": r,
-                        "dst": d,
-                        "props": json.dumps(p_),
-                    }
-                    for s, d, r, p_ in edges
-                ],
-                _EDGE_SCHEMA,
+                self._nodes, "id", [_node_row(n) for n in all_nodes.values()], _NODE_SCHEMA
             )
-            if not graph_only:
-                self._index(list(nodes.values()))
-            if custom_edges:
-                await self.add_edges(custom_edges)
+            self._upsert(self._edges, "ekey", edge_rows, _EDGE_SCHEMA)
+            if not graph_only and embed_nodes:
+                self._index(list(embed_nodes.values()))
 
     def _index(self, points: list[DataPoint]) -> None:
         by_collection: dict[str, list[tuple[str, str]]] = {}
@@ -457,9 +543,20 @@ class KB:
                 by_collection.setdefault(f"{p.type}_{field}", []).append(
                     (p.id, str(getattr(p, field) or ""))
                 )
+        if not by_collection:
+            return
+        flat_texts: list[str] = []
+        slices: list[tuple[str, list[tuple[str, str]], int, int]] = []
         for collection, items in by_collection.items():
-            vectors = self.embedder.embed([t for _, t in items])
-            rows = [{"id": i, "vector": v.tolist()} for (i, _), v in zip(items, vectors)]
+            start = len(flat_texts)
+            flat_texts.extend(t for _, t in items)
+            slices.append((collection, items, start, len(flat_texts)))
+        vectors = embed_batch(flat_texts, self.embedder)
+        for collection, items, start, end in slices:
+            rows = [
+                {"id": i, "vector": v.tolist()}
+                for (i, _), v in zip(items, vectors[start:end])
+            ]
             self._upsert(self._vectors(collection, create=True), "id", rows, self._vector_schema())
 
     # ---------------------------------------------------------------- vectors
@@ -523,7 +620,7 @@ class KB:
         if query_vector is None:
             if not query_text:
                 raise ValueError("search needs query_text or query_vector")
-            query_vector = self.embedder.embed([query_text])[0]
+            query_vector = embed_batch([query_text], self.embedder)[0]
         if limit is None:
             limit = table.count_rows()
         if limit <= 0:
@@ -537,8 +634,10 @@ class KB:
         )
         return [Hit(r["id"], float(r["_distance"])) for r in rows]
 
-    async def embed_text(self, texts: list[str]) -> list[list[float]]:
-        return [v.tolist() for v in self.embedder.embed(texts)]
+    async def embed_text(
+        self, texts: list[str], *, batch_size: int | None = None
+    ) -> list[list[float]]:
+        return [v.tolist() for v in embed_batch(texts, self.embedder, batch_size=batch_size)]
 
     # ---------------------------------------------------------------- whole store
 
@@ -548,3 +647,129 @@ class KB:
             if name not in (NODES, EDGES):
                 out[name] = self._db.open_table(name).count_rows()
         return out
+
+    def compact(
+        self,
+        *,
+        cleanup: bool = True,
+        older_than: datetime.timedelta = datetime.timedelta(0),
+        delete_unverified: bool = False,
+        materialize_deletions_threshold: float = 0.0,
+        exclude: Iterable[str] = (),
+    ) -> dict[str, dict]:
+        """Compact fragments, materialize deleted rows, and prune old versions across every table
+        in the store under the write lock. Calls ``compact_files`` and ``cleanup_old_versions``
+        directly (avoiding ``Table.optimize``'s falsy ``timedelta(0)`` fallback)."""
+        skip = set(exclude)
+        summary: dict[str, dict] = {}
+        with self.writing():
+            for name in sorted(self._db.table_names(limit=None)):
+                if name in skip:
+                    continue
+                t = self._db.open_table(name)
+                m = t.compact_files(
+                    materialize_deletions=True,
+                    materialize_deletions_threshold=materialize_deletions_threshold,
+                )
+                entry = {
+                    "fragments_removed": int(getattr(m, "fragments_removed", 0)),
+                    "fragments_added": int(getattr(m, "fragments_added", 0)),
+                    "old_versions_removed": 0,
+                    "bytes_removed": 0,
+                }
+                if cleanup:
+                    s = t.cleanup_old_versions(
+                        older_than, delete_unverified=delete_unverified
+                    )
+                    entry["old_versions_removed"] = int(getattr(s, "old_versions", 0))
+                    entry["bytes_removed"] = int(getattr(s, "bytes_removed", 0))
+                summary[name] = entry
+        return summary
+
+    def explain_compact(
+        self,
+        *,
+        older_than: datetime.timedelta = datetime.timedelta(0),
+        delete_unverified: bool = False,
+        exclude: Iterable[str] = (),
+    ) -> dict[str, dict]:
+        """Dry-run report of old versions and bytes reclaimable per table (reads only)."""
+        import nanolance.lance as lance
+
+        skip = set(exclude)
+        summary: dict[str, dict] = {}
+        store_dir = self.root / "store"
+        for name in sorted(self._db.table_names(limit=None)):
+            if name in skip:
+                continue
+            ds = lance.dataset(str(store_dir / f"{name}.lance"))
+            exp = ds.explain_cleanup_old_versions(
+                older_than=older_than, delete_unverified=delete_unverified
+            )
+            s = exp.stats
+            summary[name] = {
+                "versions": len(ds.versions()),
+                "fragments": len(ds.get_fragments()),
+                "old_versions_reclaimable": int(getattr(s, "old_versions", 0)),
+                "bytes_reclaimable": int(getattr(s, "bytes_removed", 0)),
+            }
+        return summary
+
+
+def compact_main(argv=None) -> None:
+    """CLI entry point for ``docmem compact``."""
+    from . import store
+
+    ap = argparse.ArgumentParser(
+        prog="docmem compact",
+        description="Compact Lance fragments, materialize deletions, and prune old table versions.",
+    )
+    ap.add_argument("--db", type=Path, required=True)
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report reclaimable old versions and bytes without modifying the store",
+    )
+    ap.add_argument(
+        "--older-than-days",
+        type=float,
+        default=0.0,
+        help="prune versions older than N days (default: 0 = keep only the latest version)",
+    )
+    ap.add_argument(
+        "--delete-unverified",
+        action="store_true",
+        help="also remove unreferenced files newer than 7 days (use only when no other writer runs)",
+    )
+    ap.add_argument(
+        "--no-keywords",
+        action="store_true",
+        help="skip tidying the keyword index tables",
+    )
+    a = ap.parse_args(argv)
+    if a.older_than_days < 0:
+        raise SystemExit("docmem compact: --older-than-days must be >= 0")
+    older_than = datetime.timedelta(days=a.older_than_days)
+    store.configure(a.db)
+    kb = store.kb_()
+    if a.dry_run:
+        out = kb.explain_compact(older_than=older_than, delete_unverified=a.delete_unverified)
+        print(json.dumps(out, indent=2))
+        return
+    import asyncio
+    from . import catalog
+
+    asyncio.run(catalog.flush(kb))
+    out = kb.compact(
+        cleanup=True,
+        older_than=older_than,
+        delete_unverified=a.delete_unverified,
+    )
+    if not a.no_keywords:
+        from .keywords import KeywordIndex
+
+        kw_dir = a.db / "system"
+        if kw_dir.exists():
+            kw = KeywordIndex(a.db, create=False)
+            kw.tidy()
+    print(json.dumps(out, indent=2))

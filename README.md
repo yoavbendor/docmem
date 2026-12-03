@@ -699,3 +699,43 @@ docmem linked-documents --db "$HOME/.local/share/docmem/kb" \
 ```
 
 The JSON contains reachable indexed documents with their hop distances, directed `links` with the source passage and anchor, and `unresolved` targets for which no indexed destination is connected. `--direction incoming` finds documents linking to the root, and `--direction both` traverses in either direction. Traversal visits each source revision once and terminates on cycles; cycle edges are retained as evidence. DOCX and structured extractions are grouped with their source revision. This reads the existing graph without checking live sources; missing, older, unrefreshed or differently encoded links can make the results incomplete. Following all links may return much of the dataset.
+
+### Engineering catalog and demand-driven learned index
+
+`docmem` maintains a local, zero-URI-read catalog over controlled part/spec identifiers (`id_prefixes` in `docmem.json`), demand-driven learned aliases, and engineering-native LLM entities (`DocEntity`, optionally embedded in `DocEntity_name` when `"embed_entities": true` in `docmem.json`).
+
+```bash
+# Fast zero-URI-read local lookup (controlled IDs, learned aliases, and entities)
+docmem catalog lookup --db "$HOME/.local/share/docmem/kb" "MulticamSplitter"
+
+# Pin a verified alias -> passage pointer, inspect search hit counts, flush, or prune
+docmem catalog pin --db "$HOME/.local/share/docmem/kb" "MulticamSplitter" <passage_id>
+docmem catalog stats --db "$HOME/.local/share/docmem/kb"
+docmem catalog flush --db "$HOME/.local/share/docmem/kb"
+docmem catalog prune --db "$HOME/.local/share/docmem/kb" --min-hits 2 --dry-run
+
+# Private query: opt out of automatic demand-driven learning and hit counting
+docmem ask --db "$HOME/.local/share/docmem/kb" --no-learn "sensitive query"
+
+# Re-read existing documents and upgrade to engineering-native enrich/2
+docmem upgrade-enrichment --db "$HOME/.local/share/docmem/kb" --dry-run
+docmem upgrade-enrichment --db "$HOME/.local/share/docmem/kb" --limit 50
+```
+
+- **Configurable defaults in `docmem.json`:** new KBs write `"id_prefixes"` (`ITM`, `CAB`, `CAM`, `AS`, `IT`, `SY`, `BH`, `REQ`, `ICD`, `ECU`, `PCB`, `PN`, `BOM`) and `"embed_entities": true`. Edit `docmem.json` to add or remove controlled-part prefixes or disable entity embeddings (or pass `--no-embed-entities` on `index` / `upgrade-enrichment`).
+- **Demand-driven learning:** `docmem ask` records verified (`status == "ok"`), cited hits to `<db>/learned_index.jsonl` by default (zero Lance commits on read; pass `--no-learn` to opt out). Pending aliases are batch-flushed into Lance by `catalog flush`, `compact`, or `improve`, and every active learned term is automatically scanned in newly indexed or re-examined passages. Search hit counts are tracked in `<db>/catalog_stats.json` so rarely used terms can be pruned with `docmem catalog prune`.
+- **Batch embeddings:** set `DOCMEM_EMBED_BATCH_SIZE` (default `256`) to tune batch size for local `fastembed:*` or external `openai:*` embedding servers (such as `openai:gemma-embeddings`). `upgrade-hierarchy --batch N` batches `DocUnit` writes across documents.
+
+### Compact and prune the Lance store
+
+```bash
+# Dry run: see reclaimable old versions and bytes per table
+docmem compact --db "$HOME/.local/share/docmem/kb" --dry-run
+
+# Flush pending learned aliases, compact fragments, materialize deletions, and prune old versions
+# Add --delete-unverified only when no other writer (crawl / upgrade) is running
+docmem compact --db "$HOME/.local/share/docmem/kb" --delete-unverified
+```
+
+`docmem compact` coordinates on `<db>/store/.write.lock`, compacts every Lance table in `<db>/store/`, prunes old versions (default `--older-than-days 0` keeps only the latest version), and tidies the keyword index unless `--no-keywords` is passed.
+

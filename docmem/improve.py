@@ -404,13 +404,18 @@ async def run(a) -> dict:
     ent_orphans, topic_orphans = orphans(sorted(ent_ids), [t for t, _ in topics], edges)
 
     if not a.dry_run:
+        from . import catalog
+
         nodes = concept_nodes + new_cats
         if nodes or same_as or broader:
             await write(nodes, same_as + broader)
         if ent_orphans or topic_orphans:
             await graph.delete_nodes(ent_orphans + topic_orphans)
+            if ent_orphans and await vector.has_collection(store.ENTITIES):
+                await vector.delete_data_points(store.ENTITIES, ent_orphans)
             if topic_orphans and await vector.has_collection(TOPICS):
                 await vector.delete_data_points(TOPICS, topic_orphans)
+        await catalog.flush(graph)
 
     stale = sorted(existing_concepts - concept_ids)
     return {

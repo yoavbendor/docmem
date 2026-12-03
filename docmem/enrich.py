@@ -14,18 +14,22 @@ import json
 import os
 import re
 
+ENRICH_SCHEMA_VERSION = "enrich/2"
+
 SYSTEM = (
-    "You extract a compact knowledge record from document excerpts. Reply with one JSON object only, no "
-    "prose, in this shape:\n"
+    "You extract a compact engineering knowledge record from document excerpts. Reply with one JSON "
+    "object only, no prose, in this shape:\n"
     '{"summaries": [{"s": <section number>, "summary": "<one or two sentences>"}],\n'
-    ' "entities": [{"name": "<canonical name>", "type": "<person|place|organization|event|work|concept|'
-    'object|date|other>", "description": "<a few words, from the text>", "p": [<passage numbers>]}],\n'
+    ' "entities": [{"name": "<canonical name or part/spec ID>", "type": "<subsystem|assembly|part|'
+    'interface|signal|spec|requirement|variant|concept|other>", "description": "<a few words, from '
+    'the text>", "p": [<passage numbers>]}],\n'
     ' "relations": [{"source": "<entity name>", "relation": "<verb phrase, snake_case>", "target": '
     '"<entity name>", "p": <passage number>}],\n'
-    ' "topics": ["<2 to 5 broad subjects of the document>"]}\n'
-    "One summary per section number. Only entities that matter to the text (at most 8), only relations "
-    "stated in it between those entities (at most 6). Descriptions of at most 6 words. Use only the "
-    "excerpts. Keep the reply short: its length is the main cost.")
+    ' "topics": ["<2 to 5 broad engineering subjects of the document>"]}\n'
+    "One summary per section number. Prioritize controlled parts, sub-assemblies, logical parts, "
+    "interfaces, signals, specs, build variants, and key concepts that matter to the text (at most 10), "
+    "and only relations stated in it between those entities (at most 8). Descriptions of at most 8 words. "
+    "Use only the excerpts. Keep the reply short: its length is the main cost.")
 
 WORD = re.compile(r"\S+")
 
@@ -156,7 +160,7 @@ class Enricher:
         self.sem = asyncio.Semaphore(concurrency)
         self.budget = budget or Budget()
         self.json_mode, self.max_tokens = json_mode, max_tokens
-        self.version = f"enrich/1:{self.model}"
+        self.version = f"{ENRICH_SCHEMA_VERSION}:{self.model}"
 
     async def call(self, user: str):
         kw = {"response_format": {"type": "json_object"}} if self.json_mode else {}
