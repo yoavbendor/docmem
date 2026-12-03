@@ -4,7 +4,7 @@ You only need **4 commands** to surf a `docmem` KB. Never guess flags or copy lo
 
 ## Commands
 
-1. **Find** (fast, zero URI reads — returns short handles `H1`, `H2`, ...):
+1. **Find** (fast, zero URI reads — returns short handles `H1`, `H2`, ...; automatically uses loaded ontology concepts to surface unlinked cross-doc hits and show concept breadcrumbs; pass `--no-ontology` to disable):
    ```bash
    docmem find --db "$KB" "<part ID, subsystem, or question>"
    ```
@@ -13,12 +13,12 @@ You only need **4 commands** to surf a `docmem` KB. Never guess flags or copy lo
    docmem read --db "$KB" H1
    ```
    Use `--full` only if the section was truncated and you need the whole document.
-3. **Trace** (fast, zero URI reads — follow links, controlled IDs, and mentioned entities):
+3. **Trace** (fast, zero URI reads — follow links, controlled IDs, ontology concepts, and mentioned entities; pass `--no-ontology` to disable concept hops):
    ```bash
    docmem trace --db "$KB" H1
    docmem trace --db "$KB" ITM-1042
    ```
-   `trace` assigns new handles (`H5`, `H6`, ...) to linked passages so you can `read` them next.
+   `trace` assigns new handles (`H5`, `H6`, ...) to linked and concept-sibling passages so you can `read` them next.
 4. **Note** (save verified facts so you don't forget them across hops):
    ```bash
    docmem note --db "$KB" "Pyro-fuse cutoff <= 12 ms" --from H1

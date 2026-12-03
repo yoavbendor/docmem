@@ -746,6 +746,11 @@ def compact_main(argv=None) -> None:
         action="store_true",
         help="skip tidying the keyword index tables",
     )
+    ap.add_argument(
+        "--no-ontology",
+        action="store_true",
+        help="skip refreshing SKOS ontology classifications",
+    )
     a = ap.parse_args(argv)
     if a.older_than_days < 0:
         raise SystemExit("docmem compact: --older-than-days must be >= 0")
@@ -760,6 +765,10 @@ def compact_main(argv=None) -> None:
     from . import catalog
 
     asyncio.run(catalog.flush(kb))
+    if not a.no_ontology:
+        from . import ontology
+
+        asyncio.run(ontology.classify_all_loaded(kb))
     out = kb.compact(
         cleanup=True,
         older_than=older_than,

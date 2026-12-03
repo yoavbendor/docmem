@@ -425,6 +425,12 @@ async def run(lines, a):
         from . import hierarchy
 
         st["centroids"] = await hierarchy.build_centroids_async(graph)
+    if not getattr(a, "no_ontology", False):
+        from . import ontology
+
+        ont_stats = await ontology.classify_all_loaded(graph)
+        if ont_stats:
+            st["ontology"] = ont_stats
     st["seconds"] = round(time.time() - t0, 1)
     st["store_seconds"] = round(st["store_seconds"], 1)
     if kw:
@@ -469,6 +475,8 @@ def parser(prog="docmem index", doc=__doc__):
                          "section/page centroids for multi-level retrieval")
     ap.add_argument("--no-embed-entities", action="store_true",
                     help="keep DocEntity nodes graph-only (overrides docmem.json embed_entities)")
+    ap.add_argument("--no-ontology", action="store_true",
+                    help="skip automatic SKOS ontology classification after indexing")
     return ap
 
 

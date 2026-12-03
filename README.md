@@ -225,17 +225,27 @@ docmem kwsearch --db ~/kb "Riverside College Widnes Ofsted"   # top 10: score, p
 ## Concepts from an ontology
 
 `docmem ontology load` stores a concept scheme in the index: IPTC Media Topics JSON (retired concepts skipped) or any
-SKOS RDF file. Each concept is embedded from its label and definition, and has a `broader` edge to its parent.
-`docmem classify` then links each document (and, with `--level both`, each section) to its nearest concepts by the
-cosine similarity between its centroid (the normalized mean of its stored passage vectors) and the concept vectors.
-Re-running replaces the scheme's `about_concept` edges. Nothing calls an LLM and no source file is read.
+SKOS RDF/Turtle file (see `examples/engineering_ontology.ttl` for a starter engineering taxonomy). Each concept is
+embedded from its label and definition, and has a `broader` edge to its parent.
+`docmem classify` links each document and section (`--level both`, default) to its nearest concepts by cosine similarity
+using the spherical Weiszfeld centroids (`DocFile_centroid` / `DocSection_centroid`, reused from `hierarchy.py` when
+present). Re-running replaces the scheme's `about_concept` edges. Nothing calls an LLM and no source file is read.
+
+Once a SKOS scheme is loaded, ontology classification and retrieval are **active by default** (pass `--no-ontology` to
+opt out on any command):
+- `index`, `upgrade-hierarchy`, and `compact` automatically refresh `about_concept` edges for loaded schemes.
+- `ask` automatically enables `--pivot 2` (unless `--no-ontology` or `--pivot 0` is passed).
+- `find` and `trace` (`surf.py`) automatically surface ontology-pivoted cross-doc hits, concept breadcrumbs, and
+  concept-sibling hops.
+- `refresh-topic` also matches SKOS concept labels and their narrower descendants.
 
 ```sh
-docmem ontology load --db ~/kb --skos mediatopic.json --scheme iptc
-docmem classify --db ~/kb --scheme iptc --top 3
+docmem ontology load --db ~/kb --skos examples/engineering_ontology.ttl --scheme eng
+docmem classify --db ~/kb --scheme eng --top 3
 docmem concepts --db ~/kb --doc "Some Article"    # scores and ancestor chains
 docmem concepts --db ~/kb --tree                  # top two levels, with document counts
 docmem ask --db ~/kb --concepts 3 "question"      # add passages of documents sharing a level-2+ concept
+docmem ask --db ~/kb --no-ontology "question"     # opt out of automatic ontology pivot
 ```
 
 - `--query-prefix` on `ontology load` embeds the concepts with the bge query instruction. It replaces the stored
@@ -243,12 +253,12 @@ docmem ask --db ~/kb --concepts 3 "question"      # add passages of documents sh
 - `--concepts N` (on `ask` and `eval`) follows only concepts at level 2 or deeper; broad ones like "sport" are not
   followed.
 
-**Pivot retrieval** (`--pivot N`, on `ask` and `eval`, no LLM) retrieves through a shared idea instead of outward
-from the top passages. The concepts the question names (a label occurs in it as whole words, e.g. "viscosity") are
-taken first, then the `--pivot-concepts C` (default 2) concepts nearest the question's vector. Passages of the
-documents or sections about those concepts are ranked by similarity, and the best passage of each of up to N
-documents is added. `--pivot-scheme` limits it to one scheme; `eval` reports the chosen concepts per question as
-`pivot_concepts`.
+**Pivot retrieval** (`--pivot N`, on `ask` and `eval`, no LLM; defaults to `2` when an ontology is loaded) retrieves
+through a shared idea instead of outward from the top passages. The concepts the question names (a label occurs in it as
+whole words, e.g. "viscosity") are taken first, then the `--pivot-concepts C` (default 2) concepts nearest the
+question's vector. Passages of the documents or sections about those concepts are ranked by similarity, and the best
+passage of each of up to N documents is added. `--pivot-scheme` limits it to one scheme; `eval` reports the chosen
+concepts per question as `pivot_concepts`.
 
 ## Wikipedia samples by topic and their category concepts
 
