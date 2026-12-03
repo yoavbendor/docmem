@@ -739,3 +739,21 @@ docmem compact --db "$HOME/.local/share/docmem/kb" --delete-unverified
 
 `docmem compact` coordinates on `<db>/store/.write.lock`, compacts every Lance table in `<db>/store/`, prunes old versions (default `--older-than-days 0` keeps only the latest version), and tidies the keyword index unless `--no-keywords` is passed.
 
+### Small-agent researcher facade (`find`, `read`, `trace`, `note`)
+
+For small or context-limited LLM agents (such as local Gemma 4 E2B/E4B) that need to navigate `docmem` while modeling in `rsysdsl`, `docmem` provides a compact 4-command facade (see [`MINI_SKILL.md`](MINI_SKILL.md)):
+
+```bash
+docmem find --db "$KB" "ITM-5001 fault isolation"   # zero URI reads; returns short handles H1, H2, ...
+docmem read --db "$KB" H1                           # verified read-back + linked handles footer
+docmem trace --db "$KB" H1                          # zero URI reads; outgoing/incoming links & entities
+docmem note --db "$KB" "Cutoff <= 12 ms" --from H1  # pin verified facts + citations in session scratchpad
+```
+
+Run the local Ollama Gemma 4 evaluation harness with:
+
+```bash
+.venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
+```
+
+

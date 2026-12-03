@@ -1,0 +1,142 @@
+"""Tests for the small-agent researcher facade (docmem find / read / trace / note) and CLI typo hints."""
+
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("nanolance")
+
+from docmem import catalog, index, kb as kb_mod, scan, sources, store, surf
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+class FakeEmbedder:
+    spec, dims = "fake:surf", 16
+
+    def embed(self, texts, *, batch_size=None):
+        out = []
+        for t in texts:
+            v = np.zeros(self.dims, dtype=np.float32)
+            for w in str(t).lower().split():
+                v[sum(map(ord, w)) % self.dims] += 1.0
+            n = float(np.linalg.norm(v))
+            out.append(v / (n or 1.0))
+        return out
+
+
+def _scan_lines(root: Path) -> list[str]:
+    out = [json.dumps({"type": "scan_start", "protocol": 1})]
+    uris = []
+    for p in sorted(root.rglob("*.md")):
+        uri = p.resolve().as_uri()
+        uris.append(uri)
+        raw = p.read_bytes()
+        doc = {
+            "uri": uri,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "size": len(raw),
+            "mtime": p.stat().st_mtime,
+            "title": p.stem,
+        }
+        for rec in scan.scan_bytes(raw, doc, p.stem, 180, 320):
+            out.append(json.dumps(rec, ensure_ascii=False))
+    out.append(json.dumps({"type": "scan_end", "roots": [root.resolve().as_uri()], "uris": uris}))
+    return out
+
+
+def _build_corpus_kb(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(sources, "_disk_cache", None)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "pdu.md").write_text(
+        "# Power Distribution Unit\n\n"
+        "## Fault Isolation\n\n"
+        "The primary pyro-fuse (ITM-5001) shall open within 12 ms under short-circuit fault.\n"
+        "It feeds the MulticamSplitter via CAB-204.\n",
+        encoding="utf-8",
+    )
+    (corpus / "harness.md").write_text(
+        "# Harness ICD\n\n"
+        "## Camera Bus\n\n"
+        "Cable CAB-204 carries 24V power (max 4.5 A) from ITM-5001 to the MulticamSplitter.\n",
+        encoding="utf-8",
+    )
+    db = tmp_path / "kb"
+    db.mkdir()
+    cfg = {
+        "protocol": 1,
+        "store": store.STORE_FORMAT,
+        "embed": FakeEmbedder.spec,
+        "dims": FakeEmbedder.dims,
+        "id_prefixes": list(store.DEFAULT_ID_PREFIXES),
+        "embed_entities": True,
+    }
+    (db / "docmem.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    monkeypatch.setattr(store, "_cfg", cfg)
+    rec_kb = kb_mod.KB(db, FakeEmbedder())
+    monkeypatch.setattr(store, "_kb", rec_kb)
+
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(corpus), a_idx))
+    return db, rec_kb
+
+
+def test_find_read_trace_note_flow_and_zero_uri_reads(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+
+    # 1. find() must NEVER read source URIs
+    orig_read = sources.read_span
+    monkeypatch.setattr(sources, "read_span", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no URI")))
+
+    res = _run(surf.find(kb, "ITM-5001", session="s1"))
+    assert res["hits"]
+    assert res["hits"][0]["handle"] == "H1"
+    assert res["hits"][0]["already_read"] is False
+    txt = surf.format_find(res, db)
+    assert "H1" in txt and "docmem read" in txt
+
+    # 2. trace() must also NEVER read source URIs and should find CAB-204 + linked harness passage
+    tr = _run(surf.trace_target(kb, "H1", session="s1"))
+    assert any(o["name"] == "CAB204" for o in tr["outgoing"])
+    assert tr["incoming"]  # linked passage in harness.md via shared CAB-204 / ITM-5001
+    tr_txt = surf.format_trace(tr, db)
+    assert "CAB204" in tr_txt and "docmem read" in tr_txt
+
+    # 3. read() verifies from source, marks handle as already_read, and learns the query
+    monkeypatch.setattr(sources, "read_span", orig_read)
+    rd = _run(surf.read_target(kb, "H1", session="s1"))
+    assert rd["status"] == "ok"
+    assert "12 ms" in rd["text"] or "24V" in rd["text"]
+    rd_txt = surf.format_read(rd, db)
+    assert "[status: ok]" in rd_txt and "docmem note" in rd_txt
+
+    # Calling find again marks H1 as (already read)
+    monkeypatch.setattr(sources, "read_span", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no URI")))
+    res2 = _run(surf.find(kb, "ITM-5001", session="s1"))
+    assert res2["hits"][0]["already_read"] is True
+    assert "(already read)" in surf.format_find(res2, db)
+
+    # 4. note() pins verified facts with citations
+    n1 = surf.add_or_show_notes(db, session="s1", fact="Pyro-fuse cutoff <= 12 ms", from_handle="H1")
+    assert len(n1["notes"]) == 1
+    assert n1["notes"][0]["citation"]["status"] == "ok"
+    assert "Pyro-fuse cutoff <= 12 ms" in surf.format_notes(n1)
+
+
+def test_unknown_command_suggests_core_research_verb():
+    proc = subprocess.run(
+        [sys.executable, "-m", "docmem", "search"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "Did you mean `docmem find`?" in proc.stderr
