@@ -138,12 +138,15 @@ def compact_if_due(queue):
         completed = queue.maintenance_due(100)
         if completed is None:
             return
-        with queue.kb.writing():
-            for name in queue.kb._db.table_names(limit=None):
-                if name != 'crawl_queue':  # the previous, unused Lance frontier
-                    queue.kb._db.open_table(name).compact_files()
+        summary = queue.kb.compact(exclude=('crawl_queue',))
         queue.maintenance_done(completed)
-        print(f'Compacted graph and vector tables after {completed} completed pages', flush=True)
+        freed_mb = sum(s.get('bytes_removed', 0) for s in summary.values()) / (1024 * 1024)
+        pruned = sum(s.get('old_versions_removed', 0) for s in summary.values())
+        print(
+            f'Compacted graph and vector tables after {completed} completed pages '
+            f'(pruned {pruned} old versions, freed {freed_mb:.1f} MiB)',
+            flush=True,
+        )
     except Exception as e:
         print(f'Compaction failed; it will be retried: {e}', file=sys.stderr, flush=True)
 

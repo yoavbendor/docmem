@@ -40,6 +40,9 @@ USAGE = """usage: docmem <command> ...
   concepts   a document's concepts with scores, or the top levels of the concept tree
   wiki-categories  the Wikipedia category tree of the indexed articles as a SKOS file (dump read, no LLM)
   upgrade-hierarchy  add or refresh multi-level atomic unit and section/page centroid embeddings in place
+  upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/2
+  catalog    fast zero-URI-read catalog lookup and demand-driven learned index management
+  compact    compact Lance fragments, materialize deletions, and prune old table versions
   decide-check  send one request to a decision model (DOCMEM_DECIDER_*) and print the parsed and raw answer
 """
 
@@ -123,6 +126,12 @@ def main():
         from .wiki_categories import main as m
     elif cmd == "upgrade-hierarchy":
         from .hierarchy import main as m
+    elif cmd == "upgrade-enrichment":
+        from .catalog import upgrade_enrichment_main as m
+    elif cmd == "catalog":
+        from .catalog import catalog_main as m
+    elif cmd == "compact":
+        from .kb import compact_main as m
     elif cmd == "decide-check":
         from .decide import check_main as m
     else:

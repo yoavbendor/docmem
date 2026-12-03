@@ -444,12 +444,11 @@ async def build_centroids_async(kb) -> dict:
 # ---------------------------------------------------------------- DocUnit write / delete
 
 
-async def index_passage_units(kb, items: list[dict]) -> int:
-    """Cut and index atomic ``DocUnit``s for a list of passage dicts.
+def build_passage_units(items: list[dict]) -> tuple[list, list[tuple]]:
+    """Cut atomic ``DocUnit`` DataPoints and their ``unit_of`` edges for ``items`` without writing.
 
     Each item must have: ``uri``, ``passage_id``, ``section_id``, ``file_id``, ``path``,
     ``offset``, ``text``, ``extractor``, ``doc_sha256`` (optional ``origin``).
-    Returns number of DocUnits written.
     """
     DocUnit = store.unit_model()
     points = []
@@ -484,6 +483,15 @@ async def index_passage_units(kb, items: list[dict]) -> int:
             )
             points.append(dp)
             edges.append((str(dp.id), str(it["passage_id"]), "unit_of", {}))
+    return points, edges
+
+
+async def index_passage_units(kb, items: list[dict]) -> int:
+    """Cut and index atomic ``DocUnit``s for a list of passage dicts.
+
+    Returns number of DocUnits written.
+    """
+    points, edges = build_passage_units(items)
     if not points:
         return 0
     await kb.add_data_points(points, custom_edges=edges)
@@ -506,8 +514,12 @@ async def delete_units_for_passages(kb, passage_ids: list[str]) -> int:
 # ---------------------------------------------------------------- in-place upgrade
 
 
-async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: int = 0) -> dict:
+async def upgrade_hierarchy(
+    db: Path, *, centroids_only: bool = False, limit: int = 0, batch_size: int = 1000
+) -> dict:
     """Upgrade an existing kb1 database in place with section/file centroids and DocUnit vectors."""
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
     t0 = time.time()
     store.configure(db)
     sources.enable_disk_cache(db)
@@ -522,6 +534,7 @@ async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: in
         "docs_unavailable": 0,
         "passages_cut": 0,
         "units_written": 0,
+        "batches": 0,
         "seconds": 0.0,
     }
     if centroids_only:
@@ -540,6 +553,23 @@ async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: in
     for p in all_passages:
         by_uri[p["name"]].append(p)
 
+    pending_points: list = []
+    pending_edges: list[tuple] = []
+
+    async def flush_units() -> None:
+        nonlocal pending_points, pending_edges
+        if not pending_points:
+            return
+        await kb.add_data_points(pending_points, custom_edges=pending_edges)
+        summary["units_written"] += len(pending_points)
+        summary["batches"] += 1
+        pending_points, pending_edges = [], []
+        store.log(
+            f"docmem upgrade-hierarchy: {summary['docs_processed']} docs, "
+            f"{summary['passages_cut']} passages -> {summary['units_written']} units "
+            f"({summary['batches']} batches), {time.time() - t0:.0f}s"
+        )
+
     doc_count = 0
     for uri, plist in sorted(by_uri.items()):
         todo = [p for p in plist if str(p["id"]) not in covered_passages]
@@ -548,7 +578,7 @@ async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: in
             continue
         if limit and doc_count >= limit:
             break
-        batch = []
+        doc_items = []
         unavailable = False
         for p in sorted(todo, key=lambda x: x["offset"]):
             title = p["path"].split(" › ")[0]
@@ -566,7 +596,7 @@ async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: in
                 continue
             sid = sec_of.get(str(p["id"]), "")
             fid = doc_of.get(sid, "")
-            batch.append({
+            doc_items.append({
                 "uri": uri,
                 "passage_id": str(p["id"]),
                 "section_id": sid,
@@ -577,20 +607,19 @@ async def upgrade_hierarchy(db: Path, *, centroids_only: bool = False, limit: in
                 "extractor": p.get("extractor", ""),
                 "doc_sha256": p.get("doc_sha256", ""),
             })
-        if batch:
-            n_units = await index_passage_units(kb, batch)
+        if doc_items:
+            pts, eds = build_passage_units(doc_items)
+            pending_points.extend(pts)
+            pending_edges.extend(eds)
             summary["docs_processed"] += 1
-            summary["passages_cut"] += len(batch)
-            summary["units_written"] += n_units
+            summary["passages_cut"] += len(doc_items)
             doc_count += 1
-            store.log(
-                f"docmem upgrade-hierarchy: {summary['docs_processed']} docs, "
-                f"{summary['passages_cut']} passages -> {summary['units_written']} units, "
-                f"{time.time() - t0:.0f}s"
-            )
+            if len(pending_points) >= batch_size:
+                await flush_units()
         elif unavailable:
             summary["docs_unavailable"] += 1
 
+    await flush_units()
     summary["seconds"] = round(time.time() - t0, 2)
     return summary
 
@@ -788,8 +817,18 @@ def main(argv=None):
         default=0,
         help="at most N documents to cut into DocUnits in this run (0 = all)",
     )
+    ap.add_argument(
+        "--batch",
+        type=int,
+        default=1000,
+        help="DocUnits per store write and embedding batch (default: 1000)",
+    )
     a = ap.parse_args(argv)
-    summary = asyncio.run(upgrade_hierarchy(a.db, centroids_only=a.centroids_only, limit=a.limit))
+    summary = asyncio.run(
+        upgrade_hierarchy(
+            a.db, centroids_only=a.centroids_only, limit=a.limit, batch_size=a.batch
+        )
+    )
     print(json.dumps(summary, indent=1))
 
 

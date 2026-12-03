@@ -165,6 +165,7 @@ def test_inplace_upgrade_idempotent_zero_text_and_prune(tmp_path, monkeypatch):
     up1 = _run(hierarchy.upgrade_hierarchy(db))
     assert up1["docs_processed"] == 2
     assert up1["units_written"] >= 7
+    assert up1["batches"] == 1
     assert up1["centroids"]["sections"] >= 3
     assert up1["centroids"]["files"] == 2
 
@@ -173,6 +174,7 @@ def test_inplace_upgrade_idempotent_zero_text_and_prune(tmp_path, monkeypatch):
     assert up2["docs_processed"] == 0
     assert up2["docs_skipped_done"] == 2
     assert up2["units_written"] == 0
+    assert up2["batches"] == 0
 
     # Step 4: Zero-text-in-DB invariant: sentence prose must NOT appear in any store file.
     secret_phrase = b"primary pyro-fuse cutoff latency shall not exceed 12 ms"
@@ -206,6 +208,58 @@ def test_inplace_upgrade_idempotent_zero_text_and_prune(tmp_path, monkeypatch):
     remaining_units = kb._rows(kb._nodes, "type = 'DocUnit'")
     assert all("thermal_spec.md" not in r["name"] for r in remaining_units)
     assert kb._vectors(store.FILE_CENTROIDS).count_rows() == 1
+
+
+def test_index_hierarchy_batches_passages_and_units_together(tmp_path, monkeypatch):
+    import numpy as np
+    from docmem import kb as kb_mod
+    from docmem import sources
+
+    monkeypatch.setattr(sources, "_disk_cache", None)
+    embed_calls = []
+
+    class RecordingEmbedder:
+        spec, dims = "fake:batch", 8
+
+        def embed(self, texts, *, batch_size=None):
+            embed_calls.append(list(texts))
+            out = []
+            for t in texts:
+                v = np.zeros(self.dims, dtype=np.float32)
+                for w in t.lower().split():
+                    v[sum(map(ord, w)) % self.dims] += 1.0
+                out.append(v / (np.linalg.norm(v) or 1.0))
+            return out
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "a.md").write_text(
+        "# Alpha\n\nFirst sentence of alpha. Second sentence of alpha.\n", encoding="utf-8"
+    )
+    (corpus / "b.md").write_text(
+        "# Beta\n\nFirst sentence of beta. Second sentence of beta.\n", encoding="utf-8"
+    )
+    db = tmp_path / "kb"
+    db.mkdir()
+    (db / "docmem.json").write_text(
+        json.dumps({"protocol": 1, "store": store.STORE_FORMAT, "embed": "fake:batch", "dims": 8}),
+        encoding="utf-8",
+    )
+    rec_kb = kb_mod.KB(db, RecordingEmbedder())
+    monkeypatch.setattr(store, "_kb", rec_kb)
+
+    v_nodes_0 = len(rec_kb._nodes.list_versions())
+    v_edges_0 = len(rec_kb._edges.list_versions())
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords", "--hierarchy"])
+    st = _run(index.run(_scan_lines(corpus), a_idx))
+
+    assert st["batches"] == 1
+    assert st["units_embedded"] == 4
+    # Passages, sections, titles, AND atomic units were embedded together in one single batch call
+    # and written in one graph_nodes commit + one graph_edges commit.
+    assert len(embed_calls) == 1
+    assert len(rec_kb._nodes.list_versions()) == v_nodes_0 + 1
+    assert len(rec_kb._edges.list_versions()) == v_edges_0 + 1
 
 
 def test_robust_centroid_resists_outliers():

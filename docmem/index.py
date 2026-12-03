@@ -225,6 +225,7 @@ async def enrich_plans(plans, enricher, a, st: Stats):
             plan["edges"].append((str(s_.id), str(t_.id), r["relation"], props))
             st["relations"] += 1
         plan["topics"] += rec["topics"]
+    embed_ents = not getattr(a, "no_embed_entities", False) and store.embed_entities_enabled()
     for plan in plans:
         f = plan["file"]
         if plan["topics"]:
@@ -233,12 +234,14 @@ async def enrich_plans(plans, enricher, a, st: Stats):
                 seen.setdefault(en.norm(t), t)
             f.topics = [DocTopic(name=t, key=store.key("topic", k)) for k, t in seen.items()]
         f.enriched_by = enricher.version
-        # entities go in with the graph-only writes: they have no vector of their own at ingest
-        plan["graph"] += list(plan["ents"].values())
+        if embed_ents:
+            plan["embed"] += list(plan["ents"].values())
+        else:
+            plan["graph"] += list(plan["ents"].values())
 
 
 async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None):
-    """One store write, under the store's lock: deletions, embed + store, then graph-only updates."""
+    """One store write, under the store's lock: deletions, then a single batched node/edge/vector upsert."""
     graph, vector = await store.engines()
     t = time.time()
     with graph.writing():
@@ -250,11 +253,13 @@ async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None):
             for coll in (store.PASSAGES, store.SECTIONS):
                 if await vector.has_collection(coll):
                     await vector.delete_data_points(coll, delete_ids)
-        if plan_embed:
-            await graph.add_data_points(plan_embed)
-        if plan_graph or edges:
-            # custom edges go last, once both calls have written their endpoints
-            await graph.add_data_points(plan_graph, graph_only=True, custom_edges=edges or None)
+        if plan_embed or plan_graph or edges:
+            await graph.add_data_points(
+                plan_embed,
+                graph_only=not plan_embed,
+                graph_only_points=plan_graph or None,
+                custom_edges=edges or None,
+            )
     st["batches"] += 1
     st["store_seconds"] += time.time() - t
 
@@ -279,11 +284,14 @@ async def prune(graph, roots: list[str], seen: set[str], st: Stats, kw: KeywordI
 
 
 async def run(lines, a):
+    from . import catalog, identifiers
+
     graph, vector = await store.engines()
     st = Stats(batches=0)
     t0 = time.time()
     kw = None if a.no_keywords else KeywordIndex(a.db, create=True)
     do_hierarchy = bool(getattr(a, "hierarchy", False)) or await vector.has_collection(store.UNITS)
+    learned_terms = catalog.active_terms(a.db, graph)
     pend_embed, pend_graph, pend_delete, pend_edges = [], [], [], []
     pend_kw_add, pend_kw_del = [], []
     pend_unit_items = []
@@ -311,10 +319,30 @@ async def run(lines, a):
             pend_edges += plan.get("edges", [])
             pend_kw_add += plan.get("kw_add", [])
             pend_kw_del += plan.get("kw_del", [])
+            pas = plan["passages"]
+            raw = plan["raw"]
+            if learned_terms:
+                alias_nodes, alias_edges = catalog.learned_links_for_passages(pas, raw, learned_terms)
+                pend_graph += alias_nodes
+                pend_edges += alias_edges
+                st["learned_links"] += len(alias_edges)
+            # Ensure controlled-part IDs in newly seen passages are also indexed even if scanner omitted them.
+            id_nodes: dict[str, object] = {}
+            for p, rp in zip(pas, raw):
+                for m in identifiers.mentions(rp.get("text") or ""):
+                    t_node = store.target("id", m["target"])
+                    id_nodes.setdefault(t_node.key, t_node)
+                    t_node = id_nodes[t_node.key]
+                    pend_edges.append((
+                        str(p.id),
+                        str(t_node.id),
+                        "links_to",
+                        {"anchor": m["anchor"], "edge_text": f"{m['anchor']} -> {m['target']}"},
+                    ))
+            if id_nodes:
+                pend_graph += list(id_nodes.values())
             if do_hierarchy:
                 f = plan["file"]
-                pas = plan["passages"]
-                raw = plan["raw"]
                 for i in sorted(plan.get("new", ())):
                     p = pas[i]
                     pend_unit_items.append({
@@ -332,12 +360,17 @@ async def run(lines, a):
 
     async def flush():
         nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, pend_unit_items
-        if pend_embed or pend_graph or pend_delete:
-            await write(pend_embed, pend_graph, pend_delete, st, pend_edges)
+        if pend_embed or pend_graph or pend_delete or pend_unit_items:
+            unit_count = 0
             if do_hierarchy and pend_unit_items:
                 from . import hierarchy
 
-                st["units_embedded"] += await hierarchy.index_passage_units(graph, pend_unit_items)
+                unit_points, unit_edges = hierarchy.build_passage_units(pend_unit_items)
+                pend_embed.extend(unit_points)
+                pend_edges.extend(unit_edges)
+                unit_count = len(unit_points)
+            await write(pend_embed, pend_graph, pend_delete, st, pend_edges)
+            st["units_embedded"] += unit_count
             if kw:  # only once the batch is in the graph and the vector store
                 kw.delete(pend_kw_del)
                 for pid, text in pend_kw_add:
@@ -434,6 +467,8 @@ def parser(prog="docmem index", doc=__doc__):
     ap.add_argument("--hierarchy", action="store_true",
                     help="also index atomic units (sentences, table rows, list items, vision blocks) and "
                          "section/page centroids for multi-level retrieval")
+    ap.add_argument("--no-embed-entities", action="store_true",
+                    help="keep DocEntity nodes graph-only (overrides docmem.json embed_entities)")
     return ap
 
 

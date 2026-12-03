@@ -20,9 +20,14 @@ from urllib.parse import unquote, urlparse
 PASSAGES = "DocPassage_embed_text"
 SECTIONS = "DocSection_path"
 UNITS = "DocUnit_embed_text"
+ENTITIES = "DocEntity_name"
 SECTION_CENTROIDS = "DocSection_centroid"
 FILE_CENTROIDS = "DocFile_centroid"
 STORE_FORMAT = "kb1"  # docmem.kb tables; an index without it was built through cognee and Ladybug
+DEFAULT_ID_PREFIXES = (
+    "ITM", "CAB", "CAM", "AS", "IT", "SY", "BH",
+    "REQ", "ICD", "ECU", "PCB", "PN", "BOM",
+)
 
 
 def log(*a):
@@ -47,12 +52,13 @@ def embed_dims(spec: str, dims: int | None) -> int:
 
 
 _kb = None
+_cfg: dict | None = None
 
 
 def configure(db: Path, embed: str | None = None, embed_dims_: int | None = None, api_base: str | None = None,
               api_key: str | None = None, create: bool = False) -> dict:
     """Open the index at ``db`` (creating it with ``create``) with its pinned embedding model."""
-    global _kb
+    global _kb, _cfg
     from . import kb
 
     db = db.resolve()
@@ -67,13 +73,40 @@ def configure(db: Path, embed: str | None = None, embed_dims_: int | None = None
                              f"a different model needs a new --db")
     elif create:
         embed = embed or "fastembed:BAAI/bge-small-en-v1.5"
-        cfg = {"protocol": 1, "store": STORE_FORMAT, "embed": embed, "dims": embed_dims(embed, embed_dims_)}
+        cfg = {
+            "protocol": 1,
+            "store": STORE_FORMAT,
+            "embed": embed,
+            "dims": embed_dims(embed, embed_dims_),
+            "id_prefixes": list(DEFAULT_ID_PREFIXES),
+            "embed_entities": True,
+        }
         db.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
     else:
         raise SystemExit(f"docmem: no index at {db} (run docmem index first)")
+    _cfg = cfg
     _kb = kb.KB(db, kb.Embedder(cfg["embed"], cfg["dims"], api_base, api_key))
     return cfg
+
+
+def config() -> dict:
+    """The loaded ``docmem.json`` configuration (or empty dict before ``configure``)."""
+    return dict(_cfg or {})
+
+
+def id_prefixes() -> list[str]:
+    """Controlled-part ID prefixes from ``docmem.json`` (or ``DEFAULT_ID_PREFIXES``)."""
+    if _cfg is not None and "id_prefixes" in _cfg:
+        return list(_cfg["id_prefixes"])
+    return list(DEFAULT_ID_PREFIXES)
+
+
+def embed_entities_enabled() -> bool:
+    """Whether ``DocEntity.name`` vectors are written during enrichment (default True)."""
+    if _cfg is not None and "embed_entities" in _cfg:
+        return bool(_cfg["embed_entities"])
+    return True
 
 
 def kb_():
@@ -134,13 +167,14 @@ def models():
 
         class DocEntity(DataPoint):
             """An entity as one document describes it (LLM-derived). ``improve`` links the same
-            entity across documents; nothing merges them at ingest."""
+            entity across documents; nothing merges them at ingest. Embedded into ``DocEntity_name``
+            when ``embed_entities`` is enabled."""
             name: str
             key: str
             kind: str
             description: str
             doc_uri: str
-            metadata: dict = {"index_fields": [], "identity_fields": ["key"]}
+            metadata: dict = {"index_fields": ["name"], "identity_fields": ["key"]}
 
         class DocPassage(DataPoint):
             name: str

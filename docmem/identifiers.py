@@ -1,21 +1,47 @@
 """Exact mentions of observed product, system, part and cable identifiers."""
 
+from collections.abc import Iterable
 import re
 
-# These prefixes occur in the indexed engineering documents. A mention alone does not
-# establish a BOM relationship or identify which number names the whole system.
-IDENTIFIER = re.compile(r'(?<![A-Za-z0-9])(?:ITM|CAB|CAM|AS|IT|SY|BH)[ \t]*[0-9]+(?![A-Za-z0-9])')
+# Default controlled-part and engineering prefixes. New KBs write this list into docmem.json under
+# "id_prefixes" so users can add or remove prefixes per project. A mention alone does not establish
+# a BOM relationship or identify which number names the whole system.
+DEFAULT_PREFIXES = (
+    'ITM', 'CAB', 'CAM', 'AS', 'IT', 'SY', 'BH',
+    'REQ', 'ICD', 'ECU', 'PCB', 'PN', 'BOM',
+)
 
 
-def mentions(text: str) -> list[dict]:
+def compile_pattern(prefixes: Iterable[str] | None = None) -> re.Pattern[str]:
+    clean = [str(p).strip() for p in (DEFAULT_PREFIXES if prefixes is None else prefixes) if str(p).strip()]
+    if not clean:
+        return re.compile(r'(?!x)x')  # matches nothing when user clears id_prefixes
+    ordered = sorted(set(clean), key=len, reverse=True)
+    body = '|'.join(re.escape(p) for p in ordered)
+    return re.compile(rf'(?<![A-Za-z0-9])(?:{body})[ \t\-]*[0-9]+(?![A-Za-z0-9])')
+
+
+IDENTIFIER = compile_pattern(DEFAULT_PREFIXES)
+
+
+def _active_prefixes(prefixes: Iterable[str] | None) -> Iterable[str]:
+    if prefixes is not None:
+        return prefixes
+    from . import store
+
+    return store.id_prefixes()
+
+
+def mentions(text: str, prefixes: Iterable[str] | None = None) -> list[dict]:
+    pat = compile_pattern(_active_prefixes(prefixes))
     offsets = [0]
     for char in text:
         offsets.append(offsets[-1] + len(char.encode('utf-8')))
     result = []
-    for match in IDENTIFIER.finditer(text):
+    for match in pat.finditer(text):
         anchor = match.group()
         result.append({'offset': offsets[match.start()], 'length': offsets[match.end()] - offsets[match.start()],
-                       'anchor': anchor, 'target': re.sub(r'[ \t]+', '', anchor),
+                       'anchor': anchor, 'target': re.sub(r'[ \t\-]+', '', anchor),
                        'kind': 'id', 'fragment': ''})
     return result
 

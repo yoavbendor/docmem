@@ -52,6 +52,21 @@ Queue the published Visio `File:` page URL or scan its title explicitly. Verify 
 - Use `align` for prose-to-SysML navigation in its own output directory. Use `--from-provenance` when the model already supplies compatible source annotations. Check direct or explicit links and propagated links separately when measuring coverage.
 - Measure changes with the same questions and corpus. Include exact IDs, multi-source questions, component comparisons, and cases with insufficient evidence. Use `eval` or repeatable `ask --no-answer --json` queries. Compare retrieval and source coverage, verified read-back, false merges or links, and latency before changing chunking, ranking, or enrichment settings.
 
+## Maintain store size, catalog, and enrichment upgrades
+
+- **Compact and prune old Lance versions:** preview reclaimable space with `compact --dry-run`, then run `compact` (which also flushes pending learned aliases and tidies the keyword index). Add `--delete-unverified` only when no other writer (`crawl`, `index`, `upgrade-hierarchy`, `upgrade-enrichment`) is running. Periodic crawl maintenance compacts and prunes old versions every 100 completed pages.
+- **Upgrade existing KBs to engineering-native `enrich/2`:** run `upgrade-enrichment --dry-run` to see how many documents need upgrading, then `upgrade-enrichment --limit N` to re-read documents, regenerate engineering entities/summaries/topics, embed `DocEntity_name` (unless `embed_entities` is `false` in `docmem.json` or `--no-embed-entities` is passed), and scan controlled IDs and active learned terms.
+- **Manage the learned catalog:** inspect hit counts with `catalog stats`, flush pending sidecar aliases with `catalog flush`, and prune rarely used terms with `catalog prune --min-hits N [--unused-days D] [--dry-run]`. Edit `id_prefixes` or `embed_entities` in `docmem.json` to tune controlled-part extraction and entity embeddings per KB, and set `DOCMEM_EMBED_BATCH_SIZE` (default `256`) to tune batching for local or external (`openai:*`) embedding servers.
+
+```bash
+"$DOCMEM" compact --db "$KB" --dry-run
+"$DOCMEM" compact --db "$KB" --delete-unverified
+"$DOCMEM" catalog stats --db "$KB"
+"$DOCMEM" catalog prune --db "$KB" --min-hits 2 --dry-run
+"$DOCMEM" upgrade-enrichment --db "$KB" --dry-run
+"$DOCMEM" upgrade-hierarchy --db "$KB" --batch 1000
+```
+
 Report the scope, sources added or replayed, validated links, read-back failures, queue state, media coverage, and remaining gaps. Keep credentials and passage text out of operational logs.
 
 See the [scan protocol and storage contract](../README.md#the-stream-protocol-1), [crawl operations](../README.md#confluence-pages-scan-confluence), [MediaWiki ingestion](../README.md#any-mediawiki-scan-mediawiki), and [model alignment](../README.md#alignment-with-a-model-db).

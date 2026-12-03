@@ -808,6 +808,7 @@ async def ask_one(question: str, a, chat):
     sources.begin_query()
     before = chat.usage["calls"] if chat else 0
     use_hierarchy = bool(getattr(a, "hierarchy", False))
+    no_learn = bool(getattr(a, "no_learn", False))
     if a.keywords:
         hits, timing = await hybrid(question, a.rerank or a.k, a.db, use_hierarchy=use_hierarchy)
     elif use_hierarchy:
@@ -817,6 +818,38 @@ async def ask_one(question: str, a, chat):
         hits, timing = await hierarchy.hierarchical_retrieve(graph, vector, question, a.k, a.rerank or a.k)
     else:
         hits, timing = await retrieve(question, a.k, a.rerank or a.k)
+    # Additive catalog boost (controlled IDs, learned aliases, engineering entities) — zero URI reads.
+    from . import catalog as _catalog
+
+    _cat_graph, _ = await store.engines()
+    _t_cat = time.perf_counter()
+    _cat = await _catalog.lookup(_cat_graph, question, limit=a.k, record_hit=not no_learn)
+    _seen_ids = {str(h["id"]) for h in hits}
+    _boosted = []
+    for ch in _cat["hits"]:
+        if ch["match_source"] in ("controlled_id", "learned_alias") and str(ch["id"]) not in _seen_ids:
+            _seen_ids.add(str(ch["id"]))
+            _boosted.append({
+                "distance": 0.0,
+                "id": ch["id"],
+                "uri": ch["uri"],
+                "path": ch["path"],
+                "offset": ch["offset"],
+                "length": ch["length"],
+                "line": ch["line"],
+                "end_line": ch["end_line"],
+                "sha256": ch["sha256"],
+                "section_offset": ch["section_offset"],
+                "section_length": ch["section_length"],
+                "extractor": ch["extractor"],
+                "doc_sha256": ch["doc_sha256"],
+                "via": [f"catalog:{ch['match_source']}:{ch['matched_term']}"],
+            })
+    if _boosted:
+        hits = _boosted + hits
+        for i, h in enumerate(hits, 1):
+            h["rank"] = i
+    timing["catalog_ms"] = round((time.perf_counter() - _t_cat) * 1000, 1)
     linked = []
     pivots = []
     if a.split:
@@ -911,6 +944,27 @@ async def ask_one(question: str, a, chat):
         timing['answer_model_s'] = round(model_seconds, 3)
         if followup_searches:
             timing['followup_searches'] = followup_searches
+    # Demand-driven learning (default ON; opt out with --no-learn): record verified hits into the
+    # sidecar log (zero Lance commits on read).
+    if not no_learn and getattr(a, "db", None):
+        verified = [h for h in hits if h.get("status") == "ok" and h.get("id")]
+        promoted: list[dict] = []
+        if text:
+            cited_ranks = {int(m) for m in re.findall(r"\[(\d+)\]", text)}
+            promoted = [h for h in verified if h.get("rank") in cited_ranks]
+        else:
+            q_low = _catalog.norm_term(question)
+            if len(q_low) >= 2:
+                promoted = [h for h in verified if q_low in _catalog.norm_term(h.get("text") or "")]
+        if promoted:
+            _catalog.record_learned(
+                a.db,
+                question,
+                [str(h["id"]) for h in promoted],
+                uri_by_id={str(h["id"]): h.get("uri", "") for h in promoted},
+                sha_by_id={str(h["id"]): h.get("doc_sha256", "") for h in promoted},
+                source="ask",
+            )
     grouped = {}
     for item in source_details:
         group = grouped.setdefault(item['source'], {'seconds': 0, 'passages': 0, 'uris': set()})
@@ -1010,6 +1064,8 @@ def add_common(ap):
     ap.add_argument("--no-query-align", action="store_true",
                     help="with --with-model / --with-prose: only the stored alignment, no search of the other DB "
                          "with the question")
+    ap.add_argument("--no-learn", action="store_true",
+                    help="do not record verified hits or increment learned-index search counters (for private queries)")
 
 
 def open_db(a):
