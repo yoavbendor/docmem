@@ -42,9 +42,38 @@ USAGE = """usage: docmem <command> ...
   upgrade-hierarchy  add or refresh multi-level atomic unit and section/page centroid embeddings in place
   upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/2
   catalog    fast zero-URI-read catalog lookup and demand-driven learned index management
+  find       small-agent zero-URI-read search returning short handles (H1, H2, ...)
+  read       read and verify a section/document by short handle (H1), passage ID, or URI
+  trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
+  note       pin or list verified facts with citations in a lightweight research session
   compact    compact Lance fragments, materialize deletions, and prune old table versions
   decide-check  send one request to a decision model (DOCMEM_DECIDER_*) and print the parsed and raw answer
 """
+
+_COMMAND_HINTS = {
+    "search": "find",
+    "query": "find",
+    "lookup": "find",
+    "get": "read",
+    "open": "read",
+    "show": "read",
+    "view": "read",
+    "links": "trace",
+    "graph": "trace",
+    "notes": "note",
+    "vacuum": "compact",
+    "prune": "compact",
+}
+
+_ALL_COMMANDS = (
+    "find", "read", "trace", "note", "catalog", "ask", "identifiers", "kwsearch", "documents",
+    "units", "relationships", "media", "topology", "linked-documents", "stats", "compact",
+    "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
+    "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
+    "upgrade-hierarchy", "upgrade-enrichment", "ontology", "classify", "concepts",
+    "wiki-categories", "model-resolve", "model-show", "model-export", "model-check",
+    "model-gaps", "align", "cache", "docx-pdf", "eval", "decide-check",
+)
 
 
 def main():
@@ -52,7 +81,15 @@ def main():
         print(USAGE)
         return
     cmd, argv = sys.argv[1], sys.argv[2:]
-    if cmd == "scan":
+    if cmd == "find":
+        from .surf import find_main as m
+    elif cmd == "read":
+        from .surf import read_main as m
+    elif cmd == "trace":
+        from .surf import trace_main as m
+    elif cmd == "note":
+        from .surf import note_main as m
+    elif cmd == "scan":
         from .scan import main as m
     elif cmd == "scan-structured":
         from .structured import main as m
@@ -135,6 +172,17 @@ def main():
     elif cmd == "decide-check":
         from .decide import check_main as m
     else:
+        import difflib
+
+        suggestion = _COMMAND_HINTS.get(cmd.lower())
+        if not suggestion:
+            matches = difflib.get_close_matches(cmd, _ALL_COMMANDS, n=1, cutoff=0.5)
+            suggestion = matches[0] if matches else None
+        if suggestion:
+            raise SystemExit(
+                f"docmem: unknown command {cmd!r}. Did you mean `docmem {suggestion}`?\n"
+                "Core research commands: `docmem find`, `docmem read`, `docmem trace`, `docmem note`."
+            )
         raise SystemExit(USAGE)
     m(argv)
 
