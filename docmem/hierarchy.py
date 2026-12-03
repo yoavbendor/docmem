@@ -515,7 +515,12 @@ async def delete_units_for_passages(kb, passage_ids: list[str]) -> int:
 
 
 async def upgrade_hierarchy(
-    db: Path, *, centroids_only: bool = False, limit: int = 0, batch_size: int = 1000
+    db: Path,
+    *,
+    centroids_only: bool = False,
+    limit: int = 0,
+    batch_size: int = 1000,
+    no_ontology: bool = False,
 ) -> dict:
     """Upgrade an existing kb1 database in place with section/file centroids and DocUnit vectors."""
     if batch_size <= 0:
@@ -537,6 +542,12 @@ async def upgrade_hierarchy(
         "batches": 0,
         "seconds": 0.0,
     }
+    if not no_ontology:
+        from . import ontology
+
+        ont_stats = await ontology.classify_all_loaded(kb)
+        if ont_stats:
+            summary["ontology"] = ont_stats
     if centroids_only:
         summary["seconds"] = round(time.time() - t0, 2)
         return summary
@@ -823,10 +834,19 @@ def main(argv=None):
         default=1000,
         help="DocUnits per store write and embedding batch (default: 1000)",
     )
+    ap.add_argument(
+        "--no-ontology",
+        action="store_true",
+        help="skip automatic SKOS ontology classification after building centroids",
+    )
     a = ap.parse_args(argv)
     summary = asyncio.run(
         upgrade_hierarchy(
-            a.db, centroids_only=a.centroids_only, limit=a.limit, batch_size=a.batch
+            a.db,
+            centroids_only=a.centroids_only,
+            limit=a.limit,
+            batch_size=a.batch,
+            no_ontology=a.no_ontology,
         )
     )
     print(json.dumps(summary, indent=1))

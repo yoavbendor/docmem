@@ -13,8 +13,8 @@ from . import rebuild, store
 from .keywords import KeywordIndex
 
 
-async def select(graph, keyword_index, topics, follow_links=False, explicit_uris=()):
-    """Select all indexed keyword, title and topic matches, optionally following recorded links."""
+async def select(graph, keyword_index, topics, follow_links=False, explicit_uris=(), use_ontology=True):
+    """Select all indexed keyword, title, topic, and (if loaded) SKOS ontology matches, optionally following recorded links."""
     nodes, edges = await graph.get_graph_data()
     data = {str(i): store.node_props({'id': i, **props}) for i, props in nodes}
     terms = [x.casefold() for x in topics]
@@ -25,6 +25,25 @@ async def select(graph, keyword_index, topics, follow_links=False, explicit_uris
     topic_ids = {n['id'] for n in data.values() if n.get('type') == 'DocTopic'
                  and any(t in n.get('name', '').casefold() for t in terms)}
     matched.update(src for src, dst, rel, _ in edges if rel == 'topics' and dst in topic_ids)
+    if use_ontology and terms:
+        from . import ontology
+
+        concept_roots = [
+            n['id'] for n in data.values()
+            if n.get('type') == 'DocConcept'
+            and ontology._is_skos_concept(n)
+            and any(t in n.get('name', '').casefold() for t in terms)
+        ]
+        if concept_roots:
+            concept_ids = ontology.narrower_descendants(graph, concept_roots)
+            sec_to_doc = {str(src): str(dst) for src, dst, rel, _ in edges if rel == 'doc'}
+            for src, dst, rel, _ in edges:
+                if rel == ontology.ABOUT and str(dst) in concept_ids:
+                    src_id = str(src)
+                    if src_id in sec_to_doc:
+                        matched.add(sec_to_doc[src_id])
+                    elif data.get(src_id, {}).get('type') == 'DocFile':
+                        matched.add(src_id)
     passage_ids = {pid for term in topics for pid, _ in keyword_index.search(term, k=None)}
     uris = {data[pid].get('name') for pid in passage_ids if pid in data}
     matched.update(n['id'] for n in data.values() if n.get('type') == 'DocFile' and n.get('name') in uris)
@@ -75,6 +94,8 @@ def main(argv=None):
     parser.add_argument('--sharepoint-first', action='store_true',
                         help='process pending SharePoint documents first when resuming')
     parser.add_argument('--no-enrich', dest='enrich', action='store_false', default=True)
+    parser.add_argument('--no-ontology', action='store_true',
+                        help='do not match SKOS ontology concepts and narrower descendants')
     parser.add_argument('--vision-model', default='global.anthropic.claude-haiku-5-5')
     args = parser.parse_args(argv)
     if args.resume and (args.topic or args.uri or args.run or args.follow_links is not None):
@@ -88,7 +109,8 @@ def main(argv=None):
     if not args.resume:
         if args.follow_links is None:
             args.follow_links = True
-        selected = asyncio.run(select(graph, KeywordIndex(args.db), args.topic, args.follow_links, args.uri))
+        selected = asyncio.run(select(graph, KeywordIndex(args.db), args.topic, args.follow_links, args.uri,
+                                      use_ontology=not args.no_ontology))
         for uri in args.uri:
             if not any(item['uri'] == uri for item in selected):
                 selected.append({'uri': uri, 'title': uri})

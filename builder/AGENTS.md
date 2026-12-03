@@ -54,11 +54,15 @@ Queue the published Visio `File:` page URL or scan its title explicitly. Verify 
 
 ## Maintain store size, catalog, and enrichment upgrades
 
-- **Compact and prune old Lance versions:** preview reclaimable space with `compact --dry-run`, then run `compact` (which also flushes pending learned aliases and tidies the keyword index). Add `--delete-unverified` only when no other writer (`crawl`, `index`, `upgrade-hierarchy`, `upgrade-enrichment`) is running. Periodic crawl maintenance compacts and prunes old versions every 100 completed pages.
+- **Load and maintain an engineering SKOS ontology (zero LLM cost):** customize `examples/engineering_ontology.ttl` for your subsystems/disciplines and load it once with `docmem ontology load --db "$KB" --skos ... --scheme eng`. Once loaded, `index`, `upgrade-hierarchy`, and `compact` automatically classify documents and sections using the spherical Weiszfeld centroids (`--no-ontology` opts out), and `ask`, `find`, `trace`, and `refresh-topic` automatically use the taxonomy. Inspect coverage with `docmem concepts --db "$KB" --tree`.
+- **Compact and prune old Lance versions:** preview reclaimable space with `compact --dry-run`, then run `compact` (which also flushes pending learned aliases, refreshes loaded ontology classifications, and tidies the keyword index). Add `--delete-unverified` only when no other writer (`crawl`, `index`, `upgrade-hierarchy`, `upgrade-enrichment`) is running. Periodic crawl maintenance compacts and prunes old versions every 100 completed pages.
 - **Upgrade existing KBs to engineering-native `enrich/2`:** run `upgrade-enrichment --dry-run` to see how many documents need upgrading, then `upgrade-enrichment --limit N` to re-read documents, regenerate engineering entities/summaries/topics, embed `DocEntity_name` (unless `embed_entities` is `false` in `docmem.json` or `--no-embed-entities` is passed), and scan controlled IDs and active learned terms.
 - **Manage the learned catalog:** inspect hit counts with `catalog stats`, flush pending sidecar aliases with `catalog flush`, and prune rarely used terms with `catalog prune --min-hits N [--unused-days D] [--dry-run]`. Edit `id_prefixes` or `embed_entities` in `docmem.json` to tune controlled-part extraction and entity embeddings per KB, and set `DOCMEM_EMBED_BATCH_SIZE` (default `256`) to tune batching for local or external (`openai:*`) embedding servers.
 
 ```bash
+"$DOCMEM" ontology load --db "$KB" --skos examples/engineering_ontology.ttl --scheme eng
+"$DOCMEM" classify --db "$KB" --scheme eng --level both
+"$DOCMEM" concepts --db "$KB" --tree
 "$DOCMEM" compact --db "$KB" --dry-run
 "$DOCMEM" compact --db "$KB" --delete-unverified
 "$DOCMEM" catalog stats --db "$KB"

@@ -467,7 +467,7 @@ async def pivot_concepts(question: str, scheme: str | None, n: int) -> list[tupl
     from . import ontology
 
     graph, vector = await store.engines()
-    nodes = await ontology.nodes_of_type(graph, "DocConcept")
+    nodes = [x for x in await ontology.nodes_of_type(graph, "DocConcept") if ontology._is_skos_concept(x)]
     if scheme is not None:
         if scheme not in {x.get("scheme") for x in nodes}:
             raise SystemExit(f"docmem ask --pivot-scheme: no scheme {scheme!r} in this index")
@@ -857,9 +857,17 @@ async def ask_one(question: str, a, chat):
         hits, by_parts = await expand_parts(question, hits, a.split)
         linked += by_parts
         timing["split_ms"] = round((time.time() - t) * 1000, 1)
-    if a.pivot:
+    pivot_n = a.pivot
+    if getattr(a, "no_ontology", False):
+        pivot_n = 0
+    elif pivot_n is None:
+        from . import ontology
+
+        graph, vector = await store.engines()
+        pivot_n = 2 if await ontology.has_ontology(graph, vector) else 0
+    if pivot_n:
         t = time.time()
-        hits, by_pivot, picks = await expand_pivot(question, hits, a.pivot, a.pivot_scheme, a.pivot_concepts, a.db)
+        hits, by_pivot, picks = await expand_pivot(question, hits, pivot_n, a.pivot_scheme, a.pivot_concepts, a.db)
         linked += by_pivot
         pivots = [label for _, label in picks]
         timing["pivot_ms"] = round((time.time() - t) * 1000, 1)
@@ -868,7 +876,7 @@ async def ask_one(question: str, a, chat):
         hits, by_terms = await expand_terms(question, hits, a.terms, a.db)
         linked += by_terms
         timing["terms_ms"] = round((time.time() - t) * 1000, 1)
-    if a.concepts:
+    if a.concepts and not getattr(a, "no_ontology", False):
         t = time.time()
         hits, by_concepts = await expand_concepts(question, hits, a.concepts, a.concept_scheme)
         linked += by_concepts
@@ -1034,13 +1042,15 @@ def add_common(ap):
                     help="add up to N passages of other documents sharing a concept (level 2 or deeper, from "
                          "docmem classify) with the hits' documents, ranked by similarity; no LLM; 0 = off")
     ap.add_argument("--concept-scheme", help="--concepts follows only this scheme's concepts (default: all)")
-    ap.add_argument("--pivot", type=int, default=0, metavar="N",
+    ap.add_argument("--pivot", type=int, default=None, metavar="N",
                     help="retrieve through a concept: the concepts the question names (by label, or nearest by "
                          "vector), then the best passage of each of up to N documents about them (document or "
-                         "section level); no LLM; 0 = off")
+                         "section level); no LLM; default: 2 when an ontology is loaded, 0 otherwise")
     ap.add_argument("--pivot-scheme", help="--pivot uses only this scheme's concepts (default: all)")
     ap.add_argument("--pivot-concepts", type=int, default=2, metavar="C",
                     help="--pivot takes the C concepts nearest the question by vector, besides those it names")
+    ap.add_argument("--no-ontology", action="store_true",
+                    help="disable automatic SKOS ontology pivot/concept expansion")
     ap.add_argument("--link-notes", action="store_true",
                     help="tell the model how the excerpts are linked (shared link targets), from the graph")
     ap.add_argument("--agent-links", action="store_true",
@@ -1087,7 +1097,7 @@ def open_db(a):
         raise SystemExit("docmem: --hops must be 0 or more; --hop-k and --max-passages at least 1")
     if not 0 <= a.link_lambda <= 1:
         raise SystemExit("docmem: --link-lambda must be between 0 and 1")
-    if a.pivot < 0 or a.pivot_concepts < 1:
+    if (a.pivot is not None and a.pivot < 0) or a.pivot_concepts < 1:
         raise SystemExit("docmem: --pivot must be 0 or more; --pivot-concepts at least 1")
     if a.with_model and not a.model_db:
         raise SystemExit("docmem ask: --with-model needs --model-db")

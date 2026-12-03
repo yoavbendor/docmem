@@ -111,14 +111,16 @@ async def find(
     session: str = DEFAULT_SESSION,
     limit: int = 8,
     no_learn: bool = False,
+    no_ontology: bool = False,
 ) -> dict:
     """Zero-URI-read local search combining catalog (IDs, learned aliases, entities) +
-    hybrid vector/BM25/hierarchy retrieval. Assigns short handles ``H1``, ``H2``, ..."""
-    from . import ask
+    hybrid vector/BM25/hierarchy retrieval + (when loaded) SKOS ontology pivot.
+    Assigns short handles ``H1``, ``H2``, ..."""
+    from . import ask, ontology
 
     q = str(query or "").strip()
     if not q:
-        return {"query": q, "session": session, "hits": []}
+        return {"query": q, "session": session, "hits": [], "concepts": []}
 
     # 1. Fast local catalog lookup (controlled IDs, learned aliases, engineering entities)
     cat = await catalog.lookup(kb, q, limit=limit, record_hit=not no_learn)
@@ -138,8 +140,21 @@ async def find(
     except Exception:
         ret_hits = []
 
+    # 3. Optional zero-URI-read SKOS ontology pivot (default-on when a scheme is loaded)
+    use_ont = (not no_ontology) and await ontology.has_ontology(kb, kb)
+    pivot_hits: list[dict] = []
+    matched_concepts: list[str] = []
+    if use_ont:
+        try:
+            _, by_pivot, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
+            matched_concepts = [label for _, label in picks]
+            pivot_hits = by_pivot
+        except Exception:
+            pivot_hits = []
+
     # Merge deduplicated candidates: exact catalog matches first (tie-broken by hybrid/vector rank
-    # so the most relevant section for the query lands at H1), then remaining hybrid/semantic hits.
+    # so the most relevant section for the query lands at H1), then remaining hybrid/semantic hits,
+    # then ontology-pivoted cross-doc hits.
     ret_rank = {str(rh["id"]): idx for idx, rh in enumerate(ret_hits)}
     ordered_cat = sorted(
         cat["hits"],
@@ -159,23 +174,43 @@ async def find(
             via += f":{ch['matched_term']}"
         merged.append({**ch, "source_tag": via})
 
+    # Reserve up to 2 slots for ontology-pivoted cross-doc hits when available
+    pivot_dedup = [ph for ph in pivot_hits if str(ph["id"]) not in seen_ids][:2]
+    ret_cap = max(0, limit - len(merged) - len(pivot_dedup))
+    added_ret = 0
     for rh in ret_hits:
         pid = str(rh["id"])
         if pid in seen_ids:
             continue
+        if added_ret >= ret_cap and pivot_dedup:
+            break
         seen_ids.add(pid)
         tag = "hybrid" if use_kw else ("hierarchy" if use_hier else "vector")
         merged.append({**rh, "source_tag": tag})
+        added_ret += 1
+
+    for ph in pivot_dedup:
+        pid = str(ph["id"])
+        if pid in seen_ids:
+            continue
+        seen_ids.add(pid)
+        via_list = ph.get("via") or []
+        label = via_list[0].removeprefix("pivot: ") if via_list else (matched_concepts[0] if matched_concepts else "ontology")
+        merged.append({**ph, "source_tag": f"concept:{label}"})
 
     merged = merged[:limit]
 
-    # Attach short summaries for matched sections if available (zero URI reads)
+    # Attach short summaries and ontology concept breadcrumbs for matched sections/docs (zero URI reads)
     summaries_by_sec: dict[str, str] = {}
+    concepts_by_item: dict[str, list[dict]] = {}
+    sec_of: dict[str, str] = {}
+    doc_of: dict[str, str] = {}
     if merged:
         pids = [str(m["id"]) for m in merged]
         sec_of = {str(p): str(s) for p, s, _, _ in kb.edges(rels=["section"], src=pids)}
         if sec_of:
-            sum_edges = kb.edges(rels=["section"], dst=list(set(sec_of.values())), src_type="DocSummary")
+            sec_ids = list(set(sec_of.values()))
+            sum_edges = kb.edges(rels=["section"], dst=sec_ids, src_type="DocSummary")
             if sum_edges:
                 sum_nodes = {
                     str(n["id"]): store.node_props(n)
@@ -185,10 +220,19 @@ async def find(
                     txt = str(sum_nodes.get(str(sm_id), {}).get("text") or "").strip()
                     if txt and sec_id not in summaries_by_sec:
                         summaries_by_sec[sec_id] = txt
+            if use_ont:
+                doc_of = {str(s): str(f) for s, f, _, _ in kb.edges(rels=["doc"], src=sec_ids)}
+                concepts_by_item = await ontology.concept_breadcrumbs(
+                    kb, sec_ids + list(set(doc_of.values())), max_per_item=2
+                )
         for m in merged:
             sid = sec_of.get(str(m["id"]), "")
             if sid in summaries_by_sec:
                 m["summary"] = summaries_by_sec[sid]
+            if use_ont and sid:
+                crumbs = concepts_by_item.get(sid) or concepts_by_item.get(doc_of.get(sid, ""), [])
+                if crumbs:
+                    m["concepts"] = [c["breadcrumb"] for c in crumbs]
 
     with _session_lock(kb.root, session):
         sess = load_session(kb.root, session)
@@ -221,10 +265,11 @@ async def find(
                 "already_read": _read_key(m) in read_set,
                 "summary": m.get("summary", ""),
                 "description": m.get("description", ""),
+                "concepts": m.get("concepts", []),
             })
         save_session(kb.root, session, sess)
 
-    return {"query": q, "session": session, "hits": out_hits}
+    return {"query": q, "session": session, "hits": out_hits, "concepts": matched_concepts}
 
 
 def format_find(res: dict, db: Path) -> str:
@@ -240,9 +285,13 @@ def format_find(res: dict, db: Path) -> str:
             f'  - docmem find --db "{db}" "<broader term>"'
         )
     lines = [f'Query: "{q}" ({len(hits)} hits, session: {sess}, zero URI reads)']
+    if res.get("concepts"):
+        lines.append("Matched concepts: " + ", ".join(res["concepts"]))
     for h in hits:
         flag = " (already read)" if h["already_read"] else ""
         lines.append(f"  {h['handle']:<4} [{h['source_tag']}]  {h['path'] or h['doc']} (line {h['line']}){flag}")
+        if h.get("concepts"):
+            lines.append("       concepts: " + " | ".join(h["concepts"]))
         hint = h.get("summary") or h.get("description")
         if hint:
             lines.append(f"       {hint[:160]}")
@@ -453,9 +502,10 @@ async def trace_target(
     *,
     session: str = DEFAULT_SESSION,
     limit: int = 12,
+    no_ontology: bool = False,
 ) -> dict:
     """Zero-URI-read local graph trace from a handle, controlled ID, or URI:
-    shows outgoing links, incoming references, and mentioned engineering entities."""
+    shows outgoing links, incoming references, ontology concepts, and mentioned engineering entities."""
     label, item = await _resolve_target(kb, target, session)
 
     # Also allow tracing directly by controlled ID (e.g. ITM-1042)
@@ -490,7 +540,7 @@ async def trace_target(
                     })
                     refs.append({"handle": h, "path": n.get("path", ""), "line": int(n.get("line") or 0), "uri": n.get("name", "")})
                 save_session(kb.root, session, sess)
-            return {"target": norm_id, "kind": "controlled_id", "outgoing": [], "incoming": refs, "entities": []}
+            return {"target": norm_id, "kind": "controlled_id", "outgoing": [], "incoming": refs, "entities": [], "concepts": []}
         return {"error": f"Unknown handle/ID/URI: {target!r}", "target": target}
 
     pid = str(item["id"])
@@ -520,13 +570,47 @@ async def trace_target(
 
     # Incoming links to this document
     f_nodes = await store.nodes_of(kb, "DocFile", [uri])
-    if f_nodes:
-        f_id = str(f_nodes[0]["id"])
+    f_id = str(f_nodes[0]["id"]) if f_nodes else ""
+    if f_id:
         self_tids = [str(d) for _, d, _, _ in kb.edges(rels=["is_target"], src=[f_id])]
         if self_tids:
             for src, _, _, _ in kb.edges(rels=["links_to"], dst=self_tids, src_type="DocPassage"):
                 if str(src) != pid:
                     related_pids.append((str(src), "links to this doc"))
+
+    # SKOS ontology concepts + sibling cross-doc hops (zero URI reads, default-on when loaded)
+    concepts: list[str] = []
+    if not no_ontology:
+        from . import ontology
+
+        if await ontology.has_ontology(kb, kb):
+            sec_ids = [str(d) for _, d, _, _ in kb.edges(rels=["section"], src=[pid])]
+            lookup_ids = sec_ids + ([f_id] if f_id else [])
+            crumbs_map = await ontology.concept_breadcrumbs(kb, lookup_ids, max_per_item=3)
+            chosen: list[dict] = []
+            seen_c: set[str] = set()
+            for lid in lookup_ids:
+                for c in crumbs_map.get(lid, []):
+                    if c["id"] not in seen_c:
+                        seen_c.add(c["id"])
+                        chosen.append(c)
+            concepts = [c["breadcrumb"] for c in chosen[:3]]
+            if chosen:
+                cids = [c["id"] for c in chosen[:2]]
+                cname_by_id = {c["id"]: c["name"] for c in chosen[:2]}
+                peer_secs = await ontology.sections_with_concepts(kb, cids)
+                peer_docs = await ontology.docs_with_concepts(kb, cids)
+                added_ont = 0
+                for cid in cids:
+                    if added_ont >= 3:
+                        break
+                    s_pids = await ontology.passages_of_sections(kb, [s for s in peer_secs.get(cid, []) if s not in sec_ids])
+                    d_pids = await ontology.passages_of_docs(kb, [d for d in peer_docs.get(cid, []) if d != f_id])
+                    cand_pids = [p for ps in s_pids.values() for p in ps[:1]] + [p for ps in d_pids.values() for p in ps[:1]]
+                    for rpid in cand_pids:
+                        if rpid != pid and added_ont < 3:
+                            related_pids.append((rpid, f"concept:{cname_by_id[cid]}"))
+                            added_ont += 1
 
     dedup_rel: dict[str, str] = {}
     for rpid, via in related_pids:
@@ -585,6 +669,7 @@ async def trace_target(
         "outgoing": outgoing,
         "incoming": incoming,
         "entities": entities,
+        "concepts": concepts,
     }
 
 
@@ -595,6 +680,8 @@ def format_trace(res: dict, db: Path) -> str:
             f'Run `docmem find --db "{db}" "<query>"` first or pass a controlled ID (e.g. ITM-1042).'
         )
     lines = [f"Trace for {res['target']}" + (f" ({res['path']})" if res.get("path") else "") + " [zero URI reads]"]
+    if res.get("concepts"):
+        lines.append("Concepts: " + " | ".join(res["concepts"]))
     if res["entities"]:
         lines.append("Entities:")
         for e in res["entities"]:
@@ -611,8 +698,8 @@ def format_trace(res: dict, db: Path) -> str:
             lines.append(f"  {r['handle']:<4} {r['path']} (line {r['line']}){via}")
         lines.append("Next:")
         lines.append(f'  docmem read --db "{db}" {res["incoming"][0]["handle"]}')
-    if not (res["entities"] or res["outgoing"] or res["incoming"]):
-        lines.append("  (no graph links or entities recorded for this item)")
+    if not (res.get("concepts") or res["entities"] or res["outgoing"] or res["incoming"]):
+        lines.append("  (no graph links, concepts, or entities recorded for this item)")
     return "\n".join(lines)
 
 
@@ -687,10 +774,13 @@ def find_main(argv=None) -> None:
     ap.add_argument("-k", "--limit", type=int, default=8)
     ap.add_argument("--session", default=DEFAULT_SESSION, help="session name for short handles and read tracking")
     ap.add_argument("--no-learn", action="store_true", help="do not increment learned-index hit counters")
+    ap.add_argument("--no-ontology", action="store_true", help="disable SKOS ontology concept pivot and breadcrumbs")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of compact text")
     a = ap.parse_args(argv)
     store.configure(a.db)
-    res = asyncio.run(find(store.kb_(), a.query, session=a.session, limit=a.limit, no_learn=a.no_learn))
+    res = asyncio.run(
+        find(store.kb_(), a.query, session=a.session, limit=a.limit, no_learn=a.no_learn, no_ontology=a.no_ontology)
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_find(res, a.db))
 
 
@@ -725,16 +815,17 @@ def read_main(argv=None) -> None:
 def trace_main(argv=None) -> None:
     ap = argparse.ArgumentParser(
         prog="docmem trace",
-        description="Zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI.",
+        description="Zero-URI-read graph trace (links, concepts, references, entities) from a handle, ID, or URI.",
     )
     ap.add_argument("--db", type=Path, required=True)
     ap.add_argument("target", help="short handle (H1, H2, ...), controlled ID (ITM-1042), or URI")
     ap.add_argument("-k", "--limit", type=int, default=12)
     ap.add_argument("--session", default=DEFAULT_SESSION)
+    ap.add_argument("--no-ontology", action="store_true", help="disable SKOS ontology concepts and concept-sibling hops")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     store.configure(a.db)
-    res = asyncio.run(trace_target(store.kb_(), a.target, session=a.session, limit=a.limit))
+    res = asyncio.run(trace_target(store.kb_(), a.target, session=a.session, limit=a.limit, no_ontology=a.no_ontology))
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_trace(res, a.db))
 
 

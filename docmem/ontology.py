@@ -146,9 +146,16 @@ def levels(concepts: list[Concept]) -> dict[str, int]:
 
 
 def centroid(vectors: np.ndarray) -> np.ndarray:
-    """The normalized mean of the given vectors (rows)."""
-    v = vectors.mean(axis=0)
-    return v / (np.linalg.norm(v) or 1.0)
+    """Robust spherical centroid via Weiszfeld geometric median (reuses hierarchy._mean_unit_vec)."""
+    from . import hierarchy
+
+    arr = np.asarray(vectors, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    out = hierarchy._mean_unit_vec([arr[i] for i in range(len(arr))])
+    if out is None:
+        return np.zeros(arr.shape[-1], dtype=np.float32)
+    return out
 
 
 def top_k(row: np.ndarray, k: int, min_sim: float) -> list[int]:
@@ -208,14 +215,37 @@ def _props(node) -> dict:
     return store.node_props(node)
 
 
+def _is_skos_concept(node: dict) -> bool:
+    """True for SKOS ontology DocConcept nodes (excludes improve.py entity-merge DocConcept nodes)."""
+    return bool(node.get("scheme") and node.get("uri"))
+
+
 async def nodes_of_type(graph, type_name: str) -> list[dict]:
     nodes, _ = await graph.get_filtered_graph_data([{"type": [type_name]}], include_edges=False)
     return [_props(n) for n in nodes]
 
 
+async def loaded_schemes(
+    graph,
+    vector,
+    *,
+    exclude: frozenset[str] = frozenset({"sysmlmeta"}),
+) -> list[str]:
+    """Sorted SKOS ontology scheme names present in the store (fast O(1) check when none loaded)."""
+    if not await vector.has_collection(CONCEPTS):
+        return []
+    nodes = [n for n in await nodes_of_type(graph, "DocConcept") if _is_skos_concept(n)]
+    return sorted({str(n["scheme"]) for n in nodes if str(n["scheme"]) not in exclude})
+
+
+async def has_ontology(graph, vector) -> bool:
+    """True when at least one non-metamodel SKOS ontology scheme is loaded."""
+    return bool(await loaded_schemes(graph, vector))
+
+
 async def scheme_concepts(graph, scheme: str | None) -> tuple[str, dict]:
     """(scheme, {concept id: props}) for the named scheme, or the only one in the index."""
-    nodes = await nodes_of_type(graph, "DocConcept")
+    nodes = [n for n in await nodes_of_type(graph, "DocConcept") if _is_skos_concept(n)]
     if not nodes:
         raise SystemExit("docmem: this index has no ontology (run docmem ontology load first)")
     schemes = sorted({n.get("scheme", "") for n in nodes})
@@ -226,6 +256,72 @@ async def scheme_concepts(graph, scheme: str | None) -> tuple[str, dict]:
     elif scheme not in schemes:
         raise SystemExit(f"docmem: no scheme {scheme!r} in this index (have: {', '.join(schemes)})")
     return scheme, {n["id"]: n for n in nodes if n.get("scheme") == scheme}
+
+
+def narrower_descendants(graph, root_ids: list[str]) -> set[str]:
+    """Return ``root_ids`` plus all narrower descendant concept IDs via ``broader`` edges."""
+    found = {str(c) for c in root_ids}
+    if not found:
+        return found
+    children: dict[str, list[str]] = defaultdict(list)
+    for child, parent, _, _ in graph.edges(rels=["broader"]):
+        children[str(parent)].append(str(child))
+    todo = list(found)
+    while todo:
+        cur = todo.pop()
+        for ch in children.get(cur, ()):
+            if ch not in found:
+                found.add(ch)
+                todo.append(ch)
+    return found
+
+
+async def concept_breadcrumbs(
+    graph,
+    item_ids: list[str],
+    *,
+    scheme: str | None = None,
+    max_per_item: int = 2,
+) -> dict[str, list[dict]]:
+    """Return ``{item_id: [{id, name, scheme, score, breadcrumb}, ...]}`` from ``about_concept`` edges."""
+    ids = [str(i) for i in dict.fromkeys(item_ids) if i]
+    if not ids:
+        return {}
+    edges = graph.edges(rels=[ABOUT], src=ids)
+    if not edges:
+        return {}
+    cids = sorted({str(c) for _, c, _, _ in edges})
+    c_nodes = {str(n["id"]): store.node_props(n) for n in await graph.get_nodes(cids)}
+    # Load parent labels one hop up for compact breadcrumbs ("Parent › Leaf")
+    parents = await broader_parents(graph, cids)
+    pids = sorted({p for ps in parents.values() for p in ps if p not in c_nodes})
+    if pids:
+        for n in await graph.get_nodes(pids):
+            np_ = store.node_props(n)
+            c_nodes[str(np_["id"])] = np_
+
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for src, dst, _, props in edges:
+        cn = c_nodes.get(str(dst))
+        if not cn or not _is_skos_concept(cn):
+            continue
+        if scheme is not None and cn.get("scheme") != scheme:
+            continue
+        name = str(cn.get("name") or "")
+        parent_ids = parents.get(str(dst), ())
+        parent_name = str(c_nodes.get(parent_ids[0], {}).get("name") or "") if parent_ids else ""
+        crumb = f"{parent_name} › {name}" if parent_name else name
+        grouped[str(src)].append({
+            "id": str(dst),
+            "name": name,
+            "scheme": str(cn.get("scheme") or ""),
+            "score": float((props or {}).get("score") or 0.0),
+            "breadcrumb": crumb,
+        })
+    for src in grouped:
+        grouped[src].sort(key=lambda x: (-x["score"], x["name"]))
+        grouped[src] = grouped[src][:max_per_item]
+    return dict(grouped)
 
 
 async def vectors(vector, collection: str, ids: list[str]) -> dict[str, np.ndarray]:
@@ -347,12 +443,12 @@ def ontology_main(argv=None):
 
 # ---- classify ----------------------------------------------------------------------------------------
 
-async def replace_about(concept_ids: list[str], edges: list[tuple]) -> int:
+async def replace_about(concept_ids: list[str], edges: list[tuple], *, kb=None) -> int:
     """Delete the scheme's about_concept edges and write the new ones, in one store write. Returns the
     number deleted. Only those relationships are removed."""
     from .kb import EdgeIdentity
 
-    graph, _ = await store.engines()
+    graph = kb if kb is not None else (await store.engines())[0]
     with graph.writing():
         old = graph.edges(rels=[ABOUT], dst=concept_ids) if concept_ids else []
         await graph.delete_edge_triples(
@@ -361,8 +457,15 @@ async def replace_about(concept_ids: list[str], edges: list[tuple]) -> int:
     return len(old)
 
 
-async def classify(scheme: str | None, top: int, min_sim: float, level: str) -> dict:
-    graph, vector = await store.engines()
+async def classify(
+    scheme: str | None,
+    top: int,
+    min_sim: float,
+    level: str,
+    *,
+    kb=None,
+) -> dict:
+    graph, vector = (kb, kb) if kb is not None else await store.engines()
     scheme, concepts = await scheme_concepts(graph, scheme)
     cids = list(concepts)
     cvec = await vectors(vector, CONCEPTS, cids)
@@ -370,33 +473,57 @@ async def classify(scheme: str | None, top: int, min_sim: float, level: str) -> 
     if missing:
         raise SystemExit(f"docmem classify: {len(missing)} concepts have no stored vector (re-run ontology load)")
     C = np.stack([cvec[c] for c in cids])
-    C /= np.linalg.norm(C, axis=1, keepdims=True)
+    C /= np.maximum(np.linalg.norm(C, axis=1, keepdims=True), 1e-12)
 
     t = time.time()
-    doc_of = {s: f for s, f, _, _ in graph.edges(rels=["doc"])}
-    rows = [(p, s, doc_of[s]) for p, s, _, _ in graph.edges(rels=["section"], src_type="DocPassage") if s in doc_of]
-    pvec = await vectors(vector, store.PASSAGES, [str(p) for p, _, _ in rows])
-    by_doc, by_sec = defaultdict(list), defaultdict(list)
-    no_vector = 0
-    for p, s, f in rows:
-        v = pvec.get(str(p))
-        if v is None:
-            no_vector += 1  # a passage whose vector row is missing: the index was interrupted
-            continue
-        by_doc[str(f)].append(v)
-        by_sec[str(s)].append(v)
     all_docs = await nodes_of_type(graph, "DocFile")
     n_docs_all = len(all_docs)
-    titles = {n["id"]: n for n in all_docs if n["id"] in by_doc}
-    paths = {n["id"]: n for n in await nodes_of_type(graph, "DocSection") if n["id"] in by_sec}
+    doc_nodes = {n["id"]: n for n in all_docs}
+    sec_nodes = {n["id"]: n for n in await nodes_of_type(graph, "DocSection")} if level in ("section", "both") else {}
+
+    # Prefer precomputed Weiszfeld spherical centroids from hierarchy.py when available.
+    pre_doc: dict[str, np.ndarray] = {}
+    pre_sec: dict[str, np.ndarray] = {}
+    if level in ("doc", "both") and await vector.has_collection(store.FILE_CENTROIDS):
+        pre_doc = await vectors(vector, store.FILE_CENTROIDS, list(doc_nodes))
+    if level in ("section", "both") and await vector.has_collection(store.SECTION_CENTROIDS):
+        pre_sec = await vectors(vector, store.SECTION_CENTROIDS, list(sec_nodes))
+
+    need_doc_fallback = level in ("doc", "both") and not pre_doc
+    need_sec_fallback = level in ("section", "both") and not pre_sec
+    by_doc, by_sec = defaultdict(list), defaultdict(list)
+    no_vector = 0
+    if need_doc_fallback or need_sec_fallback:
+        doc_of = {s: f for s, f, _, _ in graph.edges(rels=["doc"])}
+        rows = [(p, s, doc_of[s]) for p, s, _, _ in graph.edges(rels=["section"], src_type="DocPassage") if s in doc_of]
+        pvec = await vectors(vector, store.PASSAGES, [str(p) for p, _, _ in rows])
+        for p, s, f in rows:
+            v = pvec.get(str(p))
+            if v is None:
+                no_vector += 1  # a passage whose vector row is missing: the index was interrupted
+                continue
+            by_doc[str(f)].append(v)
+            by_sec[str(s)].append(v)
 
     items = []  # (kind, id, label, centroid)
     if level in ("doc", "both"):
-        items += [("doc", i, titles[i].get("title", i), centroid(np.stack(vs))) for i, vs in by_doc.items()
-                  if i in titles]
+        if pre_doc:
+            for i, v in pre_doc.items():
+                if i in doc_nodes:
+                    nv = v / (float(np.linalg.norm(v)) or 1.0)
+                    items.append(("doc", i, doc_nodes[i].get("title", i), nv))
+        else:
+            items += [("doc", i, doc_nodes[i].get("title", i), centroid(np.stack(vs))) for i, vs in by_doc.items()
+                      if i in doc_nodes]
     if level in ("section", "both"):
-        items += [("section", i, paths[i].get("path", i), centroid(np.stack(vs))) for i, vs in by_sec.items()
-                  if i in paths]
+        if pre_sec:
+            for i, v in pre_sec.items():
+                if i in sec_nodes:
+                    nv = v / (float(np.linalg.norm(v)) or 1.0)
+                    items.append(("section", i, sec_nodes[i].get("path", i), nv))
+        else:
+            items += [("section", i, sec_nodes[i].get("path", i), centroid(np.stack(vs))) for i, vs in by_sec.items()
+                      if i in sec_nodes]
 
     parents = await broader_parents(graph, cids)
     names = {c: p["name"] for c, p in concepts.items()}
@@ -417,17 +544,37 @@ async def classify(scheme: str | None, top: int, min_sim: float, level: str) -> 
                     root = parents[root][0]
                 top_level[names[root]] += 1
 
-    deleted = await replace_about(cids, edges)
+    deleted = await replace_about(cids, edges, kb=kb)
+    classified_docs = len(kinds["doc"])
     return {
         "scheme": scheme, "level": level, "top": top, "min_sim": min_sim, "concepts": len(cids),
         "classified": {k: len(v) for k, v in kinds.items()},
-        "docs_without_passages": n_docs_all - len(titles),
+        "reused_centroids": {"doc": bool(pre_doc), "section": bool(pre_sec)},
+        "docs_without_passages": max(0, n_docs_all - classified_docs) if level in ("doc", "both") else 0,
         "passages_without_vector": no_vector,
         "mean_best_sim": {k: round(float(np.mean(v)), 4) if v else None for k, v in kinds.items()},
         "edges_written": len(edges), "edges_replaced": deleted,
         "docs_per_top_level_concept": dict(top_level.most_common()),
         "seconds": round(time.time() - t, 1),
     }
+
+
+async def classify_all_loaded(
+    kb=None,
+    *,
+    level: str = "both",
+    top: int = 3,
+    min_sim: float = 0.0,
+) -> dict[str, dict]:
+    """Classify documents/sections for every loaded non-metamodel SKOS scheme. No-op if none loaded."""
+    graph, vector = (kb, kb) if kb is not None else await store.engines()
+    schemes = await loaded_schemes(graph, vector)
+    if not schemes:
+        return {}
+    out: dict[str, dict] = {}
+    for s in schemes:
+        out[s] = await classify(s, top, min_sim, level, kb=kb)
+    return out
 
 
 def classify_main(argv=None):
@@ -437,8 +584,8 @@ def classify_main(argv=None):
     ap.add_argument("--scheme", help="the scheme to classify with (needed when the index has more than one)")
     ap.add_argument("--top", type=int, default=3, help="concepts kept per item")
     ap.add_argument("--min-sim", type=float, default=0.0, help="cosine similarity a concept must reach")
-    ap.add_argument("--level", choices=("doc", "section", "both"), default="doc",
-                    help="classify documents, sections, or both")
+    ap.add_argument("--level", choices=("doc", "section", "both"), default="both",
+                    help="classify documents, sections, or both (default: both)")
     a = ap.parse_args(argv)
     store.configure(a.db)
     print(json.dumps(asyncio.run(classify(a.scheme, a.top, a.min_sim, a.level)), indent=1))

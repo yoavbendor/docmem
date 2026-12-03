@@ -1,0 +1,133 @@
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix eng:  <https://docmem.local/ontology/engineering/> .
+
+# Starter Engineering SKOS Ontology for docmem
+# Customize labels, definitions, and narrower concepts for your program, then load with:
+#   docmem ontology load --db "$KB" --skos examples/engineering_ontology.ttl --scheme eng
+#   docmem classify --db "$KB" --scheme eng --level both
+
+# --- Top-level domains (level 0) ---------------------------------------------
+
+eng:power a skos:Concept ;
+    skos:prefLabel "Power Distribution"@en ;
+    skos:definition "Electrical power generation, conversion, regulation, fusing, grounding, and harness delivery."@en .
+
+eng:compute a skos:Concept ;
+    skos:prefLabel "Compute & Embedded"@en ;
+    skos:definition "ECUs, SoCs, microcontrollers, firmware, operating systems, bootloaders, and memory."@en .
+
+eng:sensing a skos:Concept ;
+    skos:prefLabel "Sensing & Perception"@en ;
+    skos:definition "Cameras, radar, lidar, ultrasonic, IMU, GNSS, calibration, and sensor data acquisition."@en .
+
+eng:interfaces a skos:Concept ;
+    skos:prefLabel "Interfaces & Networking"@en ;
+    skos:definition "Electrical, logical, and mechanical interfaces, communication buses, protocols, connectors, and ICDs."@en .
+
+eng:safety a skos:Concept ;
+    skos:prefLabel "Safety & Reliability"@en ;
+    skos:definition "Functional safety, ISO 26262, ASIL decomposition, FMEA, fault isolation, degradation modes, and diagnostics."@en .
+
+eng:verification a skos:Concept ;
+    skos:prefLabel "Verification & Testing"@en ;
+    skos:definition "Test plans, HIL/SIL simulation, data logging, bench validation, environmental qualification, and compliance."@en .
+
+eng:mechanical a skos:Concept ;
+    skos:prefLabel "Mechanical & Thermal"@en ;
+    skos:definition "Enclosures, mounting, packaging, cooling, heat dissipation, vibration, and ingress protection."@en .
+
+eng:lifecycle a skos:Concept ;
+    skos:prefLabel "Build & Configuration"@en ;
+    skos:definition "Hardware revisions, vehicle variants, BOMs, part numbers, release milestones, and change management."@en .
+
+# --- Level-1 & Level-2 concepts ----------------------------------------------
+
+eng:power_rails a skos:Concept ;
+    skos:prefLabel "Voltage Rails & Regulation"@en ;
+    skos:definition "High-voltage, 48V, 24V, 12V, and low-voltage DC-DC rails, power budgets, and sequencing."@en ;
+    skos:broader eng:power .
+
+eng:power_protection a skos:Concept ;
+    skos:prefLabel "Fault Isolation & Fusing"@en ;
+    skos:definition "Pyro-fuses, eFuses, overcurrent protection, short-circuit cutoff, and isolation monitoring."@en ;
+    skos:broader eng:power .
+
+eng:power_harness a skos:Concept ;
+    skos:prefLabel "Wiring Harness & Connectors"@en ;
+    skos:definition "Cable assemblies, pinouts, wire gauges, shielding, and connector mechanical keying."@en ;
+    skos:broader eng:power, eng:interfaces .
+
+eng:compute_ecu a skos:Concept ;
+    skos:prefLabel "ECU & Domain Controllers"@en ;
+    skos:definition "Electronic control units, compute modules, SoC architecture, and board-level hardware."@en ;
+    skos:broader eng:compute .
+
+eng:compute_fw a skos:Concept ;
+    skos:prefLabel "Firmware & Software Architecture"@en ;
+    skos:definition "Embedded software, AUTOSAR, ARXML configurations, boot sequence, and OTA updates."@en ;
+    skos:broader eng:compute .
+
+eng:compute_timing a skos:Concept ;
+    skos:prefLabel "Time Synchronization & Clocking"@en ;
+    skos:definition "PTP/gPTP, PPS, clock distribution, latency budgets, and timestamp alignment."@en ;
+    skos:broader eng:compute, eng:interfaces .
+
+eng:sensing_camera a skos:Concept ;
+    skos:prefLabel "Camera & Video Pipeline"@en ;
+    skos:definition "Image sensors, GMSL/FPD-Link serializers, multicam splitters, ISP, and frame synchronization."@en ;
+    skos:broader eng:sensing .
+
+eng:sensing_radar_lidar a skos:Concept ;
+    skos:prefLabel "Radar & Lidar"@en ;
+    skos:definition "RF/optical range sensors, point clouds, mounting extrinsics, and interference mitigation."@en ;
+    skos:broader eng:sensing .
+
+eng:sensing_sim a skos:Concept ;
+    skos:prefLabel "Simulated Sensors & Injection"@en ;
+    skos:definition "Sensor simulation, replay injection, synthetic streams, and closed-loop HIL feeds."@en ;
+    skos:broader eng:sensing, eng:verification .
+
+eng:if_bus a skos:Concept ;
+    skos:prefLabel "Communication Buses & Protocols"@en ;
+    skos:definition "Automotive Ethernet, CAN/CAN-FD, FlexRay, LIN, SPI, I2C, and message framing."@en ;
+    skos:broader eng:interfaces .
+
+eng:if_icd a skos:Concept ;
+    skos:prefLabel "Interface Control Documents"@en ;
+    skos:definition "Formal signal matrices, pin assignments, protocol specifications, and subsystem boundary contracts."@en ;
+    skos:broader eng:interfaces .
+
+eng:safety_asil a skos:Concept ;
+    skos:prefLabel "Functional Safety & ASIL"@en ;
+    skos:definition "Safety goals, FSR/TSR requirements, ASIL ratings, safety mechanisms, and safe states."@en ;
+    skos:broader eng:safety .
+
+eng:safety_diag a skos:Concept ;
+    skos:prefLabel "Diagnostics & Fault Handling"@en ;
+    skos:definition "DTCs, watchdog timers, health monitoring, error reporting, and fail-operational degradation."@en ;
+    skos:broader eng:safety .
+
+eng:verif_logging a skos:Concept ;
+    skos:prefLabel "Data Logging & Telemetry"@en ;
+    skos:definition "In-vehicle data loggers, capture bandwidth, storage media, and trace recording."@en ;
+    skos:broader eng:verification .
+
+eng:verif_emc a skos:Concept ;
+    skos:prefLabel "EMC & Environmental Qualification"@en ;
+    skos:definition "Electromagnetic compatibility, ESD, thermal cycling, shock, vibration, and IP ratings."@en ;
+    skos:broader eng:verification, eng:mechanical .
+
+eng:mech_thermal a skos:Concept ;
+    skos:prefLabel "Thermal Management"@en ;
+    skos:definition "Heatsinks, liquid/air cooling, thermal throttling, junction temperatures, and airflow."@en ;
+    skos:broader eng:mechanical .
+
+eng:life_variants a skos:Concept ;
+    skos:prefLabel "Hardware Revisions & Variants"@en ;
+    skos:definition "Sample stages (A/B0/B1/C), vehicle trim variants, compatibility matrices, and delta specs."@en ;
+    skos:broader eng:lifecycle .
+
+eng:life_bom a skos:Concept ;
+    skos:prefLabel "BOM & Part Identification"@en ;
+    skos:definition "Bills of materials, controlled part numbers, item IDs, assemblies, and supplier parts."@en ;
+    skos:broader eng:lifecycle .
