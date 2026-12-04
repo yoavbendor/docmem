@@ -4,15 +4,15 @@ You only need **4 commands** to surf a `docmem` KB. Never guess flags or copy lo
 
 ## Commands
 
-1. **Find** (fast, zero URI reads — returns short handles `H1`, `H2`, ...; automatically uses loaded ontology concepts to surface unlinked cross-doc hits and show concept breadcrumbs; pass `--no-ontology` to disable):
+1. **Find** (fast, zero URI reads — returns short handles `H1`, `H2`, ...; automatically uses loaded ontology concepts to surface unlinked cross-doc hits and show concept breadcrumbs; pass `--scope <name>` to restrict to a saved project scope, or `--no-ontology` to disable):
    ```bash
-   docmem find --db "$KB" "<part ID, subsystem, or question>"
+   docmem find --db "$KB" --scope <name> "<part ID, subsystem, or question>"
    ```
-2. **Read** (verified read-back — always read before citing; check `[status: ok]`):
+2. **Read** (verified read-back — always read before citing; check `[status: ok]`; supports multiple handles at once):
    ```bash
-   docmem read --db "$KB" H1
+   docmem read --db "$KB" H1 H2
    ```
-   Use `--full` only if the section was truncated and you need the whole document.
+   Use `--full` only if the section was truncated and you need the whole document. Use `docmem outline --db "$KB" H1` for a zero-URI-read table of contents with per-section handles.
 3. **Trace** (fast, zero URI reads — follow links, controlled IDs, ontology concepts, and mentioned entities; pass `--no-ontology` to disable concept hops):
    ```bash
    docmem trace --db "$KB" H1
@@ -24,6 +24,7 @@ You only need **4 commands** to surf a `docmem` KB. Never guess flags or copy lo
    docmem note --db "$KB" "Pyro-fuse cutoff <= 12 ms" --from H1
    docmem note --db "$KB"
    ```
+   When pulling structured modeling facts from a scoped corpus, you can also run `docmem next-fact --db "$KB" --scope <name> --batch 3` to get verbatim-verified `part`/`attribute`/`connection`/`requirement`/`state` facts one batch at a time.
 
 ## Rules
 

@@ -112,35 +112,44 @@ async def find(
     limit: int = 8,
     no_learn: bool = False,
     no_ontology: bool = False,
+    scope: str | None = None,
 ) -> dict:
     """Zero-URI-read local search combining catalog (IDs, learned aliases, entities) +
     hybrid vector/BM25/hierarchy retrieval + (when loaded) SKOS ontology pivot.
     Assigns short handles ``H1``, ``H2``, ..."""
-    from . import ask, ontology, trace_log
+    from . import ask, facts, ontology, trace_log
 
     q = str(query or "").strip()
     if not q:
         return {"query": q, "session": session, "hits": [], "concepts": []}
 
+    allowed_uris = facts.load_scope_uris(kb.root, scope) if scope else None
+    fetch_k = limit * 4 if allowed_uris is not None else limit
+
     # 1. Fast local catalog lookup (controlled IDs, learned aliases, engineering entities)
-    cat = await catalog.lookup(kb, q, limit=limit, record_hit=not no_learn)
-    trace_log.emit("surf.find.catalog", min_level=2, query=q, hits=len(cat.get("hits") or []))
+    cat = await catalog.lookup(kb, q, limit=fetch_k, record_hit=not no_learn)
+    if allowed_uris is not None:
+        cat["hits"] = [h for h in cat.get("hits") or [] if h.get("uri") in allowed_uris]
+    trace_log.emit("surf.find.catalog", min_level=2, query=q, scope=scope, hits=len(cat.get("hits") or []))
 
     # 2. Semantic + BM25 + hierarchy retrieval (whichever indexes exist in this KB)
     use_kw = (kb.root / "system").exists()
     use_hier = await kb.has_collection(store.UNITS)
     try:
         if use_kw:
-            ret_hits, ret_timing = await ask.hybrid(q, limit, kb.root, use_hierarchy=use_hier)
+            ret_hits, ret_timing = await ask.hybrid(q, fetch_k, kb.root, use_hierarchy=use_hier)
         elif use_hier:
             from . import hierarchy
 
-            ret_hits, ret_timing = await hierarchy.hierarchical_retrieve(kb, kb, q, limit, limit)
+            ret_hits, ret_timing = await hierarchy.hierarchical_retrieve(kb, kb, q, fetch_k, fetch_k)
         else:
-            ret_hits, ret_timing = await ask.retrieve(q, limit, limit)
+            ret_hits, ret_timing = await ask.retrieve(q, fetch_k, fetch_k)
+        if allowed_uris is not None:
+            ret_hits = [h for h in ret_hits if h.get("uri") in allowed_uris]
         trace_log.emit(
             "surf.find.retrieve",
             min_level=2,
+            scope=scope,
             use_kw=use_kw,
             use_hier=use_hier,
             hits=len(ret_hits),
@@ -166,12 +175,15 @@ async def find(
     matched_concepts: list[str] = []
     if use_ont:
         try:
-            expanded, _, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
+            expanded, _, picks = await ask.expand_pivot(q, list(ret_hits), 4 if allowed_uris else 2, None, 2, kb.root)
             matched_concepts = [label for _, label in picks]
             pivot_hits = expanded[len(ret_hits):]
+            if allowed_uris is not None:
+                pivot_hits = [h for h in pivot_hits if h.get("uri") in allowed_uris]
             trace_log.emit(
                 "surf.find.ontology_pivot",
                 min_level=2,
+                scope=scope,
                 concepts=matched_concepts,
                 pivot_hits=len(pivot_hits),
             )
@@ -808,13 +820,22 @@ def find_main(argv=None) -> None:
     ap.add_argument("query")
     ap.add_argument("-k", "--limit", type=int, default=8)
     ap.add_argument("--session", default=DEFAULT_SESSION, help="session name for short handles and read tracking")
+    ap.add_argument("--scope", default=None, help="limit results to documents in a named scope (`docmem scope save`)")
     ap.add_argument("--no-learn", action="store_true", help="do not increment learned-index hit counters")
     ap.add_argument("--no-ontology", action="store_true", help="disable SKOS ontology concept pivot and breadcrumbs")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of compact text")
     a = ap.parse_args(argv)
     store.configure(a.db)
     res = asyncio.run(
-        find(store.kb_(), a.query, session=a.session, limit=a.limit, no_learn=a.no_learn, no_ontology=a.no_ontology)
+        find(
+            store.kb_(),
+            a.query,
+            session=a.session,
+            limit=a.limit,
+            no_learn=a.no_learn,
+            no_ontology=a.no_ontology,
+            scope=a.scope,
+        )
     )
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_find(res, a.db))
 
@@ -822,10 +843,10 @@ def find_main(argv=None) -> None:
 def read_main(argv=None) -> None:
     ap = argparse.ArgumentParser(
         prog="docmem read",
-        description="Read and verify a section (or full document) by short handle (H1), passage ID, or URI.",
+        description="Read and verify one or more sections (or full documents) by short handle (H1 H2 ...), passage ID, or URI.",
     )
     ap.add_argument("--db", type=Path, required=True)
-    ap.add_argument("target", help="short handle (H1, H2, ...), passage ID, or document URI")
+    ap.add_argument("targets", nargs="+", help="one or more short handles (H1 H2 ...), passage IDs, or document URIs")
     ap.add_argument("--session", default=DEFAULT_SESSION)
     ap.add_argument("--full", action="store_true", help="read the whole document instead of just the section")
     ap.add_argument("--max-bytes", type=int, default=6000)
@@ -834,17 +855,133 @@ def read_main(argv=None) -> None:
     a = ap.parse_args(argv)
     store.configure(a.db)
     sources.enable_disk_cache(a.db)
-    res = asyncio.run(
-        read_target(
-            store.kb_(),
-            a.target,
-            session=a.session,
-            full=a.full,
-            max_bytes=a.max_bytes,
-            no_learn=a.no_learn,
-        )
+    kb = store.kb_()
+
+    async def _read_all():
+        return [
+            await read_target(
+                kb,
+                t,
+                session=a.session,
+                full=a.full,
+                max_bytes=a.max_bytes,
+                no_learn=a.no_learn,
+            )
+            for t in a.targets
+        ]
+
+    results = asyncio.run(_read_all())
+    if a.json:
+        payload = results[0] if len(results) == 1 else {"items": results}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print("\n\n".join(format_read(r, a.db) for r in results))
+
+
+async def outline_target(kb, target: str, *, session: str = DEFAULT_SESSION) -> dict:
+    """Zero-URI-read table of contents for a document (identified by handle H1, passage ID, or URI)."""
+    label, item = await _resolve_target(kb, target, session)
+    if item is None:
+        return {"error": f"Unknown handle/ID/URI: {target!r}", "target": target}
+    uri = item["uri"]
+    f_nodes = await store.nodes_of(kb, "DocFile", [uri])
+    if not f_nodes:
+        return {"error": f"Document not indexed: {uri!r}", "target": target}
+    doc = f_nodes[0]
+    f_id = str(doc["id"])
+    sec_ids = [str(s) for s, _, _, _ in kb.edges(rels=["doc"], dst=[f_id])]
+    sec_nodes = [store.node_props(n) for n in await kb.get_nodes(sec_ids)] if sec_ids else []
+    sec_nodes.sort(key=lambda n: int(n.get("offset") or 0))
+
+    # Map each section to its first passage so we can allocate a readable handle (zero URI reads)
+    p_edges = kb.edges(rels=["section"], dst=sec_ids, src_type="DocPassage") if sec_ids else []
+    pids_by_sec: dict[str, list[str]] = {}
+    for p, s, _, _ in p_edges:
+        pids_by_sec.setdefault(str(s), []).append(str(p))
+    all_pids = [pid for ps in pids_by_sec.values() for pid in ps]
+    p_nodes = {str(n["id"]): store.node_props(n) for n in await kb.get_nodes(all_pids)} if all_pids else {}
+
+    sections_out = []
+    with _session_lock(kb.root, session):
+        sess = load_session(kb.root, session)
+        read_set = set(sess.get("read_keys") or [])
+        for sn in sec_nodes:
+            sid = str(sn["id"])
+            ps = [p_nodes[p] for p in pids_by_sec.get(sid, []) if p in p_nodes]
+            ps.sort(key=lambda n: int(n.get("offset") or 0))
+            handle = None
+            already_read = False
+            if ps:
+                first_p = ps[0]
+                item_d = {
+                    "id": str(first_p["id"]),
+                    "uri": first_p.get("name", uri),
+                    "path": first_p.get("path", sn.get("path", "")),
+                    "offset": int(first_p.get("offset") or 0),
+                    "length": int(first_p.get("length") or 0),
+                    "line": int(first_p.get("line") or 0),
+                    "end_line": int(first_p.get("end_line") or 0),
+                    "sha256": first_p.get("sha256", ""),
+                    "section_offset": int(first_p.get("section_offset") or sn.get("offset") or 0),
+                    "section_length": int(first_p.get("section_length") or sn.get("length") or 0),
+                    "extractor": first_p.get("extractor", ""),
+                    "doc_sha256": first_p.get("doc_sha256", ""),
+                }
+                handle = _alloc_handle(sess, item_d)
+                already_read = _read_key(item_d) in read_set
+            sections_out.append(
+                {
+                    "handle": handle,
+                    "path": sn.get("path", ""),
+                    "line": int(sn.get("line") or 0),
+                    "passages": len(ps),
+                    "already_read": already_read,
+                }
+            )
+        save_session(kb.root, session, sess)
+
+    return {
+        "target": label,
+        "title": doc.get("title", ""),
+        "uri": uri,
+        "section_count": len(sections_out),
+        "sections": sections_out,
+    }
+
+
+def format_outline(res: dict, db: Path) -> str:
+    if "error" in res:
+        return f"Error: {res['error']}"
+    lines = [
+        f"Outline: {res['title']} ({res['section_count']} sections, zero URI reads)",
+        f"URI: {res['uri']}",
+    ]
+    first_h = None
+    for s in res["sections"]:
+        h = s["handle"] or "----"
+        if first_h is None and s["handle"]:
+            first_h = s["handle"]
+        flag = " (already read)" if s["already_read"] else ""
+        lines.append(f"  {h:<4} {s['path']} (line {s['line']}, {s['passages']}p){flag}")
+    if first_h:
+        lines.append("Next:")
+        lines.append(f'  docmem read --db "{db}" {first_h}')
+    return "\n".join(lines)
+
+
+def outline_main(argv=None) -> None:
+    ap = argparse.ArgumentParser(
+        prog="docmem outline",
+        description="Zero-URI-read table of contents for a document (assigns short handles H... to each section).",
     )
-    print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_read(res, a.db))
+    ap.add_argument("--db", type=Path, required=True)
+    ap.add_argument("target", help="short handle (H1), passage ID, or document URI")
+    ap.add_argument("--session", default=DEFAULT_SESSION)
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    store.configure(a.db)
+    res = asyncio.run(outline_target(store.kb_(), a.target, session=a.session))
+    print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_outline(res, a.db))
 
 
 def trace_main(argv=None) -> None:
