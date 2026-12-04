@@ -895,6 +895,19 @@ async def ask_one(question: str, a, chat):
     hits = read_hits(hits, a.context, a.max_bytes, source_details)
     timing['source_read_s'] = round(time.time() - t, 2)
     omitted = [h for h in hits if h['status'] != 'ok']
+    from . import trace_log
+
+    trace_log.emit(
+        "ask.read_back",
+        min_level=1,
+        question=question[:160],
+        hits=len(hits),
+        ok=len(hits) - len(omitted),
+        omitted=len(omitted),
+        omitted_statuses=[{"uri": h.get("uri"), "status": h.get("status")} for h in omitted],
+        pivot_concepts=pivots,
+        timing=timing,
+    )
     t = time.time()
     if a.rerank and (chat or getattr(a, 'rerank_with', 'chat') in ('cohere', 'local')):
         if getattr(a, 'rerank_with', 'chat') == 'cohere':

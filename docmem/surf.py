@@ -166,9 +166,9 @@ async def find(
     matched_concepts: list[str] = []
     if use_ont:
         try:
-            _, by_pivot, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
+            expanded, _, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
             matched_concepts = [label for _, label in picks]
-            pivot_hits = by_pivot
+            pivot_hits = expanded[len(ret_hits):]
             trace_log.emit(
                 "surf.find.ontology_pivot",
                 min_level=2,
