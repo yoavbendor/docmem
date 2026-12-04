@@ -158,7 +158,10 @@ def test_surf_find_and_trace_use_ontology_by_default_and_respect_opt_out(tmp_pat
     _run(ontology.load(ontology.load_concepts(ttl), "eng", ""))
     _run(ontology.classify("eng", top=2, min_sim=0.0, level="both", kb=kb))
 
-    # find() with ontology enabled returns matched concepts and per-hit concept breadcrumbs
+    # find() with ontology enabled returns matched concepts, per-hit concept breadcrumbs,
+    # and handles non-empty expand_pivot additions cleanly (limit=1 forces other docs into pivot_hits)
+    res_small = _run(surf.find(kb, "Fault Isolation pyrofuse protection", session="s0", limit=1))
+    assert len(res_small["hits"]) == 1
     res = _run(surf.find(kb, "Fault Isolation pyrofuse protection", session="s1", limit=6))
     assert res["hits"]
     assert res["concepts"]

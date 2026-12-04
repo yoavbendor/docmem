@@ -116,7 +116,7 @@ async def find(
     """Zero-URI-read local search combining catalog (IDs, learned aliases, entities) +
     hybrid vector/BM25/hierarchy retrieval + (when loaded) SKOS ontology pivot.
     Assigns short handles ``H1``, ``H2``, ..."""
-    from . import ask, ontology
+    from . import ask, ontology, trace_log
 
     q = str(query or "").strip()
     if not q:
@@ -124,20 +124,40 @@ async def find(
 
     # 1. Fast local catalog lookup (controlled IDs, learned aliases, engineering entities)
     cat = await catalog.lookup(kb, q, limit=limit, record_hit=not no_learn)
+    trace_log.emit("surf.find.catalog", min_level=2, query=q, hits=len(cat.get("hits") or []))
 
     # 2. Semantic + BM25 + hierarchy retrieval (whichever indexes exist in this KB)
     use_kw = (kb.root / "system").exists()
     use_hier = await kb.has_collection(store.UNITS)
     try:
         if use_kw:
-            ret_hits, _ = await ask.hybrid(q, limit, kb.root, use_hierarchy=use_hier)
+            ret_hits, ret_timing = await ask.hybrid(q, limit, kb.root, use_hierarchy=use_hier)
         elif use_hier:
             from . import hierarchy
 
-            ret_hits, _ = await hierarchy.hierarchical_retrieve(kb, kb, q, limit, limit)
+            ret_hits, ret_timing = await hierarchy.hierarchical_retrieve(kb, kb, q, limit, limit)
         else:
-            ret_hits, _ = await ask.retrieve(q, limit, limit)
-    except Exception:
+            ret_hits, ret_timing = await ask.retrieve(q, limit, limit)
+        trace_log.emit(
+            "surf.find.retrieve",
+            min_level=2,
+            use_kw=use_kw,
+            use_hier=use_hier,
+            hits=len(ret_hits),
+            timing=ret_timing,
+        )
+    except Exception as exc:
+        import traceback as _tb
+
+        trace_log.emit(
+            "surf.find.retrieval_error",
+            min_level=1,
+            use_kw=use_kw,
+            use_hier=use_hier,
+            error_type=type(exc).__name__,
+            error=str(exc),
+            traceback=_tb.format_exc(),
+        )
         ret_hits = []
 
     # 3. Optional zero-URI-read SKOS ontology pivot (default-on when a scheme is loaded)
@@ -146,10 +166,25 @@ async def find(
     matched_concepts: list[str] = []
     if use_ont:
         try:
-            _, by_pivot, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
+            expanded, _, picks = await ask.expand_pivot(q, list(ret_hits), 2, None, 2, kb.root)
             matched_concepts = [label for _, label in picks]
-            pivot_hits = by_pivot
-        except Exception:
+            pivot_hits = expanded[len(ret_hits):]
+            trace_log.emit(
+                "surf.find.ontology_pivot",
+                min_level=2,
+                concepts=matched_concepts,
+                pivot_hits=len(pivot_hits),
+            )
+        except Exception as exc:
+            import traceback as _tb
+
+            trace_log.emit(
+                "surf.find.ontology_error",
+                min_level=1,
+                error_type=type(exc).__name__,
+                error=str(exc),
+                traceback=_tb.format_exc(),
+            )
             pivot_hits = []
 
     # Merge deduplicated candidates: exact catalog matches first (tie-broken by hybrid/vector rank

@@ -766,4 +766,15 @@ Run the local Ollama Gemma 4 evaluation harness with:
 .venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
 ```
 
+### Adjustable debug tracing (`DOCMEM_TRACE`)
 
+Trace every `docmem` command, internal search/read-back step, and (at level 3) full redacted stdout/stderr to a private JSONL log (`0600`, zero overhead when off):
+
+```bash
+export DOCMEM_TRACE=3                          # 0=off, 1=commands+errors, 2=+internal ops, 3=+full stdout/stderr
+export DOCMEM_TRACE_LOG=/tmp/docmem_trace.jsonl # optional (default: <db>/docmem_trace.jsonl)
+export DOCMEM_TRACE_STDERR=1                   # optional: mirror compact trace lines to stderr
+
+# Or per command (global flags go before the subcommand):
+docmem -vvv --trace-log /tmp/trace.jsonl find --db "$KB" "ITM-5001"
+```

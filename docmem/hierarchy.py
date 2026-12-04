@@ -798,6 +798,21 @@ async def hierarchical_retrieve(
         h["uri"] = h.pop("name")
 
     t_graph = time.time() - t_g
+    from . import trace_log
+
+    if trace_log.enabled(2):
+        trace_log.emit(
+            "hierarchy.retrieve",
+            min_level=2,
+            question=question[:160],
+            has_units=has_units,
+            has_sec_centroids=has_sec_c,
+            has_file_centroids=has_file_c,
+            raw_counts={"unit": len(u_hits), "passage": len(p_hits), "section": len(s_hits), "file": len(f_hits)},
+            candidates=len(cand_pids),
+            returned=len(hits),
+            top_scores=[{"rank": h["rank"], "path": h.get("path"), "scores": h.get("hierarchy_scores")} for h in hits[:3]],
+        )
     return hits, {
         "embed_ms": round(t_embed * 1000, 1),
         "lance_search_ms": round(t_search * 1000, 1),
