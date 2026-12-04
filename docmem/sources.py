@@ -277,6 +277,50 @@ def read_span(
     doc_sha256: str | None = None,
     title: str | None = None,
 ):
+    from . import trace_log
+
+    if not trace_log.enabled(2):
+        return _read_span_impl(uri, offset, length, sha256, extractor, doc_sha256, title)
+    t0 = time.perf_counter()
+    try:
+        text, status = _read_span_impl(uri, offset, length, sha256, extractor, doc_sha256, title)
+    except Exception as exc:
+        trace_log.emit(
+            "sources.read_span",
+            min_level=1,
+            uri=uri,
+            offset=offset,
+            length=length,
+            extractor=extractor,
+            status="error",
+            error_type=type(exc).__name__,
+            error=str(exc),
+            duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        )
+        raise
+    trace_log.emit(
+        "sources.read_span",
+        min_level=2,
+        uri=uri,
+        offset=offset,
+        length=length,
+        extractor=extractor,
+        status=status,
+        chars=len(text),
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+    )
+    return text, status
+
+
+def _read_span_impl(
+    uri: str,
+    offset: int,
+    length: int,
+    sha256: str | None = None,
+    extractor: str | None = None,
+    doc_sha256: str | None = None,
+    title: str | None = None,
+):
     if uri.startswith('docmem-structured://'):
         from .structured import read_bridge
 

@@ -115,27 +115,33 @@ class Embedder:
         self.batch_size = _default_embed_batch_size() if batch_size is None else int(batch_size)
         if self.batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {self.batch_size}")
-        kind, _, self.model = spec.partition(":")
-        if kind == "fastembed":
+        self._kind, _, self.model = spec.partition(":")
+        if self._kind not in ("fastembed", "openai"):
+            raise SystemExit(
+                f"docmem: unknown embedding model {spec!r}: use fastembed:<model> or openai:<model>"
+            )
+        self._api_base = api_base
+        self._api_key = api_key
+        self._fast = None
+        self._client = None
+
+    def _ensure_backend(self) -> None:
+        if self._fast is not None or self._client is not None:
+            return
+        if self._kind == "fastembed":
             from fastembed import TextEmbedding
             from huggingface_hub import constants
 
             cache = os.environ.get("FASTEMBED_CACHE_PATH") or constants.HF_HUB_CACHE
             self._fast = TextEmbedding(model_name=self.model, cache_dir=cache)
-            self._client = None
-        elif kind == "openai":
-            if not api_base:
+        elif self._kind == "openai":
+            if not self._api_base:
                 raise SystemExit(
                     "docmem: an openai: embedding model needs --api-base (or DOCMEM_API_BASE)"
                 )
             from .llm import openai_client
 
-            self._fast = None
-            self._client = openai_client(api_base, api_key, role="embedding")
-        else:
-            raise SystemExit(
-                f"docmem: unknown embedding model {spec!r}: use fastembed:<model> or openai:<model>"
-            )
+            self._client = openai_client(self._api_base, self._api_key, role="embedding")
 
     def embed(self, texts: Sequence[str], *, batch_size: int | None = None) -> list[np.ndarray]:
         items = list(texts)
@@ -162,6 +168,7 @@ class Embedder:
         return out
 
     def _embed_batch(self, batch: list[str]) -> list[np.ndarray]:
+        self._ensure_backend()
         if self._fast is None:
             rows = self._client.embeddings.create(model=self.model, input=batch).data
             return [
@@ -625,6 +632,10 @@ class KB:
             limit = table.count_rows()
         if limit <= 0:
             return []
+        import time
+        from . import trace_log
+
+        t0 = time.perf_counter() if trace_log.enabled(2) else 0.0
         rows = (
             table.search(np.asarray(query_vector, dtype=np.float32))
             .distance_type("cosine")
@@ -632,6 +643,15 @@ class KB:
             .limit(limit)
             .to_list()
         )
+        if trace_log.enabled(2):
+            trace_log.emit(
+                "kb.search",
+                min_level=2,
+                collection=collection,
+                limit=limit,
+                hits=len(rows),
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
         return [Hit(r["id"], float(r["_distance"])) for r in rows]
 
     async def embed_text(

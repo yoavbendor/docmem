@@ -77,10 +77,21 @@ _ALL_COMMANDS = (
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+    from . import trace_log
+
+    args, trace_level, log_path, to_stderr = trace_log.parse_global_args(sys.argv[1:])
+    if not args or args[0] in ("-h", "--help"):
         print(USAGE)
         return
-    cmd, argv = sys.argv[1], sys.argv[2:]
+    cmd, argv = args[0], args[1:]
+    db_hint = trace_log.extract_db_arg(argv)
+    if trace_level > 0:
+        trace_log.configure(
+            trace_level=trace_level,
+            log_path=log_path,
+            to_stderr=to_stderr,
+            db_hint=db_hint,
+        )
     if cmd == "find":
         from .surf import find_main as m
     elif cmd == "read":
@@ -179,12 +190,16 @@ def main():
             matches = difflib.get_close_matches(cmd, _ALL_COMMANDS, n=1, cutoff=0.5)
             suggestion = matches[0] if matches else None
         if suggestion:
-            raise SystemExit(
+            msg = (
                 f"docmem: unknown command {cmd!r}. Did you mean `docmem {suggestion}`?\n"
                 "Core research commands: `docmem find`, `docmem read`, `docmem trace`, `docmem note`."
             )
-        raise SystemExit(USAGE)
-    m(argv)
+            with trace_log.trace_command(cmd, argv, db_hint=db_hint):
+                raise SystemExit(msg)
+        with trace_log.trace_command(cmd, argv, db_hint=db_hint):
+            raise SystemExit(USAGE)
+    with trace_log.trace_command(cmd, argv, db_hint=db_hint):
+        m(argv)
 
 
 if __name__ == "__main__":

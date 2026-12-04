@@ -85,8 +85,24 @@ def configure(db: Path, embed: str | None = None, embed_dims_: int | None = None
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
     else:
         raise SystemExit(f"docmem: no index at {db} (run docmem index first)")
+    import os
+
     _cfg = cfg
-    _kb = kb.KB(db, kb.Embedder(cfg["embed"], cfg["dims"], api_base, api_key))
+    resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
+    resolved_key = api_key or os.environ.get("DOCMEM_API_KEY")
+    _kb = kb.KB(db, kb.Embedder(cfg["embed"], cfg["dims"], resolved_base, resolved_key))
+    from . import trace_log
+
+    trace_log.emit(
+        "store.configure",
+        min_level=1,
+        db=str(db),
+        embed=cfg.get("embed"),
+        dims=cfg.get("dims"),
+        create=create,
+        api_base_set=bool(resolved_base),
+        tables=sorted(_kb._db.table_names(limit=None)),
+    )
     return cfg
 
 
