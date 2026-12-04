@@ -45,6 +45,7 @@ def test_cli_trace_levels_and_error_capture(tmp_path):
     recs = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
     assert [r["event"] for r in recs] == ["cmd_start", "cmd_end"]
     assert recs[1]["exit_code"] == 1
+    assert recs[1]["argv"] == ["--db", str(tmp_path / "kb")]
     assert "Did you mean `docmem find`" in recs[1].get("error", "")
     assert "stdout" not in recs[1]
 

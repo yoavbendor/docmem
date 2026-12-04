@@ -248,11 +248,12 @@ def trace_command(cmd: str, argv: list[str], *, db_hint: Path | None = None):
         return
 
     t0 = time.perf_counter()
+    safe_argv = redact_argv(argv)
     emit(
         "cmd_start",
         min_level=1,
         cmd=cmd,
-        argv=redact_argv(argv),
+        argv=safe_argv,
         cwd=os.getcwd(),
         db=str(db_hint) if db_hint else None,
         trace_level=_LEVEL,
@@ -294,6 +295,7 @@ def trace_command(cmd: str, argv: list[str], *, db_hint: Path | None = None):
         err_txt = err_buf.getvalue()
         extra: dict[str, Any] = {
             "cmd": cmd,
+            "argv": safe_argv,
             "exit_code": exit_code,
             "duration_ms": dur_ms,
             "stdout_bytes": len(out_txt.encode("utf-8", errors="replace")),
