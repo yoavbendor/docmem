@@ -34,9 +34,24 @@ FACT_KINDS = ("part", "attribute", "connection", "requirement", "state")
 
 _WS_RE = re.compile(r"\s+")
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+_COMMA_NUM_RE = re.compile(r"(?<=\d),(?=\d)")
+_WORD_RE = re.compile(r"\b[a-z]+\b")
+_MEASUREMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)\s*"
+    r"(?:kg|g|lb|lbs|N|kN|MN|lbf|m|cm|mm|km|ft|in|nmi|s|ms|us|µs|microseconds|seconds|hours|V|mV|A|Ah|W|kW|psi|bar|Hz|kHz|MHz|bits|words|%)\b",
+    re.IGNORECASE,
+)
+_NUMBER_WORDS: dict[str, int] = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90, "hundred": 100,
+}
 
 EXTRACT_SYSTEM = (
-    "You extract atomic systems-engineering facts from ONE verified document section for SysML v2 modeling.\n"
+    "You extract atomic systems-engineering facts from ONE verified document passage/window for SysML v2 modeling.\n"
     "Return ONLY raw JSON (no markdown fences): {\"facts\": [ ... ]}.\n"
     "Each item in \"facts\" MUST have:\n"
     "  - \"kind\": one of \"part\", \"attribute\", \"connection\", \"requirement\", \"state\"\n"
@@ -45,11 +60,13 @@ EXTRACT_SYSTEM = (
     "  - \"claim\": one concise factual engineering sentence\n"
     "  - \"fields\": object with only explicitly stated structured fields (e.g. name, parent, value, unit, "
     "from, to, interface, id, constraint, on_event, to_state); omit anything not stated\n"
-    "  - \"evidence_quote\": an EXACT verbatim substring (15-160 chars) copied from the section text proving the claim.\n"
+    "  - \"evidence_quote\": an EXACT verbatim substring (15-160 chars) copied from the text proving the claim.\n"
     "Rules:\n"
-    "- NEVER invent numbers, units, IDs, or interfaces not explicitly in the section.\n"
-    "- Extract all concrete engineering facts from this section; skip historical trivia or biography.\n"
-    "- If the section has no concrete engineering facts, return {\"facts\": []}."
+    "- NEVER invent numbers, units, IDs, or interfaces not explicitly in the text.\n"
+    "- Decompose compound sentences and EVERY bullet or specification line: emit one fact per sentence or "
+    "bullet that states a component, physical parameter, interface, state transition, or requirement.\n"
+    "- Skip historical trivia, dates, or biography.\n"
+    "- If the text has no concrete engineering facts, return {\"facts\": []}."
 )
 
 
@@ -255,7 +272,8 @@ def _extract_numeric_tokens(obj: Any) -> list[str]:
         nums.append(s)
         return nums
     if isinstance(obj, str):
-        nums.extend(_NUM_RE.findall(obj))
+        cleaned = _COMMA_NUM_RE.sub("", obj)
+        nums.extend(_NUM_RE.findall(cleaned))
         return nums
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -269,11 +287,15 @@ def _extract_numeric_tokens(obj: Any) -> list[str]:
 
 
 def verify_numbers_in_text(fields: dict, text: str) -> tuple[bool, str | None]:
-    """Ensure any numeric value claimed in ``fields`` appears in ``text`` (or matches a scaled SI form)."""
+    """Ensure any numeric value claimed in ``fields`` appears in ``text`` (or matches a scaled SI form
+    or spelled-out English number word such as ``one``, ``two``, ``five``)."""
     if not isinstance(fields, dict):
         return True, None
-    norm_text = text.replace(",", "")
+    norm_text = _COMMA_NUM_RE.sub("", text)
     text_nums = set(_NUM_RE.findall(norm_text))
+    for w in _WORD_RE.findall(text.casefold()):
+        if w in _NUMBER_WORDS:
+            text_nums.add(str(_NUMBER_WORDS[w]))
     text_floats: list[float] = []
     for tn in text_nums:
         try:
@@ -344,49 +366,38 @@ def _parse_json_response(raw: str) -> dict:
     return data if isinstance(data, dict) else {"facts": []}
 
 
-def _extract_facts_from_section(
-    chat,
+def _group_passage_windows(passages: list[dict], max_window_chars: int = 1200) -> list[list[dict]]:
+    """Group passages into compact windows (<= ``max_window_chars``) so small models keep high recall."""
+    windows: list[list[dict]] = []
+    cur: list[dict] = []
+    cur_len = 0
+    for p in passages:
+        txt = (p.get("text") or "").strip()
+        if not txt:
+            continue
+        if cur and cur_len + len(txt) + 2 > max_window_chars:
+            windows.append(cur)
+            cur = [p]
+            cur_len = len(txt)
+        else:
+            cur.append(p)
+            cur_len += len(txt) + (2 if len(cur) > 1 else 0)
+    if cur:
+        windows.append(cur)
+    return windows
+
+
+def _verify_raw_items(
+    items: list,
     *,
     doc_title: str,
     section_path: str,
     passages: list[dict],
-    kind_filter: str | None = None,
+    combined: str,
 ) -> tuple[list[dict], list[dict]]:
-    """Call the configured LLM on ONE verified section and deterministically verify every fact.
-
-    Returns ``(verified_facts, rejected_facts)``.
-    """
-    combined = "\n\n".join(p["text"].strip() for p in passages if p.get("text"))
-    if not combined.strip():
-        return [], []
-
-    kind_hint = (
-        f"Focus especially on `{kind_filter}` facts, but keep the schema exact.\n"
-        if kind_filter and kind_filter != "all"
-        else ""
-    )
-    user_msg = (
-        f"Document: {doc_title}\n"
-        f"Section: {section_path}\n"
-        f"{kind_hint}\n"
-        f"--- VERIFIED SECTION TEXT ---\n{combined[:6000]}\n--- END ---"
-    )
-    raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=16384)
-    try:
-        parsed = _parse_json_response(raw)
-    except Exception as exc:
-        trace_log.emit(
-            "facts.parse_error",
-            min_level=1,
-            section_path=section_path,
-            error=str(exc),
-            raw_preview=raw[:300],
-        )
-        return [], [{"reason": f"json_parse_error: {exc}", "section_path": section_path}]
-
     verified: list[dict] = []
     rejected: list[dict] = []
-    for item in parsed.get("facts") or []:
+    for item in items:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("kind") or "").strip().lower()
@@ -441,6 +452,133 @@ def _extract_facts_from_section(
             }
         )
     return verified, rejected
+
+
+def _uncovered_measurements(window_text: str, verified: list[dict]) -> list[str]:
+    """Return measured values in ``window_text`` not yet mentioned in any verified fact."""
+    covered_blob = _COMMA_NUM_RE.sub(
+        "",
+        " ".join(
+            f"{f.get('claim', '')} {f.get('evidence_quote', '')} {json.dumps(f.get('fields', {}))}"
+            for f in verified
+        ),
+    )
+    covered_nums = set(_NUM_RE.findall(covered_blob))
+    missing: list[str] = []
+    seen: set[str] = set()
+    for m in _MEASUREMENT_RE.finditer(window_text):
+        num = _COMMA_NUM_RE.sub("", m.group(1))
+        full = m.group(0).strip()
+        if num not in covered_nums and num not in seen:
+            seen.add(num)
+            missing.append(full)
+    return missing
+
+
+def _extract_facts_from_section(
+    chat,
+    *,
+    doc_title: str,
+    section_path: str,
+    passages: list[dict],
+    kind_filter: str | None = None,
+    max_window_chars: int = 1200,
+    enable_coverage_followup: bool = True,
+) -> tuple[list[dict], list[dict]]:
+    """Call the configured LLM across compact passage windows of ONE verified section and
+    deterministically verify every fact.
+
+    Returns ``(verified_facts, rejected_facts)``.
+    """
+    windows = _group_passage_windows(passages, max_window_chars=max_window_chars)
+    if not windows:
+        return [], []
+
+    kind_hint = (
+        f"Focus especially on `{kind_filter}` facts, but keep the schema exact.\n"
+        if kind_filter and kind_filter != "all"
+        else ""
+    )
+
+    all_verified: list[dict] = []
+    all_rejected: list[dict] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    for win_idx, win_passages in enumerate(windows):
+        combined = "\n\n".join(p["text"].strip() for p in win_passages if p.get("text"))
+        if not combined.strip():
+            continue
+        user_msg = (
+            f"Document: {doc_title}\n"
+            f"Section: {section_path}\n"
+            f"{kind_hint}\n"
+            f"--- VERIFIED TEXT ---\n{combined}\n--- END ---"
+        )
+        raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=16384)
+        try:
+            parsed = _parse_json_response(raw)
+        except Exception as exc:
+            trace_log.emit(
+                "facts.parse_error",
+                min_level=1,
+                section_path=section_path,
+                window=win_idx,
+                error=str(exc),
+                raw_preview=raw[:300],
+            )
+            all_rejected.append({"reason": f"json_parse_error: {exc}", "section_path": section_path})
+            continue
+
+        win_v, win_r = _verify_raw_items(
+            parsed.get("facts") or [],
+            doc_title=doc_title,
+            section_path=section_path,
+            passages=win_passages,
+            combined=combined,
+        )
+        all_rejected.extend(win_r)
+        for f in win_v:
+            dk = _fact_dedup_key(f)
+            if dk not in seen_keys:
+                seen_keys.add(dk)
+                all_verified.append(f)
+
+        # Deterministic coverage check: if >= 3 measured values in this window were missed, run one targeted follow-up
+        if enable_coverage_followup:
+            missing = _uncovered_measurements(combined, win_v)
+            if len(missing) >= 3:
+                followup_msg = (
+                    f"Document: {doc_title}\n"
+                    f"Section: {section_path}\n"
+                    f"Extract atomic facts for these engineering specifications that were missed: "
+                    f"{', '.join(missing[:12])}.\n\n"
+                    f"--- VERIFIED TEXT ---\n{combined}\n--- END ---"
+                )
+                try:
+                    raw2 = chat.complete(EXTRACT_SYSTEM, followup_msg, max_tokens=16384)
+                    parsed2 = _parse_json_response(raw2)
+                    v2, r2 = _verify_raw_items(
+                        parsed2.get("facts") or [],
+                        doc_title=doc_title,
+                        section_path=section_path,
+                        passages=win_passages,
+                        combined=combined,
+                    )
+                    all_rejected.extend(r2)
+                    for f in v2:
+                        dk = _fact_dedup_key(f)
+                        if dk not in seen_keys:
+                            seen_keys.add(dk)
+                            all_verified.append(f)
+                except Exception as exc:
+                    trace_log.emit(
+                        "facts.followup_error",
+                        min_level=1,
+                        section_path=section_path,
+                        window=win_idx,
+                        error=str(exc),
+                    )
+    return all_verified, all_rejected
 
 
 def _load_facts_state(db: Path, scope_name: str, *, reset: bool = False) -> dict:

@@ -188,6 +188,22 @@ def test_quote_and_number_verification_guards():
     ok, bad = facts.verify_numbers_in_text({"value": 99.9, "unit": "MN"}, src)
     assert not ok and bad == "99.9"
 
+    # Comma-formatted strings in fields and spelled-out English number words in prose
+    src_words = "The S-IC was powered by five F-1 engines producing 7,500,000 lbf with one odd-parity bit."
+    assert facts.verify_numbers_in_text({"thrust": "7,500,000 lbf", "engines": 5, "parity": 1}, src_words) == (True, None)
+
+    # Passage windowing keeps each LLM call <= max_window_chars
+    wins = facts._group_passage_windows(
+        [{"text": "a" * 700}, {"text": "b" * 700}, {"text": "c" * 400}],
+        max_window_chars=1200,
+    )
+    assert [len(w) for w in wins] == [1, 2]
+
+    # Uncovered measurements detector flags missed spec values
+    spec_txt = "Mass: 22,783 lb. Propellant: 18,000 lb. Thrust: 10,125 lbf. Isp: 311 s."
+    missing = facts._uncovered_measurements(spec_txt, [{"claim": "Mass is 22,783 lb", "evidence_quote": "", "fields": {}}])
+    assert len(missing) == 3
+
     # Truncated JSON array from a small/thinking model hitting max_tokens salvages complete facts
     truncated = (
         '{"facts": [\n'
