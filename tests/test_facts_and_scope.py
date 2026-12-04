@@ -188,6 +188,17 @@ def test_quote_and_number_verification_guards():
     ok, bad = facts.verify_numbers_in_text({"value": 99.9, "unit": "MN"}, src)
     assert not ok and bad == "99.9"
 
+    # Truncated JSON array from a small/thinking model hitting max_tokens salvages complete facts
+    truncated = (
+        '{"facts": [\n'
+        '  {"kind": "part", "subject": "Eagle", "claim": "Eagle has a descent stage.", '
+        '"fields": {}, "evidence_quote": "descent stage"},\n'
+        '  {"kind": "attribute", "subject": "Incomplete'
+    )
+    recovered = facts._parse_json_response(truncated)
+    assert len(recovered["facts"]) == 1
+    assert recovered["facts"][0]["subject"] == "Eagle"
+
 
 class FakeChat:
     """Deterministic fake LLM returning a mix of valid facts, a hallucinated quote, and a hallucinated number."""
@@ -195,7 +206,7 @@ class FakeChat:
     def __init__(self):
         self.calls = 0
 
-    def ask(self, system: str, user: str, *, max_tokens: int = 1200) -> str:
+    def complete(self, system: str, user: str, max_tokens: int = 1200) -> str:
         self.calls += 1
         if "Apollo 11" in user:
             return json.dumps(

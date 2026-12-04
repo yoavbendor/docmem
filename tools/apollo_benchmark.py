@@ -45,9 +45,9 @@ SHARED_HARDWARE = [
     "Apollo command and service module",
     "Apollo Lunar Module",
     "Apollo Guidance Computer",
-    "F-1 (rocket engine)",
-    "J-2 (rocket engine)",
-    "Lunar Module Descent Engine",
+    "Rocketdyne F-1",
+    "Rocketdyne J-2",
+    "Descent propulsion system",
 ]
 
 DISTRACTOR_MISSIONS = [
@@ -89,16 +89,13 @@ def build_kb(docmem: str, kb_dir: Path, scan_file: Path, env: dict[str, str], *,
         cmd = [
             docmem,
             "scan-mediawiki",
-            "--url",
+            "--api",
             "https://en.wikipedia.org/w/api.php",
-            "--out",
-            str(scan_file),
-            "--cache",
-            str(kb_dir / "mediawiki_cache"),
         ]
         for title in ALL_PAGES:
-            cmd.extend(["--page", title])
-        _run(cmd, env=env)
+            cmd.extend(["--title", title])
+        proc = _run(cmd, env=env)
+        scan_file.write_text(proc.stdout, encoding="utf-8")
 
     print(f"[apollo] Indexing {scan_file} into {kb_dir} (with --hierarchy)...")
     with scan_file.open("r", encoding="utf-8") as fh:
@@ -116,7 +113,8 @@ def build_kb(docmem: str, kb_dir: Path, scan_file: Path, env: dict[str, str], *,
     ttl = REPO_ROOT / "examples" / "engineering_ontology.ttl"
     if ttl.exists():
         print(f"[apollo] Loading starter SKOS ontology from {ttl.name}...")
-        _run([docmem, "ontology", "--db", str(kb_dir), "--file", str(ttl), "--classify"], env=env)
+        _run([docmem, "ontology", "load", "--db", str(kb_dir), "--skos", str(ttl)], env=env)
+        _run([docmem, "classify", "--db", str(kb_dir)], env=env)
 
 
 def build_and_verify_scope(docmem: str, kb_dir: Path, env: dict[str, str]) -> dict:
@@ -130,6 +128,7 @@ def build_and_verify_scope(docmem: str, kb_dir: Path, env: dict[str, str]) -> di
 
     # Check scope purity against all distractors (exact title match)
     scope_titles = {d["title"] for d in scope_data.get("documents", [])}
+    allowed_uris = {d["uri"] for d in scope_data.get("documents", [])}
     leaked = sorted(scope_titles.intersection(DISTRACTOR_MISSIONS))
 
     # Also test `docmem find --scope` on a distractor-specific query (Apollo 12 lightning / SCE to AUX)
@@ -147,11 +146,7 @@ def build_and_verify_scope(docmem: str, kb_dir: Path, env: dict[str, str]) -> di
         env=env,
     )
     find_hits = json.loads(find_proc.stdout).get("hits", [])
-    find_leaked = [
-        h["uri"]
-        for h in find_hits
-        if any(dm.replace(" ", "_") in h.get("uri", "") or dm in h.get("path", "") for dm in DISTRACTOR_MISSIONS)
-    ]
+    find_leaked = [h["uri"] for h in find_hits if h.get("uri") not in allowed_uris]
 
     print(
         f"[apollo] Scope '{SCOPE_NAME}': {scope_data['document_count']} docs, "

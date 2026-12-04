@@ -37,18 +37,18 @@ _NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
 
 EXTRACT_SYSTEM = (
     "You extract atomic systems-engineering facts from ONE verified document section for SysML v2 modeling.\n"
-    "Return ONLY valid JSON: {\"facts\": [ ... ]}.\n"
+    "Return ONLY raw JSON (no markdown fences): {\"facts\": [ ... ]}.\n"
     "Each item in \"facts\" MUST have:\n"
     "  - \"kind\": one of \"part\", \"attribute\", \"connection\", \"requirement\", \"state\"\n"
     "  - \"subject\": component, subsystem, or mission name\n"
     "  - \"scope_tag\": specific mission/variant/build if the text narrows it, else \"common\"\n"
     "  - \"claim\": one concise factual engineering sentence\n"
     "  - \"fields\": object with only explicitly stated structured fields (e.g. name, parent, value, unit, "
-    "from, to, interface, id, constraint, on_event, to_state); omit or null anything not stated\n"
+    "from, to, interface, id, constraint, on_event, to_state); omit anything not stated\n"
     "  - \"evidence_quote\": an EXACT verbatim substring (15-160 chars) copied from the section text proving the claim.\n"
     "Rules:\n"
     "- NEVER invent numbers, units, IDs, or interfaces not explicitly in the section.\n"
-    "- Extract at most 8 high-value engineering facts from this section; skip historical trivia or biography.\n"
+    "- Extract at most 4 high-value engineering facts from this section; skip historical trivia or biography.\n"
     "- If the section has no concrete engineering facts, return {\"facts\": []}."
 )
 
@@ -314,11 +314,34 @@ def _parse_json_response(raw: str) -> dict:
     start = txt.find("{")
     end = txt.rfind("}")
     if start >= 0 and end > start:
-        txt = txt[start : end + 1]
-    data = json.loads(txt)
-    if not isinstance(data, dict):
-        return {"facts": []}
-    return data
+        try:
+            data = json.loads(txt[start : end + 1])
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+    # Salvage complete fact objects if a small/thinking model hit max_tokens mid-array
+    m = re.search(r'"facts"\s*:\s*\[', txt)
+    if m:
+        dec = json.JSONDecoder()
+        pos = m.end()
+        facts_out: list[dict] = []
+        while pos < len(txt):
+            while pos < len(txt) and txt[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= len(txt) or txt[pos] != "{":
+                break
+            try:
+                obj, next_pos = dec.raw_decode(txt, pos)
+                if isinstance(obj, dict):
+                    facts_out.append(obj)
+                pos = next_pos
+            except json.JSONDecodeError:
+                break
+        if facts_out:
+            return {"facts": facts_out}
+    data = json.loads(txt[start : end + 1] if start >= 0 and end > start else txt)
+    return data if isinstance(data, dict) else {"facts": []}
 
 
 def _extract_facts_from_section(
@@ -348,7 +371,7 @@ def _extract_facts_from_section(
         f"{kind_hint}\n"
         f"--- VERIFIED SECTION TEXT ---\n{combined[:6000]}\n--- END ---"
     )
-    raw = chat.ask(EXTRACT_SYSTEM, user_msg, max_tokens=1200)
+    raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=2048)
     try:
         parsed = _parse_json_response(raw)
     except Exception as exc:
