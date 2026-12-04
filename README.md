@@ -749,15 +749,42 @@ docmem compact --db "$HOME/.local/share/docmem/kb" --delete-unverified
 
 `docmem compact` coordinates on `<db>/store/.write.lock`, compacts every Lance table in `<db>/store/`, prunes old versions (default `--older-than-days 0` keeps only the latest version), and tidies the keyword index unless `--no-keywords` is passed.
 
-### Small-agent researcher facade (`find`, `read`, `trace`, `note`)
+### Small-agent researcher facade (`find`, `read`, `outline`, `trace`, `note`)
 
-For small or context-limited LLM agents (such as local Gemma 4 E2B/E4B) that need to navigate `docmem` while modeling in `rsysdsl`, `docmem` provides a compact 4-command facade (see [`MINI_SKILL.md`](MINI_SKILL.md)):
+For small or context-limited LLM agents (such as local Gemma 4 E2B/E4B) that need to navigate `docmem` while modeling in `rsysdsl`, `docmem` provides a compact handle-based facade (see [`MINI_SKILL.md`](MINI_SKILL.md)):
 
 ```bash
-docmem find --db "$KB" "ITM-5001 fault isolation"   # zero URI reads; returns short handles H1, H2, ...
-docmem read --db "$KB" H1                           # verified read-back + linked handles footer
-docmem trace --db "$KB" H1                          # zero URI reads; outgoing/incoming links & entities
-docmem note --db "$KB" "Cutoff <= 12 ms" --from H1  # pin verified facts + citations in session scratchpad
+docmem find --db "$KB" --scope apollo_11_13 "descent propellant"  # zero URI reads; returns short handles H1, H2, ...
+docmem outline --db "$KB" H1                                      # zero URI reads; document TOC with handles per section
+docmem read --db "$KB" H1 H2                                      # verified read-back of one or more handles + linked footer
+docmem trace --db "$KB" H1                                        # zero URI reads; outgoing/incoming links & entities
+docmem note --db "$KB" "Cutoff <= 12 ms" --from H1                # pin verified facts + citations in session scratchpad
+```
+
+### Project scopes (`docmem scope`) and verified fact generation (`docmem next-fact`)
+
+On large multi-project KBs, isolate a modeling task to a named working set first (zero LLM, zero URI reads), then stream verified, `rsysdsl`-aligned modeling facts (`part`, `attribute`, `connection`, `requirement`, `state`) one batch at a time using local Gemma 4 or a corporate LLM server:
+
+```bash
+# 1. Define a clean project working set (excludes unrelated missions/builds)
+docmem scope --db "$KB" save apollo_11_13 \
+  --title "Apollo 11" --title "Apollo 13" --title "Saturn V" \
+  --exclude-title "Apollo 12" --exclude-title "Apollo 15"
+
+# 2. Pull verified facts with verbatim quote + numeric value checks (stateful cursor under <db>/.sessions/)
+docmem next-fact --db "$KB" --scope apollo_11_13 --batch 3 --llm gemma-gpu
+
+# 3. Export accumulated verified facts for `rsysdsl reconcile`
+docmem next-fact --db "$KB" --scope apollo_11_13 --export-kg apollo_kg.json
+```
+
+Every emitted fact is deterministically verified against the `[status: ok]` source passage (verbatim quote + numeric values including SI metric scaling); hallucinated claims are rejected and logged to `DOCMEM_TRACE` before ever reaching the modeling agent.
+
+Run the Apollo 11 & 13 scoped modeling benchmark (15 Wikipedia articles including distractor missions Apollo 1/8/10/12/15/17) with:
+
+```bash
+python3 tools/apollo_benchmark.py --work-dir /tmp/apollo_bench --build-only
+python3 tools/apollo_benchmark.py --work-dir /tmp/apollo_bench --llm gemma-gpu --max-calls 15 --batch 3
 ```
 
 Run the local Ollama Gemma 4 evaluation harness with:

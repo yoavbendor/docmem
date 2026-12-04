@@ -43,9 +43,12 @@ USAGE = """usage: docmem <command> ...
   upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/2
   catalog    fast zero-URI-read catalog lookup and demand-driven learned index management
   find       small-agent zero-URI-read search returning short handles (H1, H2, ...)
-  read       read and verify a section/document by short handle (H1), passage ID, or URI
+  read       read and verify one or more sections/documents by short handle (H1 H2 ...), passage ID, or URI
+  outline    zero-URI-read table of contents for a document (assigns short handles H... to each section)
   trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
   note       pin or list verified facts with citations in a lightweight research session
+  scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
+  next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
   compact    compact Lance fragments, materialize deletions, and prune old table versions
   decide-check  send one request to a decision model (DOCMEM_DECIDER_*) and print the parsed and raw answer
 """
@@ -58,17 +61,20 @@ _COMMAND_HINTS = {
     "open": "read",
     "show": "read",
     "view": "read",
+    "toc": "outline",
     "links": "trace",
     "graph": "trace",
     "notes": "note",
+    "facts": "next-fact",
+    "next": "next-fact",
     "vacuum": "compact",
     "prune": "compact",
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "trace", "note", "catalog", "ask", "identifiers", "kwsearch", "documents",
-    "units", "relationships", "media", "topology", "linked-documents", "stats", "compact",
-    "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
+    "find", "read", "outline", "trace", "note", "scope", "next-fact", "catalog", "ask", "identifiers",
+    "kwsearch", "documents", "units", "relationships", "media", "topology", "linked-documents", "stats",
+    "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
     "upgrade-hierarchy", "upgrade-enrichment", "ontology", "classify", "concepts",
     "wiki-categories", "model-resolve", "model-show", "model-export", "model-check",
@@ -96,10 +102,16 @@ def main():
         from .surf import find_main as m
     elif cmd == "read":
         from .surf import read_main as m
+    elif cmd == "outline":
+        from .surf import outline_main as m
     elif cmd == "trace":
         from .surf import trace_main as m
     elif cmd == "note":
         from .surf import note_main as m
+    elif cmd == "scope":
+        from .facts import scope_main as m
+    elif cmd == "next-fact":
+        from .facts import next_fact_main as m
     elif cmd == "scan":
         from .scan import main as m
     elif cmd == "scan-structured":

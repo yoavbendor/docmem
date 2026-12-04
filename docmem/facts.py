@@ -1,0 +1,812 @@
+"""Scoped working sets (`docmem scope`) and verified modeling fact generation (`docmem next-fact`).
+
+Designed for large multi-project corporate KBs where a modeling agent (e.g. Haiku / GPT authoring
+`rsysdsl` Rust SysML v2 models) needs clean, project-scoped, provenance-verified engineering facts
+one at a time without wading through unrelated programs or builds.
+
+Key design guarantees:
+- **Zero passage text in Lance:** scope manifests and fact cursors store only document URIs,
+  structured engineering claims, and verified byte-range provenance pointers under `<db>/.sessions/`.
+- **Deterministic quote & number verification:** every LLM-extracted fact MUST carry a verbatim
+  `evidence_quote` from a `[status: ok]` passage; facts whose quote or numeric value does not appear
+  in the verified passage are rejected and logged to `DOCMEM_TRACE` before ever being emitted.
+- **Model-agnostic:** works with local Gemma 4 (`--llm gemma-gpu` / `gemma-cpu`) or any corporate
+  OpenAI/Anthropic-compatible gateway (`DOCMEM_API_BASE`, `DOCMEM_MODEL`, `DOCMEM_AUTH=token-cmd`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any
+
+from filelock import FileLock
+
+from . import ontology, sources, store, trace_log
+
+FACT_KINDS = ("part", "attribute", "connection", "requirement", "state")
+
+_WS_RE = re.compile(r"\s+")
+_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+
+EXTRACT_SYSTEM = (
+    "You extract atomic systems-engineering facts from ONE verified document section for SysML v2 modeling.\n"
+    "Return ONLY valid JSON: {\"facts\": [ ... ]}.\n"
+    "Each item in \"facts\" MUST have:\n"
+    "  - \"kind\": one of \"part\", \"attribute\", \"connection\", \"requirement\", \"state\"\n"
+    "  - \"subject\": component, subsystem, or mission name\n"
+    "  - \"scope_tag\": specific mission/variant/build if the text narrows it, else \"common\"\n"
+    "  - \"claim\": one concise factual engineering sentence\n"
+    "  - \"fields\": object with only explicitly stated structured fields (e.g. name, parent, value, unit, "
+    "from, to, interface, id, constraint, on_event, to_state); omit or null anything not stated\n"
+    "  - \"evidence_quote\": an EXACT verbatim substring (15-160 chars) copied from the section text proving the claim.\n"
+    "Rules:\n"
+    "- NEVER invent numbers, units, IDs, or interfaces not explicitly in the section.\n"
+    "- Extract at most 8 high-value engineering facts from this section; skip historical trivia or biography.\n"
+    "- If the section has no concrete engineering facts, return {\"facts\": []}."
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _safe_name(name: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_.\-]", "_", str(name or "default").strip())
+    return clean or "default"
+
+
+def _sessions_dir(db: Path) -> Path:
+    d = Path(db) / ".sessions"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def scope_path(db: Path, name: str) -> Path:
+    return _sessions_dir(db) / f"{_safe_name(name)}.scope.json"
+
+
+def facts_path(db: Path, name: str) -> Path:
+    return _sessions_dir(db) / f"{_safe_name(name)}.facts.json"
+
+
+def _write_private_json(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+
+
+def load_scope(db: Path, name: str) -> dict:
+    p = scope_path(db, name)
+    if not p.exists():
+        raise SystemExit(
+            f"docmem: unknown scope {name!r} in {db} (create one with `docmem scope --db {db} save {name} ...`)"
+        )
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def load_scope_uris(db: Path, name: str) -> set[str]:
+    """Return the set of allowed document URIs for a named scope."""
+    data = load_scope(db, name)
+    return {str(d["uri"]) for d in data.get("documents", []) if d.get("uri")}
+
+
+# ---------------------------------------------------------------- scope builder (zero LLM, zero URI reads)
+
+
+async def build_scope(
+    kb,
+    *,
+    titles: list[str] = (),
+    uris: list[str] = (),
+    uri_prefixes: list[str] = (),
+    concepts: list[str] = (),
+    topics: list[str] = (),
+    exclude_titles: list[str] = (),
+    exclude_uris: list[str] = (),
+    follow_links: bool = False,
+    max_hops: int = 1,
+) -> dict:
+    """Select a focused subset of indexed DocFiles deterministically (zero LLM, zero URI reads)."""
+    all_docs = await ontology.nodes_of_type(kb, "DocFile")
+    by_id = {str(d["id"]): d for d in all_docs}
+    selected: dict[str, str] = {}  # doc_id -> basis
+
+    def add(did: str, basis: str) -> None:
+        if did in by_id and did not in selected:
+            selected[did] = basis
+
+    for u in uris:
+        for did, d in by_id.items():
+            if str(d.get("name") or "") == u:
+                add(did, "uri")
+
+    for pref in uri_prefixes:
+        for did, d in by_id.items():
+            if str(d.get("name") or "").startswith(pref):
+                add(did, f"uri_prefix:{pref}")
+
+    for t in titles:
+        tl = t.casefold()
+        for did, d in by_id.items():
+            if tl in str(d.get("title") or "").casefold():
+                add(did, f"title:{t}")
+
+    if concepts:
+        c_nodes = [
+            n for n in await ontology.nodes_of_type(kb, "DocConcept") if ontology._is_skos_concept(n)
+        ]
+        c_terms = [c.casefold() for c in concepts]
+        roots = [
+            str(n["id"])
+            for n in c_nodes
+            if any(ct in str(n.get("name") or "").casefold() for ct in c_terms)
+        ]
+        if roots:
+            cids = list(ontology.narrower_descendants(kb, roots))
+            for cid, fids in (await ontology.docs_with_concepts(kb, cids)).items():
+                for fid in fids:
+                    add(fid, "concept")
+            sec_map = await ontology.sections_with_concepts(kb, cids)
+            sids = sorted({s for ss in sec_map.values() for s in ss})
+            if sids:
+                for _, fid, _, _ in kb.edges(rels=["doc"], src=sids):
+                    add(str(fid), "concept")
+
+    if topics:
+        t_terms = [t.casefold() for t in topics]
+        for did, d in by_id.items():
+            if any(tt in str(d.get("title") or "").casefold() for tt in t_terms):
+                add(did, "topic")
+        kw_dir = kb.root / "system"
+        if kw_dir.exists():
+            from .keywords import KeywordIndex
+
+            kw = KeywordIndex(kb.root, create=False)
+            pids = sorted({pid for term in topics for pid, _ in kw.search(term, k=50)})
+            if pids:
+                doc_of_p = await ontology.docs_of_passages(kb, pids)
+                for fid in doc_of_p.values():
+                    add(fid, "topic_kw")
+
+    # Optional outgoing link expansion up to max_hops
+    if follow_links and max_hops > 0 and selected:
+        all_doc_edges = kb.edges(rels=["doc"])
+        sec_to_doc = {str(s): str(f) for s, f, _, _ in all_doc_edges}
+        p_to_sec = {str(p): str(s) for p, s, _, _ in kb.edges(rels=["section"], src_type="DocPassage")}
+        target_docs: dict[str, set[str]] = {}
+        for fid, tid, _, _ in kb.edges(rels=["is_target"]):
+            target_docs.setdefault(str(tid), set()).add(str(fid))
+        adj: dict[str, set[str]] = {}
+        for src, tid, _, _ in kb.edges(rels=["links_to"]):
+            s_str = str(src)
+            owner = sec_to_doc.get(p_to_sec.get(s_str, ""), s_str)
+            if owner in by_id:
+                adj.setdefault(owner, set()).update(target_docs.get(str(tid), ()))
+        frontier = set(selected)
+        for hop in range(1, max_hops + 1):
+            nxt: set[str] = set()
+            for did in frontier:
+                for peer in adj.get(did, ()):
+                    if peer not in selected and peer in by_id:
+                        selected[peer] = f"link_hop_{hop}"
+                        nxt.add(peer)
+            frontier = nxt
+            if not frontier:
+                break
+
+    # Apply explicit exclusions (e.g. exclude unrelated missions/variants)
+    ex_titles = [t.casefold() for t in exclude_titles]
+    ex_uris = set(exclude_uris)
+    kept: list[dict] = []
+    for did, basis in selected.items():
+        d = by_id[did]
+        uri = str(d.get("name") or "")
+        title = str(d.get("title") or "")
+        if uri in ex_uris:
+            continue
+        if any(et in title.casefold() for et in ex_titles):
+            continue
+        kept.append({"doc_id": did, "uri": uri, "title": title, "basis": basis})
+    kept.sort(key=lambda x: (x["title"].casefold(), x["uri"]))
+
+    # Count sections & passages in the scope
+    kept_ids = [d["doc_id"] for d in kept]
+    sec_count = len(kb.edges(rels=["doc"], dst=kept_ids)) if kept_ids else 0
+    return {
+        "created_at": _now_iso(),
+        "document_count": len(kept),
+        "section_count": sec_count,
+        "documents": kept,
+    }
+
+
+# ---------------------------------------------------------------- deterministic quote & number guard
+
+
+def _norm_ws(text: str) -> str:
+    return _WS_RE.sub(" ", text).strip().casefold()
+
+
+def verify_quote_in_text(quote: str, text: str) -> bool:
+    """True when ``quote`` (whitespace-normalized, case-insensitive) occurs verbatim in ``text``."""
+    nq = _norm_ws(quote)
+    if len(nq) < 8:
+        return False
+    return nq in _norm_ws(text)
+
+
+def _extract_numeric_tokens(obj: Any) -> list[str]:
+    nums: list[str] = []
+    if isinstance(obj, bool) or obj is None:
+        return nums
+    if isinstance(obj, (int, float)):
+        s = f"{obj:g}"
+        nums.append(s)
+        return nums
+    if isinstance(obj, str):
+        nums.extend(_NUM_RE.findall(obj))
+        return nums
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("id", "scope_tag"):
+                continue
+            nums.extend(_extract_numeric_tokens(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            nums.extend(_extract_numeric_tokens(item))
+    return nums
+
+
+def verify_numbers_in_text(fields: dict, text: str) -> tuple[bool, str | None]:
+    """Ensure any numeric value claimed in ``fields`` appears in ``text`` (or matches a scaled SI form)."""
+    if not isinstance(fields, dict):
+        return True, None
+    norm_text = text.replace(",", "")
+    text_nums = set(_NUM_RE.findall(norm_text))
+    text_floats: list[float] = []
+    for tn in text_nums:
+        try:
+            text_floats.append(float(tn))
+        except ValueError:
+            pass
+    for tok in _extract_numeric_tokens(fields):
+        if tok in text_nums:
+            continue
+        try:
+            val = float(tok)
+        except ValueError:
+            continue
+        # Allow exact decimal or standard metric scaling (e.g. 0.0001 s <-> 100 us, 0.5 ms <-> 0.0005 s)
+        matched = False
+        for tf in text_floats:
+            if tf == val:
+                matched = True
+                break
+            if val != 0.0 and tf != 0.0:
+                ratio = abs(tf / val)
+                for scale in (1.0, 1e3, 1e6, 1e9, 1e-3, 1e-6, 1e-9):
+                    if abs(ratio - scale) / scale < 1e-6:
+                        matched = True
+                        break
+            if matched:
+                break
+        if not matched:
+            return False, tok
+    return True, None
+
+
+def _parse_json_response(raw: str) -> dict:
+    txt = raw.strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt)
+        txt = re.sub(r"\s*```$", "", txt)
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start >= 0 and end > start:
+        txt = txt[start : end + 1]
+    data = json.loads(txt)
+    if not isinstance(data, dict):
+        return {"facts": []}
+    return data
+
+
+def _extract_facts_from_section(
+    chat,
+    *,
+    doc_title: str,
+    section_path: str,
+    passages: list[dict],
+    kind_filter: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Call the configured LLM on ONE verified section and deterministically verify every fact.
+
+    Returns ``(verified_facts, rejected_facts)``.
+    """
+    combined = "\n\n".join(p["text"].strip() for p in passages if p.get("text"))
+    if not combined.strip():
+        return [], []
+
+    kind_hint = (
+        f"Focus especially on `{kind_filter}` facts, but keep the schema exact.\n"
+        if kind_filter and kind_filter != "all"
+        else ""
+    )
+    user_msg = (
+        f"Document: {doc_title}\n"
+        f"Section: {section_path}\n"
+        f"{kind_hint}\n"
+        f"--- VERIFIED SECTION TEXT ---\n{combined[:6000]}\n--- END ---"
+    )
+    raw = chat.ask(EXTRACT_SYSTEM, user_msg, max_tokens=1200)
+    try:
+        parsed = _parse_json_response(raw)
+    except Exception as exc:
+        trace_log.emit(
+            "facts.parse_error",
+            min_level=1,
+            section_path=section_path,
+            error=str(exc),
+            raw_preview=raw[:300],
+        )
+        return [], [{"reason": f"json_parse_error: {exc}", "section_path": section_path}]
+
+    verified: list[dict] = []
+    rejected: list[dict] = []
+    for item in parsed.get("facts") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in FACT_KINDS:
+            rejected.append({"reason": f"invalid_kind:{kind}", "item": item})
+            continue
+        subject = str(item.get("subject") or "").strip()
+        claim = str(item.get("claim") or "").strip()
+        quote = str(item.get("evidence_quote") or "").strip()
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        if not subject or not claim or not quote:
+            rejected.append({"reason": "missing_required_field", "item": item})
+            continue
+
+        # Match the verbatim quote against a specific verified passage to attach exact byte-range provenance
+        matched_p = None
+        for p in passages:
+            if verify_quote_in_text(quote, p["text"]):
+                matched_p = p
+                break
+        if matched_p is None and verify_quote_in_text(quote, combined):
+            matched_p = passages[0]
+        if matched_p is None:
+            rejected.append({"reason": "quote_not_found_in_source", "quote": quote, "claim": claim})
+            continue
+
+        nums_ok, bad_num = verify_numbers_in_text(fields, matched_p["text"])
+        if not nums_ok:
+            nums_ok, bad_num = verify_numbers_in_text(fields, combined)
+        if not nums_ok:
+            rejected.append({"reason": f"number_not_in_source:{bad_num}", "claim": claim, "fields": fields})
+            continue
+
+        verified.append(
+            {
+                "kind": kind,
+                "subject": subject,
+                "scope_tag": str(item.get("scope_tag") or "common").strip() or "common",
+                "claim": claim,
+                "fields": fields,
+                "evidence_quote": quote,
+                "provenance": {
+                    "uri": matched_p["uri"],
+                    "doc_title": doc_title,
+                    "section_path": section_path,
+                    "line": int(matched_p.get("line") or 0),
+                    "offset": int(matched_p.get("offset") or 0),
+                    "length": int(matched_p.get("length") or 0),
+                    "sha256": matched_p.get("sha256", ""),
+                    "status": "ok",
+                },
+            }
+        )
+    return verified, rejected
+
+
+def _load_facts_state(db: Path, scope_name: str, *, reset: bool = False) -> dict:
+    p = facts_path(db, scope_name)
+    if p.exists() and not reset:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {
+        "scope": scope_name,
+        "updated_at": _now_iso(),
+        "sections_done": [],
+        "queue": [],
+        "emitted": [],
+        "rejected_count": 0,
+        "llm_calls": 0,
+        "unavailable": [],
+    }
+
+
+def _fact_dedup_key(f: dict) -> tuple[str, str, str]:
+    return (
+        str(f.get("kind") or "").lower(),
+        str(f.get("subject") or "").strip().lower(),
+        _norm_ws(str(f.get("claim") or "")),
+    )
+
+
+async def next_fact(
+    kb,
+    scope_name: str,
+    chat,
+    *,
+    kind: str = "all",
+    batch: int = 1,
+    reset: bool = False,
+    max_sections_per_call: int = 5,
+) -> dict:
+    """Return the next ``batch`` verified modeling facts from ``scope_name``, mining unread sections
+    on demand with ``chat`` and verifying every quote/number deterministically."""
+    if batch < 1:
+        raise ValueError("batch must be >= 1")
+    scope = load_scope(kb.root, scope_name)
+    doc_list = scope.get("documents") or []
+    doc_ids = [d["doc_id"] for d in doc_list]
+    doc_title_by_id = {d["doc_id"]: d["title"] for d in doc_list}
+    doc_order = {d["doc_id"]: idx for idx, d in enumerate(doc_list)}
+
+    # Collect all DocSections in the scope in deterministic document + offset order
+    sec_edges = kb.edges(rels=["doc"], dst=doc_ids) if doc_ids else []
+    sec_to_doc = {str(s): str(f) for s, f, _, _ in sec_edges}
+    sec_ids = sorted(sec_to_doc)
+    sec_nodes = {str(n["id"]): store.node_props(n) for n in await kb.get_nodes(sec_ids)} if sec_ids else {}
+    ordered_secs = sorted(
+        sec_ids,
+        key=lambda sid: (
+            doc_order.get(sec_to_doc.get(sid, ""), 10_000),
+            int(sec_nodes.get(sid, {}).get("offset") or 0),
+        ),
+    )
+
+    lock = FileLock(str(facts_path(kb.root, scope_name).with_suffix(".lock")))
+    with lock:
+        state = _load_facts_state(kb.root, scope_name, reset=reset)
+        done_set = set(state.get("sections_done") or [])
+        seen_keys = {_fact_dedup_key(f) for f in (state.get("emitted") or []) + (state.get("queue") or [])}
+
+        def pop_matching(limit: int) -> list[dict]:
+            picked_now: list[dict] = []
+            remaining: list[dict] = []
+            for f in state["queue"]:
+                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind):
+                    picked_now.append(f)
+                else:
+                    remaining.append(f)
+            state["queue"] = remaining
+            return picked_now
+
+        picked = pop_matching(batch)
+        mined_now = 0
+        while len(picked) < batch and mined_now < max_sections_per_call:
+            unread = [sid for sid in ordered_secs if sid not in done_set]
+            if not unread:
+                break
+            sid = unread[0]
+            done_set.add(sid)
+            state["sections_done"].append(sid)
+            mined_now += 1
+
+            sec = sec_nodes.get(sid, {})
+            sec_path = str(sec.get("path") or "")
+            doc_id = sec_to_doc.get(sid, "")
+            doc_title = doc_title_by_id.get(doc_id, sec_path.split(" › ")[0] if sec_path else "")
+
+            p_edges = kb.edges(rels=["section"], dst=[sid], src_type="DocPassage")
+            pids = [str(p) for p, _, _, _ in p_edges]
+            if not pids:
+                continue
+            p_nodes = [store.node_props(n) for n in await kb.get_nodes(pids)]
+            p_nodes.sort(key=lambda n: int(n.get("offset") or 0))
+
+            verified_passages: list[dict] = []
+            for pn in p_nodes:
+                uri = str(pn.get("name") or "")
+                text, status = sources.read_span(
+                    uri,
+                    int(pn.get("offset") or 0),
+                    int(pn.get("length") or 0),
+                    pn.get("sha256") or None,
+                    extractor=pn.get("extractor") or None,
+                    doc_sha256=pn.get("doc_sha256") or None,
+                    title=doc_title or None,
+                )
+                if status == "ok" and text.strip():
+                    verified_passages.append(
+                        {
+                            "id": str(pn["id"]),
+                            "uri": uri,
+                            "offset": int(pn.get("offset") or 0),
+                            "length": int(pn.get("length") or 0),
+                            "line": int(pn.get("line") or 0),
+                            "sha256": pn.get("sha256", ""),
+                            "text": text,
+                        }
+                    )
+                elif status != "ok":
+                    state["unavailable"].append({"uri": uri, "section_path": sec_path, "status": status})
+
+            if not verified_passages:
+                continue
+
+            t0 = time.perf_counter()
+            v_facts, rej = _extract_facts_from_section(
+                chat,
+                doc_title=doc_title,
+                section_path=sec_path,
+                passages=verified_passages,
+                kind_filter=kind,
+            )
+            state["llm_calls"] = int(state.get("llm_calls") or 0) + 1
+            state["rejected_count"] = int(state.get("rejected_count") or 0) + len(rej)
+            added = 0
+            for f in v_facts:
+                dk = _fact_dedup_key(f)
+                if dk not in seen_keys:
+                    seen_keys.add(dk)
+                    state["queue"].append(f)
+                    added += 1
+
+            trace_log.emit(
+                "facts.mine_section",
+                min_level=1,
+                scope=scope_name,
+                section_path=sec_path,
+                passages_ok=len(verified_passages),
+                verified=added,
+                rejected=len(rej),
+                rejected_reasons=[r.get("reason") for r in rej[:5]],
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+            need = batch - len(picked)
+            if need > 0:
+                picked.extend(pop_matching(need))
+
+        for f in picked:
+            f["fact_id"] = f"F{len(state['emitted']) + 1}"
+            state["emitted"].append(f)
+        state["updated_at"] = _now_iso()
+        _write_private_json(facts_path(kb.root, scope_name), state)
+
+        remaining_secs = len(ordered_secs) - len(done_set)
+        remaining_queued = len(state["queue"]) if kind == "all" else sum(
+            1 for f in state["queue"] if f.get("kind") == kind
+        )
+        done = (not picked) and (remaining_secs == 0) and (remaining_queued == 0)
+        trace_log.emit(
+            "facts.emit",
+            min_level=1,
+            scope=scope_name,
+            kind=kind,
+            returned=len(picked),
+            done=done,
+            remaining_sections=remaining_secs,
+            remaining_queued=remaining_queued,
+            total_emitted=len(state["emitted"]),
+            total_rejected=state["rejected_count"],
+        )
+        return {
+            "scope": scope_name,
+            "kind": kind,
+            "done": done,
+            "facts": picked,
+            "progress": {
+                "sections_mined": len(done_set),
+                "sections_total": len(ordered_secs),
+                "queued_facts": len(state["queue"]),
+                "emitted_facts": len(state["emitted"]),
+                "rejected_facts": state["rejected_count"],
+                "llm_calls": state["llm_calls"],
+            },
+        }
+
+
+def export_kg_json(db: Path, scope_name: str, out_path: Path) -> dict:
+    """Export accumulated verified facts in a scope to `rsysdsl reconcile`'s `KgExport` JSON format."""
+    state = _load_facts_state(db, scope_name)
+    all_facts = list(state.get("emitted") or []) + list(state.get("queue") or [])
+    by_subj: dict[str, dict] = {}
+    for f in all_facts:
+        subj = str(f.get("subject") or "").strip()
+        if not subj:
+            continue
+        ent = by_subj.setdefault(
+            subj,
+            {
+                "canonical_name": subj,
+                "kind": f.get("kind", "part"),
+                "aliases": [],
+                "citations": [],
+            },
+        )
+        prov = f.get("provenance") or {}
+        if prov.get("uri"):
+            ent["citations"].append(
+                {
+                    "uri": prov["uri"],
+                    "section": prov.get("section_path", ""),
+                    "line": prov.get("line", 0),
+                    "sha256": prov.get("sha256", ""),
+                }
+            )
+    payload = {
+        "engine": f"docmem next-fact (scope={scope_name})",
+        "entities": list(by_subj.values()),
+        "conflicts": [],
+        "facts": all_facts,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"exported_to": str(out_path), "entities": len(by_subj), "facts": len(all_facts)}
+
+
+# ---------------------------------------------------------------- CLI entry points
+
+
+def scope_main(argv=None) -> None:
+    ap = argparse.ArgumentParser(
+        prog="docmem scope",
+        description="Create, inspect, or delete named project working sets (zero LLM, zero URI reads).",
+    )
+    ap.add_argument("--db", type=Path, required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sv = sub.add_parser("save", help="create or overwrite a named document scope")
+    sv.add_argument("name", help="scope name (e.g. apollo_11_13, sys_a_b0)")
+    sv.add_argument("--title", action="append", default=[], help="case-insensitive document title substring (repeatable)")
+    sv.add_argument("--uri", action="append", default=[], help="exact document URI (repeatable)")
+    sv.add_argument("--uri-prefix", action="append", default=[], help="document URI / space / folder prefix (repeatable)")
+    sv.add_argument("--concept", action="append", default=[], help="SKOS concept label (includes narrower descendants)")
+    sv.add_argument("--topic", action="append", default=[], help="keyword / title topic term (repeatable)")
+    sv.add_argument("--exclude-title", action="append", default=[], help="exclude titles containing substring (repeatable)")
+    sv.add_argument("--exclude-uri", action="append", default=[], help="exclude exact document URI (repeatable)")
+    sv.add_argument("--follow-links", action="store_true", help="expand outgoing graph links from matched docs")
+    sv.add_argument("--max-hops", type=int, default=1, help="link hops when --follow-links is set (default: 1)")
+
+    sh = sub.add_parser("show", help="show documents in a saved scope")
+    sh.add_argument("name")
+
+    sub.add_parser("list", help="list saved scopes in this KB")
+
+    dl = sub.add_parser("delete", help="delete a saved scope and its fact cursor")
+    dl.add_argument("name")
+
+    a = ap.parse_args(argv)
+    if a.cmd == "list":
+        d = _sessions_dir(a.db)
+        names = sorted(p.name.removesuffix(".scope.json") for p in d.glob("*.scope.json"))
+        print(json.dumps({"scopes": names}, indent=2))
+        return
+    if a.cmd == "show":
+        print(json.dumps(load_scope(a.db, a.name), ensure_ascii=False, indent=2))
+        return
+    if a.cmd == "delete":
+        removed = []
+        for p in (scope_path(a.db, a.name), facts_path(a.db, a.name)):
+            if p.exists():
+                p.unlink()
+                removed.append(str(p))
+        print(json.dumps({"deleted": a.name, "files_removed": removed}, indent=2))
+        return
+
+    store.configure(a.db)
+    kb = store.kb_()
+    data = asyncio.run(
+        build_scope(
+            kb,
+            titles=a.title,
+            uris=a.uri,
+            uri_prefixes=a.uri_prefix,
+            concepts=a.concept,
+            topics=a.topic,
+            exclude_titles=a.exclude_title,
+            exclude_uris=a.exclude_uri,
+            follow_links=a.follow_links,
+            max_hops=a.max_hops,
+        )
+    )
+    data["name"] = a.name
+    _write_private_json(scope_path(a.db, a.name), data)
+    trace_log.emit(
+        "scope.save",
+        min_level=1,
+        scope=a.name,
+        documents=data["document_count"],
+        sections=data["section_count"],
+    )
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def next_fact_main(argv=None) -> None:
+    ap = argparse.ArgumentParser(
+        prog="docmem next-fact",
+        description="Generate the next verified, provenance-backed modeling fact(s) from a named scope.",
+    )
+    ap.add_argument("--db", type=Path, required=True)
+    ap.add_argument("--scope", required=True, help="named scope created by `docmem scope save`")
+    ap.add_argument("--kind", choices=("all",) + FACT_KINDS, default="all", help="filter by fact kind")
+    ap.add_argument("--batch", type=int, default=1, help="number of facts to return (default: 1)")
+    ap.add_argument("--max-sections", type=int, default=5, help="max unread sections to mine in one call")
+    ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
+    ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
+    ap.add_argument("--llm", choices=("api", "gemma-cpu", "gemma-gpu"), help="model preset (same as docmem ask)")
+    ap.add_argument("--api-base", default=None)
+    ap.add_argument("--api-key", default=None)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--json", action="store_true", help="emit JSON instead of compact text")
+    a = ap.parse_args(argv)
+
+    if a.export_kg is not None:
+        print(json.dumps(export_kg_json(a.db, a.scope, a.export_kg), indent=2))
+        return
+
+    selected_auth = None
+    if a.llm:
+        from .crawl import check_local_llm, llm_config
+
+        a.api_base, a.model, selected_auth = llm_config(a.llm, a.api_base, a.model)
+        if a.llm.startswith("gemma-"):
+            check_local_llm(a.api_base, a.model)
+
+    store.configure(a.db)
+    sources.enable_disk_cache(a.db)
+    from .llm import Chat
+
+    chat = Chat(a.api_base, a.api_key, a.model, auth=selected_auth)
+    res = asyncio.run(
+        next_fact(
+            store.kb_(),
+            a.scope,
+            chat,
+            kind=a.kind,
+            batch=a.batch,
+            reset=a.reset,
+            max_sections_per_call=a.max_sections,
+        )
+    )
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if not res["facts"]:
+        p = res["progress"]
+        print(
+            f"No more matching facts in scope '{res['scope']}' (done={res['done']}, "
+            f"sections={p['sections_mined']}/{p['sections_total']}, emitted={p['emitted_facts']}, rejected={p['rejected_facts']})."
+        )
+        return
+    for f in res["facts"]:
+        prov = f["provenance"]
+        print(f"=== {f['fact_id']} [{f['kind']}] ({f['scope_tag']}) {f['subject']} ===")
+        print(f"Claim:  {f['claim']}")
+        if f.get("fields"):
+            print(f"Fields: {json.dumps(f['fields'], ensure_ascii=False)}")
+        print(f"Quote:  \"{f['evidence_quote']}\"")
+        print(f"Source: {prov['section_path']} (line {prov['line']}) [{prov['status']}] | {prov['uri']}")
+    p = res["progress"]
+    print(
+        f"Progress: sections {p['sections_mined']}/{p['sections_total']} | "
+        f"emitted {p['emitted_facts']} | queued {p['queued_facts']} | rejected {p['rejected_facts']}"
+    )
