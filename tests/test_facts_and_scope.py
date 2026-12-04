@@ -319,7 +319,8 @@ def test_next_fact_verification_cursor_dedup_export_and_trace(tmp_path, monkeypa
         exp = facts.export_kg_json(db, "apollo_11_13", kg_out)
         assert exp["facts"] == 4
         kg_data = json.loads(kg_out.read_text(encoding="utf-8"))
-        assert kg_data["entities"] and len(kg_data["facts"]) == 4
+        assert isinstance(kg_data["entities"], dict) and "Apollo 11" in kg_data["entities"]
+        assert isinstance(kg_data["conflicts_and_gaps"], list) and len(kg_data["facts"]) == 4
 
         # Trace log recorded mine_section and emit events
         events = [json.loads(line)["event"] for line in trace_file.read_text(encoding="utf-8").splitlines()]

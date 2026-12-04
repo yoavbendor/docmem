@@ -48,7 +48,7 @@ EXTRACT_SYSTEM = (
     "  - \"evidence_quote\": an EXACT verbatim substring (15-160 chars) copied from the section text proving the claim.\n"
     "Rules:\n"
     "- NEVER invent numbers, units, IDs, or interfaces not explicitly in the section.\n"
-    "- Extract at most 4 high-value engineering facts from this section; skip historical trivia or biography.\n"
+    "- Extract all concrete engineering facts from this section; skip historical trivia or biography.\n"
     "- If the section has no concrete engineering facts, return {\"facts\": []}."
 )
 
@@ -659,26 +659,26 @@ def export_kg_json(db: Path, scope_name: str, out_path: Path) -> dict:
         ent = by_subj.setdefault(
             subj,
             {
-                "canonical_name": subj,
-                "kind": f.get("kind", "part"),
-                "aliases": [],
-                "citations": [],
+                "docs_covered": [],
+                "doc_count": 0,
+                "aliases_observed": {},
+                "total_passage_hits": 0,
             },
         )
         prov = f.get("provenance") or {}
-        if prov.get("uri"):
-            ent["citations"].append(
-                {
-                    "uri": prov["uri"],
-                    "section": prov.get("section_path", ""),
-                    "line": prov.get("line", 0),
-                    "sha256": prov.get("sha256", ""),
-                }
-            )
+        doc_title = str(prov.get("doc_title") or prov.get("uri") or "").strip()
+        if doc_title and doc_title not in ent["docs_covered"]:
+            ent["docs_covered"].append(doc_title)
+            ent["doc_count"] = len(ent["docs_covered"])
+        ent["total_passage_hits"] += 1
+        ent["aliases_observed"][subj] = ent["aliases_observed"].get(subj, 0) + 1
+    conflicts = [
+        {"kind": "unavailable_source", **u} for u in (state.get("unavailable") or [])
+    ]
     payload = {
         "engine": f"docmem next-fact (scope={scope_name})",
-        "entities": list(by_subj.values()),
-        "conflicts": [],
+        "entities": by_subj,
+        "conflicts_and_gaps": conflicts,
         "facts": all_facts,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
