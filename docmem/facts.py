@@ -371,7 +371,7 @@ def _extract_facts_from_section(
         f"{kind_hint}\n"
         f"--- VERIFIED SECTION TEXT ---\n{combined[:6000]}\n--- END ---"
     )
-    raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=2048)
+    raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=16384)
     try:
         parsed = _parse_json_response(raw)
     except Exception as exc:
@@ -779,12 +779,16 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--api-base", default=None)
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--no-think", action="store_true", help="disable model reasoning/thinking tokens (reasoning_effort=none)")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of compact text")
     a = ap.parse_args(argv)
 
     if a.export_kg is not None:
         print(json.dumps(export_kg_json(a.db, a.scope, a.export_kg), indent=2))
         return
+
+    if a.no_think:
+        os.environ["DOCMEM_REASONING_EFFORT"] = "none"
 
     selected_auth = None
     if a.llm:

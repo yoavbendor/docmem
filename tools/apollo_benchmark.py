@@ -169,6 +169,7 @@ def run_next_fact_benchmark(
     batch: int,
     max_calls: int,
     kg_out: Path | None,
+    no_think: bool = False,
 ) -> dict:
     collected: list[dict] = []
     t0 = time.perf_counter()
@@ -194,6 +195,8 @@ def run_next_fact_benchmark(
             cmd.extend(["--api-base", api_base])
         if model:
             cmd.extend(["--model", model])
+        if no_think:
+            cmd.append("--no-think")
 
         proc = _run(cmd, env=env)
         res = json.loads(proc.stdout)
@@ -249,6 +252,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--model", default=None)
     ap.add_argument("--batch", type=int, default=3, help="facts per next-fact call (default: 3)")
     ap.add_argument("--max-calls", type=int, default=15, help="max next-fact calls (default: 15)")
+    ap.add_argument("--no-think", action="store_true", help="disable model thinking/reasoning tokens")
     ap.add_argument("--export-kg", type=Path, default=None, help="optional KgExport JSON output path")
     a = ap.parse_args(argv)
 
@@ -279,6 +283,7 @@ def main(argv: list[str] | None = None) -> None:
         batch=a.batch,
         max_calls=a.max_calls,
         kg_out=kg_out,
+        no_think=a.no_think,
     )
 
 

@@ -55,13 +55,27 @@ class Chat:
         self.client = openai_client(self.api_base, api_key, role="llm", auth=auth)
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
-    def complete(self, system: str, user: str, max_tokens: int = 600) -> str:
+    def complete(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int | None = 600,
+        reasoning_effort: str | None = None,
+    ) -> str:
         from openai import BadRequestError
 
+        kwargs: dict = {
+            "model": self.model,
+            "temperature": 0,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        effort = reasoning_effort or os.environ.get("DOCMEM_REASONING_EFFORT")
+        if effort:
+            kwargs["reasoning_effort"] = effort
         try:
-            r = self.client.chat.completions.create(
-                model=self.model, temperature=0, max_tokens=max_tokens,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+            r = self.client.chat.completions.create(**kwargs)
         except BadRequestError as e:
             message = str(e)
             if 'maximum context length' in message.lower() or 'context_length_exceeded' in message.lower():
