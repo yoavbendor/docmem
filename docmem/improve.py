@@ -312,7 +312,7 @@ async def write(nodes: list, edges: list) -> None:
 
 async def run(a) -> dict:
     t0 = time.time()
-    chat = Chat(a.api_base, a.api_key, a.model)
+    chat = Chat.from_config(a.api_base, a.api_key, a.model)
     graph, vector = await store.engines()
     DocConcept, DocCategory = models()
     st = Counter()

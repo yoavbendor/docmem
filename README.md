@@ -793,6 +793,19 @@ Run the local Ollama Gemma 4 evaluation harness with:
 .venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
 ```
 
+### Batteries-included local Gemma 4 E2B default (`docmem models`)
+
+When no external LLM (`DOCMEM_API_BASE` / `--api-base`) is configured, `docmem ask`, `docmem next-fact`, and `docmem improve` automatically default to local **`gemma4:e2b`** (Apache 2.0):
+
+- Reuses an already-running loopback Gemma 4 server (`127.0.0.1:8002`, `8001`, or Ollama `11434`) when present.
+- Otherwise runs in-process via `llama-cpp-python` (`uv pip install "docmem[local-llm]"`), auto-downloading the Apache 2.0 `gemma-4-E2B-it-Q4_K_M.gguf` weights on first run (checked against `cognee_egress` and `DOCMEM_OFFLINE`), preferring GPU (CUDA / Metal) when available and running on CPU otherwise.
+- If `DOCMEM_API_BASE` **is** configured and fails, `docmem` fails fast (no silent downgrade); pass `--llm local` to explicitly force local Gemma 4.
+
+```bash
+docmem models status   # inspect GPU/CPU detection, loopback server, and cached weights
+docmem models pull     # pre-download Apache 2.0 Gemma 4 E2B weights before going offline
+```
+
 ### Adjustable debug tracing (`DOCMEM_TRACE`)
 
 Trace every `docmem` command, internal search/read-back step, and (at level 3) full redacted stdout/stderr to a private JSONL log (`0600`, zero overhead when off):

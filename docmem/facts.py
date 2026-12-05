@@ -913,7 +913,7 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--max-sections", type=int, default=5, help="max unread sections to mine in one call")
     ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
     ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
-    ap.add_argument("--llm", choices=("api", "gemma-cpu", "gemma-gpu"), help="model preset (same as docmem ask)")
+    ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"), help="model preset (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--api-base", default=None)
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--model", default=None)
@@ -929,7 +929,7 @@ def next_fact_main(argv=None) -> None:
         os.environ["DOCMEM_REASONING_EFFORT"] = "none"
 
     selected_auth = None
-    if a.llm:
+    if a.llm and a.llm != "local":
         from .crawl import check_local_llm, llm_config
 
         a.api_base, a.model, selected_auth = llm_config(a.llm, a.api_base, a.model)
@@ -940,7 +940,7 @@ def next_fact_main(argv=None) -> None:
     sources.enable_disk_cache(a.db)
     from .llm import Chat
 
-    chat = Chat(a.api_base, a.api_key, a.model, auth=selected_auth)
+    chat = Chat.from_config(a.api_base, a.api_key, a.model, auth=selected_auth, llm_preset=a.llm)
     res = asyncio.run(
         next_fact(
             store.kb_(),

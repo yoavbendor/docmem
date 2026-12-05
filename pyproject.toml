@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 entra = ["azure-identity"]  # DOCMEM_DECIDER_AUTH=entra
+local-llm = ["llama-cpp-python>=0.3.0"]  # batteries-included in-process Gemma 4 E2B (Apache 2.0)
 
 [project.scripts]
 docmem = "docmem.__main__:main"

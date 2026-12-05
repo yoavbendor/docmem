@@ -1004,8 +1004,8 @@ async def ask_one(question: str, a, chat):
 
 def add_common(ap):
     ap.add_argument("--db", type=Path, required=True)
-    ap.add_argument("--llm", choices=("api", "gemma-cpu", "gemma-gpu"),
-                    help="select the answer server; Gemma requires its persistent local server")
+    ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"),
+                    help="select the answer server (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--diligent", action="store_true",
                     help="request claim-level citations, source conflicts and explicit uncertainty")
     ap.add_argument("--answer-tokens", type=int, help="maximum output tokens per answer call")
@@ -1093,7 +1093,7 @@ def add_common(ap):
 
 def open_db(a):
     selected_auth = None
-    if getattr(a, 'llm', None):
+    if getattr(a, 'llm', None) and a.llm != 'local':
         from .crawl import check_local_llm, llm_config
         a.api_base, a.model, selected_auth = llm_config(a.llm, a.api_base, a.model)
         if a.llm.startswith('gemma-') and not a.no_answer:
@@ -1102,7 +1102,7 @@ def open_db(a):
         raise SystemExit('docmem: --answer-tokens must be at least 1')
     if getattr(a, 'rerank_with', 'chat') == 'cohere' and not a.rerank:
         raise SystemExit('docmem: --rerank-with cohere requires --rerank')
-    if getattr(a, 'rerank_with', 'chat') == 'cohere' and (getattr(a, 'llm', None) or '').startswith('gemma-'):
+    if getattr(a, 'rerank_with', 'chat') == 'cohere' and (getattr(a, 'llm', None) or '').startswith(('gemma-', 'local')):
         raise SystemExit('docmem: Cohere reranking requires the API server; use --rerank-with local with Gemma')
     if getattr(a, 'rerank_with', 'chat') == 'local' and (not a.rerank or not a.rerank_model):
         raise SystemExit('docmem: --rerank-with local requires --rerank and --rerank-model')
@@ -1129,7 +1129,9 @@ def open_db(a):
     sources.enable_disk_cache(a.db)
     from .llm import Chat
 
-    return None if a.no_answer else Chat(a.api_base, a.api_key, a.model, auth=selected_auth)
+    return None if a.no_answer else Chat.from_config(
+        a.api_base, a.api_key, a.model, auth=selected_auth, llm_preset=getattr(a, 'llm', None)
+    )
 
 
 def main(argv=None):

@@ -49,6 +49,7 @@ USAGE = """usage: docmem <command> ...
   note       pin or list verified facts with citations in a lightweight research session
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
   next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
+  models     inspect or pre-download the bundled Apache 2.0 local Gemma 4 E2B weights
   compact    compact Lance fragments, materialize deletions, and prune old table versions
   decide-check  send one request to a decision model (DOCMEM_DECIDER_*) and print the parsed and raw answer
 """
@@ -67,12 +68,13 @@ _COMMAND_HINTS = {
     "notes": "note",
     "facts": "next-fact",
     "next": "next-fact",
+    "model": "models",
     "vacuum": "compact",
     "prune": "compact",
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "outline", "trace", "note", "scope", "next-fact", "catalog", "ask", "identifiers",
+    "find", "read", "outline", "trace", "note", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "units", "relationships", "media", "topology", "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
@@ -192,6 +194,8 @@ def main():
         from .catalog import catalog_main as m
     elif cmd == "compact":
         from .kb import compact_main as m
+    elif cmd == "models":
+        from .local_llm import models_main as m
     elif cmd == "decide-check":
         from .decide import check_main as m
     else:
