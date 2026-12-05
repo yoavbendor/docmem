@@ -46,6 +46,30 @@ def openai_client(api_base: str, api_key: str | None, role: str, auth: str | Non
                   http_client=http_client)
 
 
+def open_chat(
+    api_base: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    auth: str | None = None,
+    llm_preset: str | None = None,
+):
+    """Return an external `Chat` when an API base is configured, or the bundled local
+    Gemma 4 E2B `LocalChat` when no external API is configured (or `llm_preset == 'local'`).
+
+    Looks up `Chat` at module level so tests that monkeypatch `docmem.llm.Chat` work unchanged.
+    Never silently falls back to local Gemma 4 if an external API IS configured and fails."""
+    if llm_preset == "local":
+        from .local_llm import LocalChat
+
+        return LocalChat(model=model)
+    resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
+    if resolved_base:
+        return Chat(resolved_base, api_key, model, auth=auth)
+    from .local_llm import LocalChat
+
+    return LocalChat(model=model)
+
+
 class Chat:
     def __init__(self, api_base=None, api_key=None, model=None, auth=None):
         self.api_base = api_base or os.environ.get("DOCMEM_API_BASE")
@@ -54,6 +78,21 @@ class Chat:
             raise SystemExit("docmem: answering needs --api-base and --model (or DOCMEM_API_BASE, DOCMEM_MODEL)")
         self.client = openai_client(self.api_base, api_key, role="llm", auth=auth)
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    @classmethod
+    def from_config(
+        cls,
+        api_base: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        auth: str | None = None,
+        llm_preset: str | None = None,
+    ):
+        """Return an external `Chat` when an API base is configured, or the bundled local
+        Gemma 4 E2B `LocalChat` when no external API is configured (or `llm_preset == 'local'`).
+
+        Never silently falls back to local Gemma 4 if an external API IS configured and fails."""
+        return open_chat(api_base, api_key, model, auth=auth, llm_preset=llm_preset)
 
     def complete(
         self,
@@ -78,7 +117,12 @@ class Chat:
             r = self.client.chat.completions.create(**kwargs)
         except BadRequestError as e:
             message = str(e)
-            if 'maximum context length' in message.lower() or 'context_length_exceeded' in message.lower():
+            low = message.lower()
+            if (
+                "maximum context length" in low
+                or "context_length_exceeded" in low
+                or "longer than the context length" in low
+            ):
                 raise SystemExit(f"docmem: answer exceeds the model context: {message}\n"
                                  "Use fewer passages with -k, or increase the local server context. "
                                  "Fewer passages can miss relevant evidence.") from None
