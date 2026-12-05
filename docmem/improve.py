@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import store
 from .enrich import norm
-from .llm import Chat
+from .llm import Chat, open_chat
 from .store import log
 
 PAIR_BATCH = 15
@@ -312,7 +312,7 @@ async def write(nodes: list, edges: list) -> None:
 
 async def run(a) -> dict:
     t0 = time.time()
-    chat = Chat.from_config(a.api_base, a.api_key, a.model)
+    chat = open_chat(a.api_base, a.api_key, a.model)
     graph, vector = await store.engines()
     DocConcept, DocCategory = models()
     st = Counter()

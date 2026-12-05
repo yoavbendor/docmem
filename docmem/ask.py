@@ -1127,9 +1127,9 @@ def open_db(a):
     store.configure(a.db, api_base=a.api_base or os.environ.get("DOCMEM_API_BASE"),
                     api_key=a.api_key or os.environ.get("DOCMEM_API_KEY"))
     sources.enable_disk_cache(a.db)
-    from .llm import Chat
+    from .llm import open_chat
 
-    return None if a.no_answer else Chat.from_config(
+    return None if a.no_answer else open_chat(
         a.api_base, a.api_key, a.model, auth=selected_auth, llm_preset=getattr(a, 'llm', None)
     )
 

@@ -46,6 +46,30 @@ def openai_client(api_base: str, api_key: str | None, role: str, auth: str | Non
                   http_client=http_client)
 
 
+def open_chat(
+    api_base: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    auth: str | None = None,
+    llm_preset: str | None = None,
+):
+    """Return an external `Chat` when an API base is configured, or the bundled local
+    Gemma 4 E2B `LocalChat` when no external API is configured (or `llm_preset == 'local'`).
+
+    Looks up `Chat` at module level so tests that monkeypatch `docmem.llm.Chat` work unchanged.
+    Never silently falls back to local Gemma 4 if an external API IS configured and fails."""
+    if llm_preset == "local":
+        from .local_llm import LocalChat
+
+        return LocalChat(model=model)
+    resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
+    if resolved_base:
+        return Chat(resolved_base, api_key, model, auth=auth)
+    from .local_llm import LocalChat
+
+    return LocalChat(model=model)
+
+
 class Chat:
     def __init__(self, api_base=None, api_key=None, model=None, auth=None):
         self.api_base = api_base or os.environ.get("DOCMEM_API_BASE")
@@ -68,16 +92,7 @@ class Chat:
         Gemma 4 E2B `LocalChat` when no external API is configured (or `llm_preset == 'local'`).
 
         Never silently falls back to local Gemma 4 if an external API IS configured and fails."""
-        if llm_preset == "local":
-            from .local_llm import LocalChat
-
-            return LocalChat(model=model)
-        resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
-        if resolved_base:
-            return cls(resolved_base, api_key, model, auth=auth)
-        from .local_llm import LocalChat
-
-        return LocalChat(model=model)
+        return open_chat(api_base, api_key, model, auth=auth, llm_preset=llm_preset)
 
     def complete(
         self,

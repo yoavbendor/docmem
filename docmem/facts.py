@@ -938,9 +938,9 @@ def next_fact_main(argv=None) -> None:
 
     store.configure(a.db)
     sources.enable_disk_cache(a.db)
-    from .llm import Chat
+    from .llm import open_chat
 
-    chat = Chat.from_config(a.api_base, a.api_key, a.model, auth=selected_auth, llm_preset=a.llm)
+    chat = open_chat(a.api_base, a.api_key, a.model, auth=selected_auth, llm_preset=a.llm)
     res = asyncio.run(
         next_fact(
             store.kb_(),
