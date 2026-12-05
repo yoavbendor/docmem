@@ -1,0 +1,47 @@
+numbers in KB: 332 | not literally in KB: 46
+  L  48       3.0867 | /// Snorkel-raised speed limit: U-boats with snorkels raised were limited to six knots (= 3.0867 m/s).
+  L  55       3.0867 | #[sysml::attr(unit = "m/s", default = 3.0867)]
+  L 106        0.021 | #[sysml::attr(unit = "m", default = 0.021)]
+  L 143          001 | #[sysml::satisfy(req = SnorkelSpeedRequirement, id = "TYPE-VII-REQ-001")]
+  L 151        0.533 | /// Source: Type VII submarine › Armament (line 17): "four bow and one stern 53.3 cm torpedo tubes" (53.3 cm =
+  L 152        0.533 | #[sysml::attr(unit = "m", default = 0.533)]
+  L 169        0.088 | /// Source: 8.8 cm SK C/35 naval gun › Description (line 7): "The gun fired a 9.5 kg projectile 88 mm in diame
+  L 170        0.088 | #[sysml::attr(unit = "m", default = 0.088)]
+  L 185        7.163 | #[sysml::attr(unit = "m", default = 7.163)]
+  L 188       0.5334 | #[sysml::attr(unit = "m", default = 0.5334)]
+  L 196      15.4333 | /// Source: G7a torpedo › Technical data for G7a(TI) torpedo (line 29): "Speed: 30 kn (\"Weitschuß\", WS)" (30
+  L 197      15.4333 | #[sysml::attr(unit = "m/s", default = 15.4333)]
+  L 199      20.5778 | /// Source: G7a torpedo › Technical data for G7a(TI) torpedo (line 29): "40 kn (\"Nahschuß\", NS)" (40 kn = 20
+  L 200      20.5778 | #[sysml::attr(unit = "m/s", default = 20.5778)]
+  L 202      22.6355 | /// Source: G7a torpedo › Technical data for G7a(TI) torpedo (line 29): "44 kn (\"Schnellschuß\", SS)" (44 kn 
+  L 203      22.6355 | #[sysml::attr(unit = "m/s", default = 22.6355)]
+  L 211      10.2889 | /// Source: G7e torpedo › G7es(TIV) Falke (line 29): "it ran at 20 kn for 7500 m" (20 kn = 10.2889 m/s)
+  L 212      10.2889 | #[sysml::attr(unit = "m/s", default = 10.2889)]
+  L 222          003 | #[sysml::satisfy(req = TorpedoTubeCountRequirement, id = "TYPE-VII-REQ-003")]
+  L 243     2.0594e6 | /// Source: German submarine U-96 (1940) › Design (line 9): "producing a total of 2800 to 3200 PS for use whil
+  L 244     2.0594e6 | #[sysml::attr(unit = "W", default = 2.0594e6)]
+  L 246     5.5162e5 | /// Source: German submarine U-96 (1940) › Design (line 9): "producing a total of 750 PS for use while submerg
+  L 247     5.5162e5 | #[sysml::attr(unit = "W", default = 5.5162e5)]
+  L 288         0.13 | #[sysml::attr(unit = "m", default = 0.13)]
+  L 298       753000 | /// Source: German submarine U-47 (1938) › Design (line 11): "U-47 had a displacement of 753 t when at the sur
+  L 299     753000.0 | #[sysml::attr(unit = "kg", default = 753000.0)]
+  L 301       857000 | /// Source: German submarine U-47 (1938) › Design (line 11): "857 t while submerged" (857 t = 857000 kg)
+  L 302     857000.0 | #[sysml::attr(unit = "kg", default = 857000.0)]
+  L 305         66.5 | #[sysml::attr(unit = "m", default = 66.5)]
+  L 308         48.8 | #[sysml::attr(unit = "m", default = 48.8)]
+  L 311          6.2 | #[sysml::attr(unit = "m", default = 6.2)]
+  L 319       9.2086 | /// Source: German submarine U-47 (1938) › Design (line 11): "maximum surface speed of 17.9 kn" (17.9 kn = 9.2
+  L 320       9.2086 | #[sysml::attr(unit = "m/s", default = 9.2086)]
+  L 322       4.1156 | /// Source: German submarine U-47 (1938) › Design (line 11): "a maximum submerged speed of 8 kn" (8 kn = 4.115
+  L 323       4.1156 | #[sysml::attr(unit = "m/s", default = 4.1156)]
+  L 336          002 | #[sysml::satisfy(req = OperatingDepthRequirement, id = "TYPE-VII-REQ-002")]
+  L 339       769000 | /// Source: German submarine U-96 (1940) › Design (line 9): "U-96 had a displacement of 769 t when at the surf
+  L 340     769000.0 | #[sysml::attr(unit = "kg", default = 769000.0)]
+  L 342       871000 | /// Source: German submarine U-96 (1940) › Design (line 9): "871 t while submerged" (871 t = 871000 kg)
+  L 343     871000.0 | #[sysml::attr(unit = "kg", default = 871000.0)]
+  L 346         67.1 | #[sysml::attr(unit = "m", default = 67.1)]
+  L 349         50.5 | #[sysml::attr(unit = "m", default = 50.5)]
+  L 352          6.2 | #[sysml::attr(unit = "m", default = 6.2)]
+  L 355          9.6 | #[sysml::attr(unit = "m", default = 9.6)]
+  L 360       9.1057 | /// Source: German submarine U-96 (1940) › Design (line 11): "maximum surface speed of 17.7 kn" (17.7 kn = 9.1
+  L 361       9.1057 | #[sysml::attr(unit = "m/s", default = 9.1057)]

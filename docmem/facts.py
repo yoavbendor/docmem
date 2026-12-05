@@ -644,9 +644,13 @@ async def next_fact(
     batch: int = 1,
     reset: bool = False,
     max_sections_per_call: int = 5,
+    section_prefixes: list[str] | None = None,
 ) -> dict:
     """Return the next ``batch`` verified modeling facts from ``scope_name``, mining unread sections
-    on demand with ``chat`` and verifying every quote/number deterministically."""
+    on demand with ``chat`` and verifying every quote/number deterministically.
+
+    ``section_prefixes`` targets the miner: only sections whose path starts with one of the prefixes
+    (e.g. ``"Type VII submarine › Subclasses"``) are mined, and only their queued facts are returned."""
     if batch < 1:
         raise ValueError("batch must be >= 1")
     scope = load_scope(kb.root, scope_name)
@@ -674,11 +678,17 @@ async def next_fact(
         done_set = set(state.get("sections_done") or [])
         seen_keys = {_fact_dedup_key(f) for f in (state.get("emitted") or []) + (state.get("queue") or [])}
 
+        prefixes = [p.strip() for p in (section_prefixes or []) if p and p.strip()]
+
+        def in_target(path: str) -> bool:
+            return not prefixes or any(str(path or "").startswith(p) for p in prefixes)
+
         def pop_matching(limit: int) -> list[dict]:
             picked_now: list[dict] = []
             remaining: list[dict] = []
             for f in state["queue"]:
-                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind):
+                f_path = (f.get("provenance") or {}).get("section_path") or ""
+                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind) and in_target(f_path):
                     picked_now.append(f)
                 else:
                     remaining.append(f)
@@ -688,7 +698,8 @@ async def next_fact(
         picked = pop_matching(batch)
         mined_now = 0
         while len(picked) < batch and mined_now < max_sections_per_call:
-            unread = [sid for sid in ordered_secs if sid not in done_set]
+            unread = [sid for sid in ordered_secs if sid not in done_set
+                      and in_target(str(sec_nodes.get(sid, {}).get("path") or ""))]
             if not unread:
                 break
             sid = unread[0]
@@ -937,6 +948,9 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--batch", type=int, default=1, help="number of facts to return (default: 1)")
     ap.add_argument("--max-sections", type=int, default=5, help="max unread sections to mine in one call")
     ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
+    ap.add_argument("--section", action="append", default=[], metavar="PATH_PREFIX",
+                    help="only mine/return facts from sections whose path starts with this prefix "
+                         "(repeatable), e.g. --section \"Type VII submarine › Subclasses\"")
     ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
     ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"), help="model preset (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--api-base", default=None)
@@ -975,6 +989,7 @@ def next_fact_main(argv=None) -> None:
             batch=a.batch,
             reset=a.reset,
             max_sections_per_call=a.max_sections,
+            section_prefixes=a.section,
         )
     )
     if a.json:

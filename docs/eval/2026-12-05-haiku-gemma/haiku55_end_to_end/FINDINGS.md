@@ -1,0 +1,156 @@
+# Haiku 5.5 end to end: docmem `next-fact` + `modeling_agent_loop.py`, full tracing (2026-12-05)
+
+**Question:** is the loop good enough with Haiku 5.5 (`claude-haiku-5-5`) driving both docmem and the
+model builder? Does it make a sound model, with correct requirement references, provenance back to the
+source, and a hierarchy where shared parts are defined once and reused by several instances (two U-boats,
+two Apollo missions)?
+
+**Answer:**
+- **Loop v1:** not good enough. It produces valid but flat models, and roughly 1 attribute in 10 cites its
+  source.
+- **Loop v2 (this commit):** all six runs (3 per domain) pass `cargo test` and `rsysdsl check`. They show:
+  - a source line with a verbatim quote on every attribute;
+  - every requirement satisfied and cited to a real section;
+  - abstract classes specialized into U-47 (VIIB) / U-96 (VIIC) and Apollo 11 / Apollo 13 mission parts
+    that share the same hardware definitions.
+
+  It costs $0.05–0.32 and takes 4–8 min per model.
+
+## Setup
+- **KBs:** same as before. Full scopes `apollo_11_13` (9 docs / 199 sections) and `type_vii`
+  (8 docs / 84 sections).
+- **docmem LLM:** Haiku 5.5 via `DOCMEM_API_BASE=https://api.anthropic.com/v1/` (used by `next-fact`).
+- **Builder:** `modeling_agent_loop.py --provider anthropic --model claude-haiku-5-5 --max-steps 40`.
+- **Tracing:** `DOCMEM_TRACE=3`, `RSYSDSL_TRACE=3`, and the new `transcript.jsonl`, which records the system
+  and user prompts, every response block, every tool input, and every tool result exactly as the model saw
+  it. B3 adds `--trace-thinking`, which returns Haiku's summarized reasoning.
+- **Runs:** each in its own directory with `lib.rs`, gzipped traces and the run script.
+  - `h55a_*`: loop v1, the original goals (as in f133a6d).
+  - `h55b1_*`: loop v2, the same goals.
+  - `h55b2_*`: loop v2. The goals add *"model U-47 (VIIB) and U-96 (VIIC) as instances of the shared
+    definitions"* and *"model Apollo 11 and Apollo 13 as two mission parts reusing the same Saturn V / CSM /
+    LM / AGC defs"*.
+  - `h55b3_*`: a repeat of B2 with `--trace-thinking`. `h55b3fail_uboat` is the run that exposed the
+    max-tokens bug (see below).
+- **Scoring tools:** `harness/quality.py` (hierarchy, requirement links, provenance paths checked against
+  the KB section list), `harness/verify_sources.py` (each quoted source string must occur in the KB text),
+  and `num_audit.py` (numbers not in the KB). Conversions were recomputed for every `A unit = B unit` pair.
+
+## Results
+| | A Apollo | A U-boat | B1 Apollo | B1 U-boat | B2 Apollo | B2 U-boat | B3 Apollo | B3 U-boat |
+|---|---|---|---|---|---|---|---|---|
+| `cargo test` + `rsysdsl check` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+| steps / writes (failed) | 6 / 1 (0) | 7 / 1 (0) | 10 / 2 (1) | 8 / 2 (1) | 10 / 2 (0) | 10 / 4 (3) | 12 / 3 (1) | 11 / 1 (0) |
+| parts (abstract) | 10 (0) | 12 (0) | 24 (3) | 13 (2) | 19 (1) | 16 (2) | 23 (2) | 15 (3) |
+| specializations / redefines | 3 / 0 | 0 / 0 | 8 / 18 | 3 / 2 | 2 / 0 | 6 / 3 | 4 / 5 | 4 / 2 |
+| instances modelled | – | – (2 orphan variant parts) | Apollo11/13 (empty) | – (not asked) | Apollo11/13 + mission facts | U47 ⊂ VIIB, U96 ⊂ VIIC | Apollo11/13 + facts | U47Boat, U96Boat |
+| requirements (satisfied) | 1 (1) | 2 (2) | 3 (3) | 2 (2) | 2 (2) | 3 (3) | 2 (2) | 3 (3) |
+| requirement source paths valid | 2/2 | 2/2 | 3/3 | 2/2 | 2/2 | 2/3 | 2/2 | 2/3 |
+| part provenance paths valid | 5/6 | 16/16 | 17/18 | 8/9 | 17/17 | 8/14 | 20/20 | 9/14 |
+| attributes with a source line | **4/43** | **4/32** | 55/55 | 25/25 | 37/37 | 55/55 | 41/41 | 52/52 |
+| quoted source strings found verbatim in KB | – | – | 58/58 | 25/26 | 37/37 | 61/61 | 42/42 | 51/54* |
+| unit conversions recomputed: wrong | 0/1 | 0/10 | 0/47 | 0/7 | 0/28 | 0/26 | 0/39 | 0/21 |
+| fabricated numbers / excluded mentions | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| TBDs | 1 | 7 | 2 | 3 | 1 | 4 | 3 | 3 |
+| docmem calls / `next-fact` | 15 / 0 | 15 / 1 | 14 / 1 (targeted) | 12 / 0 | 11 / 0 | 15 / 0 | 13 / 0 | 22 / 13 (targeted) |
+| structural review sent it back | – | – | no | no | yes (1 issue) | no | yes (1 issue) | no |
+| wall time / cost (list price) | 3.7 min / $0.03 | 4.1 / $0.04 | 6.2 / $0.13 | 4.4 / $0.05 | 4.8 / $0.07 | 6.2 / $0.13 | 6.4 / $0.32 | 8.2 / $0.06 |
+
+\* The 3 misses are parser artefacts: the quotes contain an inch mark (`21\"`). The B1 U-boat miss is a
+table row paraphrased as "Speed: 30 kn / 40 kn / 44 kn".
+Provenance-path misses are almost all the model dropping the year in a doc title ("German submarine U-47 ›
+Design" instead of "German submarine U-47 (1938) › Design") on `Provenance:` lines. The per-attribute
+`Source:` lines keep it.
+
+## What the traces showed (loop v1, runs A)
+1. **The tool output cap silently dropped evidence.** `run_docmem` output was cut at 8000 chars. Haiku reads
+   5–9 handles per call, so 14 of 16 `read` calls were truncated, and only 40 of 68 requested handles were
+   even partly shown. The model said "several reads were truncated" and re-read a few, but it marked
+   values "not in the verified passages" (TBD) that were in the cut text. Example: A U-boat has 7 TBDs; B1
+   has 3.
+2. **Stale docmem session state.** `find` and `read` used the KB's `default` session, so passages read by
+   *earlier runs* showed up as "(already read)". Haiku's reasoning in B3 (whose session name was reused by
+   the aborted first attempt) treats that flag as "a rule against re-reading" and works around it.
+3. **Why `next-fact` was (almost) never called.** It was a sequential miner in title order with no query,
+   so it couldn't fetch the fact the builder needed. The first U-boat call returned 3 trivial facts about
+   the 8.8 cm gun (sections 2/84). The v1 prompt only mentions it as an alternative way to verify. A
+   builder that needs specific specs, with quotes and line numbers for provenance, gets them faster from
+   `find` → `read`.
+   With `--section` targeting (v2), it gets used when reads are short or discouraged (B1 Apollo: 1 call,
+   8 Saturn V spec facts; B3 U-boat: 13 targeted calls). With complete reads, Haiku mostly prefers reading.
+4. **Nothing asked for hierarchy, reuse or per-attribute provenance.** The prompt asked for provenance per
+   *part* only. "Share common subsystems across variants" was a single line and nothing enforced it, so A
+   U-boat left `TypeVIIBVariant` and `PressureHullVIIC41` as orphan part defs.
+5. **The verify step only ran `cargo test`.** `rsysdsl check` (strict audit + lint, with `fix:` hints) and
+   its trace never ran inside the loop.
+6. **Output-limit stop ended runs with no model** (found in B2/B3 with summarized thinking). Haiku 5.5
+   drafted the whole ~20 kB `lib.rs` *in its reasoning*, hit `max_tokens=32768` and returned no tool call
+   (`h55b3fail_uboat`). Or the `write_and_test_model` input was cut (B2 U-boat, 1 of its 3 failed writes).
+   The loop treated "no tool call" as done and stopped.
+7. **Thinking is invisible by default.** Haiku 5.5 returns empty thinking blocks unless
+   `thinking.display = "summarized"` is requested.
+
+## Loop v2 changes (`tools/modeling_agent_loop.py`, `--loop-version 2` is the default; `1` reproduces run A)
+- `transcript.jsonl` is always written. `--trace-thinking` requests summarized reasoning.
+- Tool output cap of 24 000 chars (`DOCMEM_TOOL_OUTPUT_CHARS`), plus an explicit
+  `[TRUNCATED … Not shown in full: H12 H14 …]` notice naming the handles to re-read. This removed all
+  truncation in B1–B3.
+- A fresh docmem `--session <run>-<timestamp>` is injected into `find`/`read`/`trace`/`outline`, so there is
+  no cross-run "(already read)".
+- After every `cargo test`, the loop also runs `rsysdsl check --format markdown` (traced) and returns both
+  results.
+- Prompt: research protocol (≤3 handles per read; `next-fact --section <path>` as a targeted extractor) and a
+  quality bar:
+  - per-attribute `/// Source: <path> (line N): "quote"`;
+  - define-once and reuse via abstract parents, with `specializes` and `redefines` only for differences;
+  - named instances specialize their class;
+  - no orphan defs.
+- One structural review before `finish` (orphan part defs, attributes without a source line, rationales
+  without a path) sends the model back once. It fired in B2 and B3 Apollo, and both fixed it.
+- `max_tokens` stop: partial tool calls are never executed. The model is told to think briefly and put
+  the code directly into the tool call. B3 U-boat was rerun with `--max-tokens 64000`.
+- docmem `next-fact --section PATH_PREFIX` (repeatable) mines and returns only facts from matching
+  sections.
+- `DOCMEM_TOOL_TIMEOUT` (from the Gemma run) still applies.
+
+## Remaining weaknesses (v2) and recommendations
+1. **Instance attributes are declared per instance, not on the class and redefined.**
+   - What happens: U47 and U96 each declare displacement, length, beam and speeds as new attributes. Only
+     3 `redefines` in B2 U-boat.
+   - Recommendation: declare them on `TypeViiClass` (TBD or class value) and redefine per boat. Add a
+     review check that flags the same attribute name in two sibling specializations without `redefines`.
+2. **Multiplicity is an attribute, not a usage.**
+   - What happens: `S1cStage` has one `f1_engine: F1Engine` usage plus `f1_engine_count = 5`.
+   - Recommendation: have the MINI_SKILL show how rsysdsl expresses multiplicity, and let the review flag
+     `*_count` next to a single usage.
+3. **Requirements are few** (1–3, all satisfied, all cited).
+   - Recommendation: if more coverage is wanted, ask for a requirement per stated limit (snorkel speed,
+     diving depth/time, DPS throttle range, SPS delta-v) and add a review check of at least one
+     requirement per subsystem with a stated limit.
+4. **Provenance paths drop parenthesised title parts on `Provenance:` lines.**
+   - Recommendation: have the review compare every path against `docmem` section paths. The loop could
+     fetch the list once with `outline`.
+5. **Cost spikes once the context passes 100k tokens.**
+   - What happens: B3 Apollo cost $0.32 vs $0.07 for B2, because the prompts entered the >100k price tier.
+   - Recommendation: use prompt caching for the system prompt and older tool results, or drop old `read`
+     outputs from the history once a write passes.
+6. **`next-fact` is optional for a strong model.**
+   - Keep it for small or local models and for pre-mining.
+   - For Haiku, either pre-mine the scope once with targeted `--section` calls and pass a compact digest,
+     or leave it as a targeted tool, as in v2.
+7. **Variance is moderate.**
+   - B2 and B3 are the same configuration, but Apollo parts were 19 vs 23 and U-boat failed writes were 3
+     vs 0.
+   - Run three seeds per configuration before drawing fine-grained conclusions.
+8. **docmem trace records still lack `"tool": "docmem"`**, carried over from the earlier evaluation.
+
+## Compared with earlier runs
+- **f133a6d** (API Haiku, loop v1, same KBs) matches run A: valid, flat, few sources per attribute.
+- **04067ba** (Haiku builder + Gemma docmem, subset) had the same flat shape: 10 parts, 0 abstract.
+- **Local-Haiku baseline** had the best v1 hierarchy (22 parts, 3 abstract, 28 redefines) but no
+  boat/mission instances.
+
+Loop v2 is the first configuration that, at the same time:
+- models the instances;
+- reuses shared definitions;
+- cites every attribute verbatim.

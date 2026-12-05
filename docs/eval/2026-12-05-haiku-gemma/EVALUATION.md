@@ -130,6 +130,36 @@ Findings:
 
 Artifacts: `baseline_haiku_builder_gemma_docmem/{apollo,uboat}/` (lib.rs, summary, traces, `seed_facts.json`, `gemma_extract.json.gz`, `gemma_paths.txt`), run scripts, `live_next_fact_uboat.txt`.
 
+## Haiku 5.5 end to end (docmem `next-fact` + agent loop), full tracing, loop v2
+Full write-up: [`haiku55_end_to_end/FINDINGS.md`](haiku55_end_to_end/FINDINGS.md) (runs, transcripts, scoring scripts `harness/quality.py`, `harness/verify_sources.py`).
+- **Loop v1 (run A)** with Haiku 5.5 on both sides passes, but its models are flat. Neither domain has an abstract parent, U-boat has 2 orphan variant parts, there are no boat or mission instances, and only 4 of 43 / 4 of 32 attributes cite a source.
+- **Causes found in the traces:**
+  - 14 of 16 `read` calls were cut at the loop's 8000-char tool limit, so only 40 of 68 handles were shown.
+  - Cross-run "(already read)" state in docmem's default session.
+  - `next-fact` could not be targeted (title-order miner).
+  - No hierarchy or provenance bar in the prompt, and no `rsysdsl check` in the loop.
+  - A `max_tokens` stop (Haiku drafting the whole file in its reasoning) ended runs with no model.
+- **Loop v2 (default now; `--loop-version 1` reproduces A) results:** 6/6 runs pass `cargo test` + `rsysdsl check`.
+  - 100% of attributes carry a `Source: <path> (line N): "quote"` line, and the quotes are verbatim in the KB.
+  - All recomputed unit conversions are correct, with 0 fabricated numbers and 0 excluded mentions.
+  - With instance goals, U-47 (⊂ Type VIIB) and U-96 (⊂ Type VIIC) and Apollo 11 / Apollo 13 mission parts specialize abstract classes and reuse the same hardware defs.
+  - Cost is $0.05–0.32 and wall time 4–8 min per model.
+- **v2 changes:**
+  - transcript.jsonl and `--trace-thinking`;
+  - 24k tool output cap with a cut-handle notice;
+  - a per-run docmem session;
+  - `rsysdsl check` after each `cargo test`;
+  - the quality bar in the prompt and a one-shot structural review before `finish`;
+  - `max_tokens` recovery;
+  - docmem `next-fact --section`.
+- **Still to do:**
+  - Put instance attributes on the class and redefine them per instance; boats currently re-declare them.
+  - Use real multiplicity instead of `*_count` attributes.
+  - Add more requirements per stated limit.
+  - Validate provenance paths in the review.
+  - Use prompt caching, since the context goes past 100k tokens.
+  - Run several seeds per configuration.
+
 ## Recommendations
 1. Use grammar/JSON-schema-constrained output (llama.cpp `response_format`/grammar) for local Gemma.
 2. Prefix each window with the leaf section heading and penalise subject == doc title when the section is deeper.

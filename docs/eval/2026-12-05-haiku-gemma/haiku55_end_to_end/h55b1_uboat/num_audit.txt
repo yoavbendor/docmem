@@ -1,0 +1,25 @@
+numbers in KB: 159 | not literally in KB: 24
+  L  58       3.0867 | /// Source: Submarine snorkel › Operational limitations (line 25): "limited to six knots" (6 kn converted to 3
+  L  59       3.0867 | #[sysml::attr(default = 3.0867, unit = "m/s")]
+  L  94          002 | #[sysml::satisfy(req = DivingDepthRequirement, id = "VII-REQ-002")]
+  L  98       0.0185 | #[sysml::attr(default = 0.0185, unit = "m")]
+  L 107        745.7 | /// Source: Type VII submarine › Subclasses › Type VIIC (line 47): "equipped with the 2800 bhp MAN M6V40/46" (
+  L 108      2.088e6 | #[sysml::attr(default = 2.088e6, unit = "W")]
+  L 124          123 | /// Provenance: U-boat › Interwar years (1919–1939) › U-Boat design and layout (line 123)
+  L 139          001 | #[sysml::satisfy(req = SnorkelSpeedRequirement, id = "VII-REQ-001")]
+  L 160        0.533 | /// Source: Type VII submarine › Armament (line 17): "53.3 cm torpedo tubes" (53.3 cm converted to 0.533 m).
+  L 161        0.533 | #[sysml::attr(default = 0.533, unit = "m")]
+  L 174       0.5334 | /// Source: G7a torpedo (line 3): "533.4 mm in diameter" (533.4 mm converted to 0.5334 m).
+  L 175       0.5334 | #[sysml::attr(default = 0.5334, unit = "m")]
+  L 177        7.163 | /// Source: G7a torpedo (line 3): "Length, prepared for launch with Ka/Kb warhead and Pi1 pistol): 7163 mm" (7
+  L 178        7.163 | #[sysml::attr(default = 7.163, unit = "m")]
+  L 180      20.5778 | /// Source: G7a torpedo (line 3): "Speed: 30 kn / 40 kn / 44 kn" (40 kn "Nahschuss" converted to 20.5778 m/s).
+  L 181      20.5778 | #[sysml::attr(default = 20.5778, unit = "m/s")]
+  L 209      60000.0 | #[sysml::attr(default = 60000.0, unit = "W")]
+  L 212      72000.0 | #[sysml::attr(default = 72000.0, unit = "W")]
+  L 214      15.4333 | /// Source: G7e torpedo (line 3), TIIIa paragraph: "The TIIIa had a range of 7500 m and could achieve 30 kn" (
+  L 215      15.4333 | #[sysml::attr(redefines = "maxSpeed", default = 15.4333, unit = "m/s")]
+  L 224        0.088 | /// Source: 8.8 cm SK C/35 naval gun (line 3): "fired a 9.5 kg projectile 88 mm in diameter" (88 mm converted 
+  L 225        0.088 | #[sysml::attr(default = 0.088, unit = "m")]
+  L 272       8.7456 | /// Type VIIC: the focus class; top speed 17 kn (converted to 8.7456 m/s).
+  L 278       8.7456 | #[sysml::attr(default = 8.7456, unit = "m/s")]

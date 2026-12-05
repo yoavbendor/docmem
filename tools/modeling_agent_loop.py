@@ -37,7 +37,27 @@ def _docmem_bin() -> Path:
     return venv if venv.exists() else Path("docmem")
 
 
-def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str) -> str:
+V2_RULES = (
+    "\n\n### Research protocol (loop v2)\n"
+    "- `read` at most 3 handles per call; long outputs are cut and the cut handles are listed for you to re-read.\n"
+    "- `next-fact` is a *targeted* extractor: after `find` shows a spec-dense section, run "
+    "`['next-fact', '--db', '<KB>', '--scope', '<SCOPE>', '--section', '<exact section path from the Source: line>', '--batch', '8']` "
+    "to get verified facts (claim, fields, verbatim quote, line). Prefer it for numeric specs; it is cheap.\n"
+    "\n### Quality bar (loop v2, checked before `finish`)\n"
+    "- **Per-attribute provenance:** every `#[sysml::attr(default = ...)]` has a `///` line directly above it: "
+    "`/// Source: <section path exactly as docmem prints it> (line N): \"<short verbatim quote>\"`. Requirement "
+    "`rationale` cites the same way and quotes the sentence that states the requirement.\n"
+    "- **Hierarchy & reuse:** define each kind of equipment ONCE and reuse it. Put what several variants/instances "
+    "share in an `#[sysml::part(abstract)]` parent (with the shared part usages and attributes), then "
+    "`#[sysml::specializes(Parent)]` per variant/instance and `#[sysml::attr(redefines = \"camelCaseName\", ...)]` "
+    "only for values that differ. Instances named in the goal (e.g. specific boats or missions) are parts that "
+    "specialize their class and compose the shared hardware defs; never copy a def per instance.\n"
+    "- **No orphans:** every concrete part def is either used as a part usage, specialized, or is the single "
+    "top-level context. Variants must specialize their base, not float beside it.\n"
+)
+
+
+def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1) -> str:
     mini_skill = MINI_SKILL_PATH.read_text(encoding="utf-8") if MINI_SKILL_PATH.exists() else ""
     excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
     return (
@@ -61,7 +81,8 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str) -> 
         "across sibling concrete parts.\n"
         "- **Provenance:** add `/// Provenance: <doc> › <section>` on every part and `#[sysml::rationale(\"Source: ...\")]` "
         "on every requirement."
-        f"{excl}\n\n"
+        f"{excl}"
+        f"{V2_RULES if loop_version >= 2 else ''}\n\n"
         f"### Mission Goal\n{goal}\n\n"
         "Loop: research with `run_docmem` -> write & verify with `write_and_test_model` until `cargo test` returns `rc=0` "
         "(0 compiler errors, 0 Open-MBEE audit warnings, 0 lint findings) -> call `finish`."
@@ -123,6 +144,42 @@ TOOLS_ANTHROPIC = [
     }
     for t in TOOLS_OPENAI
 ]
+
+
+def _structural_review(lib: str) -> list[str]:
+    """Cheap static review of lib.rs: orphan part defs, attributes without a source comment,
+    requirements without a quoted rationale. Returns human-readable issues (empty = pass)."""
+    lines = lib.splitlines()
+    issues: list[str] = []
+    parts: dict[str, str] = {}
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*pub struct (\w+)", line)
+        if not m:
+            continue
+        j, head = i - 1, []
+        while j >= 0 and lines[j].strip() and not lines[j].strip().endswith(("{", "}", ";")):
+            head.append(lines[j].strip()); j -= 1
+        h = " ".join(head)
+        if "sysml::part" in h:
+            parts[m.group(1)] = h
+    used = set(re.findall(r"pub \w+: \[?(\w+)", lib)) | set(re.findall(r"specializes\((\w+)\)", lib))
+    orphans = [n for n, h in parts.items() if n not in used and "part(abstract)" not in h]
+    if len(orphans) > 1:
+        issues.append(f"part defs neither used as a part usage nor specialized (only one top-level context allowed): {', '.join(orphans)}")
+    missing = 0
+    for i, line in enumerate(lines):
+        if re.search(r"sysml::attr\(.*default\s*=", line):
+            j = i - 1
+            while j >= 0 and lines[j].strip().startswith("#["):
+                j -= 1
+            if not (j >= 0 and lines[j].strip().startswith("///") and ("Source" in lines[j] or "\"" in lines[j])):
+                missing += 1
+    if missing:
+        issues.append(f"{missing} attribute(s) with a default value lack a `/// Source: <path> (line N): \"quote\"` line directly above")
+    for m in re.finditer(r'rationale\("([^"]*)"\)', lib):
+        if "›" not in m.group(1):
+            issues.append(f"requirement rationale without a section path: {m.group(1)[:80]}")
+    return issues
 
 
 def _extract_rust(raw: str) -> str:
@@ -203,6 +260,15 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
 
+def _transcript(args, record: dict) -> None:
+    """Full-fidelity trace (prompts, every model response block, every tool result) for offline review."""
+    path = getattr(args, "transcript_path", None)
+    if path is None:
+        return
+    with Path(path).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
     import urllib.request
 
@@ -227,6 +293,10 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         }
         if not send_temperature:
             body.pop("temperature")
+        if getattr(args, "trace_thinking", False):
+            # ask adaptive-thinking models to return summarized reasoning so transcript.jsonl shows *why* each call was made
+            body.pop("temperature", None)
+            body["thinking"] = {"type": "adaptive", "display": "summarized"}
         data = None
         for attempt in range(4):
             req = urllib.request.Request(
@@ -272,19 +342,36 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         usage = data.get("usage") or {}
         print(f"[agent] Step {step}: {dt}s | usage={usage} | tools={[b['name'] for b in tool_uses]}", flush=True)
         log_ev({"step": step, "provider": "anthropic", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [b["name"] for b in tool_uses]})
+        _transcript(args, {"step": step, "kind": "response", "stop_reason": data.get("stop_reason"), "content": blocks, "usage": usage})
 
         messages.append({"role": "assistant", "content": blocks})
+        cut = data.get("stop_reason") == "max_tokens"
+        if cut:
+            log_ev({"step": step, "event": "max_tokens", "tool_uses": [b["name"] for b in tool_uses]})
+            print(f"[agent] Step {step}: hit max_tokens ({args.max_tokens}); asking the model to retry concisely.", flush=True)
+            note = (f"Your previous response hit the {args.max_tokens}-token output limit"
+                    + (" before any tool call" if not tool_uses else " and the tool call was cut off")
+                    + ". Do not draft the code in your reasoning: think briefly, then put the complete `src/lib.rs` "
+                      "directly into `write_and_test_model`.")
+            if not tool_uses:
+                messages.append({"role": "user", "content": note})
+                continue
         if not tool_uses:
             print("[agent] Model returned text without tool calls; stopping.", flush=True)
             break
 
         tool_results = []
         for b in tool_uses:
+            if cut:
+                # a tool call cut at max_tokens has a partial input: never execute it
+                tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "is_error": True, "content": note})
+                continue
             done, result = exec_tool(b["name"], b.get("input") or {})
             if done:
                 return
             tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "content": result})
         messages.append({"role": "user", "content": tool_results})
+        _transcript(args, {"step": step, "kind": "tool_results", "content": tool_results})
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -305,6 +392,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--loop-version", type=int, choices=(1, 2), default=2,
+                    help="1 = original loop; 2 = larger tool output + cut-handle notice, per-run docmem session, "
+                         "targeted next-fact guidance, quality bar in the prompt, rsysdsl check after cargo test, "
+                         "and one structural review before finish")
+    ap.add_argument("--trace-thinking", action="store_true",
+                    help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
 
@@ -313,7 +406,7 @@ def main(argv: list[str] | None = None) -> None:
     rsysdsl_trace = a.log_dir / "rsysdsl_trace.jsonl"
     agent_trace = a.log_dir / "agent_trace.jsonl"
 
-    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note)
+    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version)
     if a.dry_run:
         print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
         print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
@@ -346,12 +439,20 @@ def main(argv: list[str] | None = None) -> None:
         with agent_trace.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
+    review_state = {"done": False}
+    # unique per invocation: a rerun into the same log dir must not inherit "(already read)" marks
+    session_name = f"{a.log_dir.name}-{int(time.time())}"
+
     def exec_tool(name: str, fn_args: dict) -> tuple[bool, str]:
         if name == "run_docmem":
             env = dict(os.environ)
             env["DOCMEM_TRACE"] = "3"
             env["DOCMEM_TRACE_LOG"] = str(docmem_trace)
-            cmd = [str(docmem_bin)] + [str(x) for x in (fn_args.get("args") or [])]
+            dargs = [str(x) for x in (fn_args.get("args") or [])]
+            if a.loop_version >= 2 and dargs and dargs[0] in ("find", "read", "trace", "outline") and "--session" not in dargs:
+                # fresh handle/read-tracking session per run: no "(already read)" carry-over from earlier runs
+                dargs = [dargs[0], "--session", session_name] + dargs[1:]
+            cmd = [str(docmem_bin)] + dargs
             t0 = time.perf_counter()
             limit = float(os.environ.get("DOCMEM_TOOL_TIMEOUT", "120"))
             try:
@@ -365,7 +466,17 @@ def main(argv: list[str] | None = None) -> None:
             out = (proc.stdout or "") + ("\nSTDERR:\n" + proc.stderr if proc.stderr else "")
             log_ev({"tool": "run_docmem", "args": fn_args.get("args"), "rc": proc.returncode, "seconds": dt, "out_chars": len(out)})
             print(f"  [docmem] {' '.join(cmd[1:])} -> rc={proc.returncode} ({dt}s)", flush=True)
-            return False, out[:8000]
+            cap = 8000 if a.loop_version < 2 else int(os.environ.get("DOCMEM_TOOL_OUTPUT_CHARS", "24000"))
+            if len(out) <= cap:
+                return False, out
+            shown = out[:cap]
+            if a.loop_version >= 2:
+                wanted = [x for x in dargs if re.fullmatch(r"H\d+", x)]
+                full = set(re.findall(r"=== (H\d+) \[", shown[: shown.rfind("=== H")] if "=== H" in shown else ""))
+                cut = [h for h in wanted if h not in full]
+                shown += (f"\n\n[TRUNCATED at {cap} chars of {len(out)}. Not shown in full: {' '.join(cut) or 'tail of output'}. "
+                          "Re-read those handles in a separate call.]")
+            return False, shown
 
         if name == "write_and_test_model":
             code = _extract_rust(fn_args.get("rust_code", ""))
@@ -379,9 +490,28 @@ def main(argv: list[str] | None = None) -> None:
             out = (proc.stdout or "") + "\n" + (proc.stderr or "")
             log_ev({"tool": "write_and_test_model", "code_chars": len(code), "rc": proc.returncode, "seconds": dt, "tail": out[-2000:]})
             print(f"  [cargo test] rc={proc.returncode} ({dt}s, {len(code)}c)", flush=True)
-            return False, f"cargo test rc={proc.returncode}\n" + out[-4000:]
+            result = f"cargo test rc={proc.returncode}\n" + out[-4000:]
+            if a.loop_version >= 2:
+                rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
+                rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
+                        "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
+                t1 = time.perf_counter()
+                chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
+                log_ev({"tool": "rsysdsl_check", "rc": chk.returncode, "seconds": round(time.perf_counter() - t1, 2),
+                        "tail": (chk.stdout + chk.stderr)[-2000:]})
+                print(f"  [rsysdsl check] rc={chk.returncode}", flush=True)
+                result += f"\n\nrsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-3000:]
+            return False, result
 
         if name == "finish":
+            if a.loop_version >= 2 and not review_state["done"]:
+                review_state["done"] = True
+                issues = _structural_review(lib_rs.read_text(encoding="utf-8"))
+                log_ev({"tool": "structural_review", "issues": issues})
+                if issues:
+                    print(f"  [review] {len(issues)} issue(s); asking for one revision", flush=True)
+                    return False, ("Not finished yet. Structural review found:\n- " + "\n- ".join(issues) +
+                                   "\nFix these (keep cargo test and rsysdsl check passing), then call `finish` again.")
             summary = fn_args.get("summary", "")
             log_ev({"event": "finish", "summary": summary})
             print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
@@ -401,6 +531,9 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     try:
+        a.transcript_path = a.log_dir / "transcript.jsonl"
+        _transcript(a, {"step": 0, "kind": "prompts", "system": system_prompt, "user": user_prompt,
+                        "model": a.model, "max_steps": a.max_steps})
         if a.provider == "anthropic":
             _run_anthropic_loop(a, system_prompt, user_prompt, exec_tool, log_ev)
         else:

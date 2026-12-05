@@ -1,0 +1,90 @@
+numbers in KB: 259 | not literally in KB: 89
+  L  24          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L  81        15240 | /// Descent propulsion: the descent orbit shall have a pericynthion of 50000 ft (15240 m).
+  L  87        15240 | /// Source: Descent propulsion system › Requirements (line 7): "with a pericynthion of 50000 ft" (50000 ft = 1
+  L  88      15240.0 | #[sysml::attr(default = 15240.0, unit = "m")]
+  L  95      2804.16 | /// Service propulsion: spacecraft delta-v of 9200 ft/s (2804.16 m/s).
+  L  97          257 | #[sysml::rationale("Source: Apollo command and service module › Development history › Specifications (line 257
+  L 101          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Spacecraft d
+  L 101      2804.16 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Spacecraft d
+  L 102      2804.16 | #[sysml::attr(default = 2804.16, unit = "m/s")]
+  L 115          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 136          257 | /// Provenance: Rocketdyne J-2 (line 5); Descent propulsion system (line 3); Apollo command and service module
+  L 152      6.672e6 | /// Source: Rocketdyne F-1 › Design (line 23): "generating 1500000 lbf of thrust" (1500000 lbf = 6.672e6 N)
+  L 153      6.672e6 | #[sysml::attr(default = 6.672e6, unit = "N")]
+  L 163     1.0331e6 | #[sysml::attr(redefines = "thrust", default = 1.0331e6, unit = "N")]
+  L 168       1788.1 | /// Source: Rocketdyne J-2 (line 5): "a mass of approximately 3942 lb" (3942 lb = 1788.1 kg)
+  L 169       1788.1 | #[sysml::attr(redefines = "mass", default = 1788.1, unit = "kg")]
+  L 178          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 178      91188.5 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 179      91188.5 | #[sysml::attr(redefines = "thrust", default = 91188.5, unit = "N")]
+  L 181          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS Isp: 314
+  L 184          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Service Prop
+  L 184       2993.7 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Service Prop
+  L 185       2993.7 | #[sysml::attr(redefines = "mass", default = 2993.7, unit = "kg")]
+  L 194          161 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "DPS thrust: 10,125 lbf" (= 45038
+  L 194      45038.2 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "DPS thrust: 10,125 lbf" (= 45038
+  L 195      45038.2 | #[sysml::attr(redefines = "thrust", default = 45038.2, unit = "N")]
+  L 197          161 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "DPS specific impulse: 311 s"
+  L 200        178.7 | /// Source: Descent propulsion system (line 3): "It weighed 394 lb" (= 178.7 kg)
+  L 201        178.7 | #[sysml::attr(redefines = "mass", default = 178.7, unit = "kg")]
+  L 209      15568.8 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 95): "APS thrust: 3,500 lbf" (= 15568.8 
+  L 210      15568.8 | #[sysml::attr(default = 15568.8, unit = "N")]
+  L 228     11.72e-6 | #[sysml::attr(default = 11.72e-6, unit = "s")]
+  L 231      2.048e6 | #[sysml::attr(default = 2.048e6, unit = "Hz")]
+  L 261      3.336e7 | /// Source: Saturn V › Specifications (line 61): "It provided 7,500,000 lbf of thrust at sea level." (= 3.336e
+  L 262      3.336e7 | #[sysml::attr(default = 3.336e7, unit = "N")]
+  L 267     137438.4 | /// Source: Saturn V › Specifications (line 61): "had a dry mass of about 303000 lbs" (= 137438.4 kg)
+  L 268     137438.4 | #[sysml::attr(redefines = "dryMass", default = 137438.4, unit = "kg")]
+  L 270    2213985.0 | /// Source: Saturn V › Specifications (line 61): "had a total mass of 4881000 lbs" (fully fueled; = 2213985.0 
+  L 271    2213985.0 | #[sysml::attr(redefines = "fueledMass", default = 2213985.0, unit = "kg")]
+  L 287      4.448e6 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "1000000 lbf of thrust in a vacuum" (= 4.
+  L 288      4.448e6 | #[sysml::attr(default = 4.448e6, unit = "N")]
+  L 293      43091.3 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "had a dry mass of about 95000 lbs" (= 43
+  L 294      43091.3 | #[sysml::attr(redefines = "dryMass", default = 43091.3, unit = "kg")]
+  L 296     470375.0 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "it weighed 1037000 lbs" (fully fueled; =
+  L 297     470375.0 | #[sysml::attr(redefines = "fueledMass", default = 470375.0, unit = "kg")]
+  L 311    1.00085e6 | /// Source: Saturn V › Specifications › S-IVB third stage (line 107): "Its single J-2 engine produced 225000 l
+  L 312    1.00085e6 | #[sysml::attr(default = 1.00085e6, unit = "N")]
+  L 320      15240.7 | /// Source: Saturn V › Specifications › S-IVB third stage (line 107): "had a dry mass of about 33600 lbs" (= 1
+  L 321      15240.7 | #[sysml::attr(redefines = "dryMass", default = 15240.7, unit = "kg")]
+  L 323     120474.1 | /// Source: Saturn V › Specifications › S-IVB third stage (line 107): "when fully fueled, weighed about 265600
+  L 324     120474.1 | #[sysml::attr(redefines = "fueledMass", default = 120474.1, unit = "kg")]
+  L 355       110.64 | /// Source: Saturn V › Specifications (line 59): "the Saturn V stood 363 ft tall" (= 110.64 m)
+  L 356       110.64 | #[sysml::attr(default = 110.64, unit = "m")]
+  L 358        10.06 | /// Source: Saturn V › Specifications (line 59): "had a diameter of 33 ft at its base" (= 10.06 m)
+  L 359        10.06 | #[sysml::attr(default = 10.06, unit = "m")]
+  L 369          237 | /// Provenance: Apollo command and service module › Development history › Electrical power system (line 237)
+  L 373          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "two
+  L 373        147.9 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "two
+  L 374        147.9 | #[sysml::attr(default = 147.9, unit = "kg")]
+  L 378          257 | /// Provenance: Apollo command and service module › Development history › Specifications (line 257)
+  L 380          001 | #[sysml::satisfy(req = SpsDeltaVRequirement, id = "APOLLO-REQ-SPS-001")]
+  L 381          001 | #[sysml::satisfy(req = FuelCellMissionRuleRequirement, id = "APOLLO-REQ-EPS-001")]
+  L 390          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 393          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 396          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "two
+  L 401          257 | /// Provenance: Apollo command and service module › Development history › Specifications (line 257)
+  L 414          257 | /// Provenance: Apollo command and service module › Development history › Specifications (line 257)
+  L 428          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Mass: 54060 
+  L 428      24521.2 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Mass: 54060 
+  L 429      24521.2 | #[sysml::attr(default = 24521.2, unit = "kg")]
+  L 431          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Length: 24.8
+  L 431         7.56 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Length: 24.8
+  L 432         7.56 | #[sysml::attr(default = 7.56, unit = "m")]
+  L 434          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Diameter: 12
+  L 434         3.90 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Diameter: 12
+  L 435         3.90 | #[sysml::attr(default = 3.90, unit = "m")]
+  L 439          161 | /// Provenance: Apollo Lunar Module › Specifications › Descent stage (line 161)
+  L 441          001 | #[sysml::satisfy(req = DpsPericynthionRequirement, id = "APOLLO-REQ-DPS-001")]
+  L 446          161 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "DPS propellant mass: 18,000 lb s
+  L 446       8164.7 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "DPS propellant mass: 18,000 lb s
+  L 447       8164.7 | #[sysml::attr(default = 8164.7, unit = "kg")]
+  L 449          161 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "stored in four 67.3 ft3 propella
+  L 452          161 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "Mass including propellant: 22,78
+  L 452      10334.2 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 161): "Mass including propellant: 22,78
+  L 453      10334.2 | #[sysml::attr(default = 10334.2, unit = "kg")]
+  L 469       2351.8 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 95): "APS propellant mass: 5,187 lb" (= 
+  L 470       2351.8 | #[sysml::attr(default = 2351.8, unit = "kg")]
+  L 472       4672.0 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 95): "Mass, gross: 10300 lb" (= 4672.0 k
+  L 473       4672.0 | #[sysml::attr(default = 4672.0, unit = "kg")]
