@@ -1,0 +1,61 @@
+[setup] Scaffolding api_apollo at /home/user/work/models/api_apollo...
+created api-apollo at /home/user/work/models/api_apollo
+{"ok":true,"package":"api-apollo","crate_name":"api_apollo","dir":"/home/user/work/models/api_apollo","sysml_packages":["ApiApolloTypes","ApiApolloRequirements","ApiApolloSubsystems","ApiApolloContext"],"files":["/home/user/work/models/api_apollo/Cargo.toml","/home/user/work/models/api_apollo/src/lib.rs","/home/user/work/models/api_apollo/src/bin/emit.rs"],"workspace_member":null,"next_steps":["cargo test --manifest-path /home/user/work/models/api_apollo/Cargo.toml","cargo run -q --manifest-path /home/user/work/models/api_apollo/Cargo.toml --bin emit-api-apollo -- -o /home/user/work/models/api_apollo/target/api_apollo.sysml --omit-std","rsysdsl audit --files /home/user/work/models/api_apollo/target/api_apollo.sysml --stdlib --strict --pretty","rsysdsl lint --files /home/user/work/models/api_apollo/target/api_apollo.sysml --strict --format markdown"]}
+[agent] Step 1/40: calling Anthropic claude-haiku-5-5...
+  [retry] model rejects temperature; retrying without it
+[agent] Step 1: 2.21s | usage={'input_tokens': 7518, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 453, 'output_tokens_details': {'thinking_tokens': 35}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem', 'run_docmem', 'run_docmem']
+  [docmem] find --db /home/user/work/apollo/kb --scope apollo_11_13 Saturn V stage engines thrust -> rc=0 (1.3s)
+  [docmem] find --db /home/user/work/apollo/kb --scope apollo_11_13 Lunar Module descent propulsion -> rc=0 (1.24s)
+  [docmem] find --db /home/user/work/apollo/kb --scope apollo_11_13 service module fuel cells oxygen tanks -> rc=0 (1.29s)
+  [docmem] find --db /home/user/work/apollo/kb --scope apollo_11_13 Apollo Guidance Computer -> rc=0 (1.26s)
+[agent] Step 2/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 2: 1.27s | usage={'input_tokens': 10951, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 271, 'output_tokens_details': {'thinking_tokens': 0}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem', 'run_docmem']
+  [docmem] read --db /home/user/work/apollo/kb H9 H12 H10 H11 H13 H14 -> rc=0 (3.32s)
+  [docmem] read --db /home/user/work/apollo/kb H17 H18 H19 H21 H22 -> rc=0 (1.93s)
+  [docmem] read --db /home/user/work/apollo/kb H25 H28 H30 H34 H37 -> rc=0 (2.22s)
+[agent] Step 3/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 3: 2.74s | usage={'input_tokens': 20246, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 549, 'output_tokens_details': {'thinking_tokens': 349}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem']
+  [docmem] read --db /home/user/work/apollo/kb H10 H15 H19 H21 -> rc=0 (1.81s)
+  [docmem] read --db /home/user/work/apollo/kb H37 H33 H29 -> rc=0 (1.51s)
+[agent] Step 4/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 4: 2.46s | usage={'input_tokens': 26621, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 427, 'output_tokens_details': {'thinking_tokens': 229}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem']
+  [docmem] read --db /home/user/work/apollo/kb H19 H21 -> rc=0 (0.99s)
+  [docmem] read --db /home/user/work/apollo/kb H14 -> rc=0 (0.88s)
+[agent] Step 5/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 5: 128.9s | usage={'input_tokens': 30832, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 30101, 'output_tokens_details': {'thinking_tokens': 29565}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] note --db /home/user/work/apollo/kb S-IC: 5 F-1, 7.5e6 lbf SL thrust, burn ~150 s, fueled 4881000 lb, dry ~303000 lb (H9); S-II: 5 J-2, 1e6 lbf vacuum, burn 395 s, fueled 1037000 lb, dry 95000 lb (H12); S-IVB: 1 J-2, burn ~2.5 min (H14); F-1 1.5e6 lbf per engine (H10); DPS 10125 lbf, 311 s, 18000 lb propellant, 394 lb engine (H18/H19); LM descent stage 22783 lb; LM ascent 4740 lb dry, 10300 lb gross, APS 3500 lbf, 311 s, 5187 lb prop, 16 RCS thrusters, crew 2 (H21); CSM 54060 lb, SPS 20500 lbf, 314 s, 40590 lb prop, 9200 ft/s, 3x 1.4 kW 30 V fuel cells (H30); EPS 2 O2 tanks 326 lb each, 2 H2 tanks 29 lb each, third O2 tank added after Apollo 13 (H25/H29); AGC Block II ~2800 ICs, 16-bit word (H37/H34) -> rc=0 (0.15s)
+[agent] Step 6/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 6: 29.44s | usage={'input_tokens': 61403, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 9606, 'output_tokens_details': {'thinking_tokens': 8}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_and_test_model']
+  [cargo test] rc=101 (49.29s, 20919c)
+[agent] Step 7/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 7: 42.03s | usage={'input_tokens': 73004, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 13201, 'output_tokens_details': {'thinking_tokens': 2889}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_and_test_model']
+  [cargo test] rc=101 (6.11s, 22446c)
+[agent] Step 8/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 8: 32.72s | usage={'input_tokens': 87872, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 10836, 'output_tokens_details': {'thinking_tokens': 862}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_and_test_model']
+  [cargo test] rc=0 (4.96s, 21675c)
+[agent] Step 9/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 9: 4.89s | usage={'input_tokens': 99182, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 1098, 'output_tokens_details': {'thinking_tokens': 0}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+
+=== MODELING AGENT FINISHED ===
+Built the api_apollo model (Apollo 11 and Apollo 13 shared hardware only) in /home/user/work/models/api_apollo/src/lib.rs. cargo test returns rc=0: 4/4 tests pass, OMG audit has 0 errors and 0 warnings, and lint is clean.
+
+Structure (about 20 parts):
+- Types: abstract ApolloChannel interface; PowerLink, CommandLink and PropellantLink interfaces specializing it; power, command and propellant ports and items.
+- Requirements: AP-REQ-LM-001 (descent pericynthion <= 15240 m, from 50000 ft, evidence measured) and AP-REQ-AGC-001 (program-alarm limit left as tbd_value).
+- Saturn V: S-IC (5 F-1, 33.36 MN sea-level, 150 s, 2213985 kg fueled), S-II (5 J-2, 4.45 MN vacuum, 395 s), S-IVB (1 J-2, 150 s), instrument unit (tbd), with abstract LaunchStage parent.
+- CSM: CM with the CM AGC; service module with SPS (91.19 kN, 314 s, 18411 kg propellant), EPS (3 fuel cells, 1.4 kW each, 30 V) and reactant tanks (2 O2 at 147.9 kg, 2 H2 at 13.2 kg).
+- LM: descent stage with DPS (45.04 kN, 311 s, 8165 kg propellant), ascent stage with APS (15.57 kN, 311 s, 2353 kg propellant, 2 crew, 16 RCS thrusters) and the LM AGC. Abstract PropulsionUnit parent for SPS, DPS and APS.
+- AGC: Block II IC count 2800 and 16-bit word, satisfying AP-REQ-AGC-001.
+- Context: ApiApolloSystem composing saturn_v, csm and lm.
+
+Gaps and notes:
+- The per-engine J-2 thrust is a tbd_value because the sources give only stage totals.
+- The instrument unit is an open tbd.
+- The AGC alarm limit is a tbd_value.
+- The DPS throttle range conflicts between sources (1050–10125 lbf versus 10–60% of full thrust), so I did not model a minimum thrust.
+- The pericynthion requirement treats the 50000 ft design value as an upper bound; this is an interpretation.
+- The model has no context-level connect statements. Cross-vehicle links were not stated in the verified sources, so the interfaces are defined but unused.
+- Unit conversions from lbf, lb and ft/s are noted in the doc comments. Only Apollo 11 and Apollo 13 facts were used, and no excluded variants are mentioned.
+- Attribute values are plain defaults on the concrete parts. Abstract parents carry no attributes, since shared attributes caused OMG audit redefinition errors.
+[logs] docmem=/home/user/work/runs/api_apollo/docmem_trace.jsonl | rsysdsl=/home/user/work/runs/api_apollo/rsysdsl_trace.jsonl | agent=/home/user/work/runs/api_apollo/agent_trace.jsonl
+EXIT 0

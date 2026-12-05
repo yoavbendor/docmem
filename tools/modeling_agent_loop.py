@@ -212,6 +212,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
     base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
     url = f"{base}/v1/messages"
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
+    send_temperature = True
 
     for step in range(1, args.max_steps + 1):
         print(f"[agent] Step {step}/{args.max_steps}: calling Anthropic {args.model}...", flush=True)
@@ -224,6 +225,8 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             "tools": TOOLS_ANTHROPIC,
             "messages": messages,
         }
+        if not send_temperature:
+            body.pop("temperature")
         data = None
         for attempt in range(4):
             req = urllib.request.Request(
@@ -240,11 +243,25 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                     data = json.load(r)
                 break
             except Exception as exc:
+                err_body = ""
+                if hasattr(exc, "read"):
+                    try:
+                        err_body = exc.read().decode("utf-8", "replace")
+                    except Exception:
+                        err_body = ""
+                # Newer models (e.g. claude-haiku-5-5) reject `temperature`; drop it and retry once.
+                if "temperature" in err_body and "temperature" in body:
+                    print("  [retry] model rejects temperature; retrying without it", flush=True)
+                    body.pop("temperature")
+                    send_temperature = False
+                    continue
                 if "529" in str(exc) or "503" in str(exc) or "429" in str(exc):
                     wait = 5 * (attempt + 1)
                     print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
                     time.sleep(wait)
                 else:
+                    if err_body:
+                        print(f"  [error] {exc}: {err_body[:500]}", flush=True)
                     raise
         if data is None:
             raise SystemExit("modeling_agent_loop: exhausted retries")
