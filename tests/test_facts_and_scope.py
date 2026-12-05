@@ -215,6 +215,19 @@ def test_quote_and_number_verification_guards():
     assert len(recovered["facts"]) == 1
     assert recovered["facts"][0]["subject"] == "Eagle"
 
+    # Gemma 4 E2B style: one wrapper per fact, then bare fact objects with stray `]}` (seen on the
+    # Saturn V S-IC section); every complete fact must survive, truncated tails are dropped.
+    multi = (
+        '{"facts": [{"kind": "part", "subject": "S-IC", "claim": "a", "fields": {}, "evidence_quote": "q1"}]}\n'
+        '{"facts": [{"kind": "connection", "subject": "skirt", "claim": "b", "fields": {"to": "S-II"}, "evidence_quote": "q2"}]}\n'
+        '{"kind": "part", "subject": "fuel tank", "claim": "c", "fields": {"shape": "cylindrical"}, "evidence_quote": "q3"}]}\n'
+        '{"kind": "attribute", "subject": "skin", "claim": "d", "fields": {}, "evidence_quote": "q4"}]}\n'
+        '{"kind": "part", "subject": "thrust structure", "claim": "e", "fields": {"x": "trunc'
+    )
+    recovered = facts._parse_json_response(multi)
+    assert [f["subject"] for f in recovered["facts"]] == ["S-IC", "skirt", "fuel tank", "skin"]
+    assert recovered["facts"][1]["fields"] == {"to": "S-II"}
+
 
 class FakeChat:
     """Deterministic fake LLM returning a mix of valid facts, a hallucinated quote, and a hallucinated number."""
@@ -344,3 +357,14 @@ def test_next_fact_verification_cursor_dedup_export_and_trace(tmp_path, monkeypa
         assert "facts.emit" in events
     finally:
         trace_log.configure(trace_level=0)
+
+
+def test_designator_numbers_resolved_from_title_context():
+    text = "The command module Columbia carried the crew while Eagle landed."
+    # "Apollo 11" is a designator from the document title, not a claimed measurement
+    assert facts.verify_numbers_in_text({"parent": "Apollo 11"}, text, "Apollo 11 Apollo 11 › Mission")[0]
+    # without context (old behaviour) or with a different title it is still rejected
+    assert not facts.verify_numbers_in_text({"parent": "Apollo 11"}, text)[0]
+    assert not facts.verify_numbers_in_text({"parent": "Apollo 12"}, text, "Apollo 11 Apollo 11 › Mission")[0]
+    # measured values are never resolved from the title
+    assert not facts.verify_numbers_in_text({"value": 11, "unit": "kg"}, text, "Apollo 11")[0]
