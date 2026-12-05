@@ -353,7 +353,14 @@ def main(argv: list[str] | None = None) -> None:
             env["DOCMEM_TRACE_LOG"] = str(docmem_trace)
             cmd = [str(docmem_bin)] + [str(x) for x in (fn_args.get("args") or [])]
             t0 = time.perf_counter()
-            proc = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=120)
+            limit = float(os.environ.get("DOCMEM_TOOL_TIMEOUT", "120"))
+            try:
+                proc = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=limit)
+            except subprocess.TimeoutExpired:
+                dt = round(time.perf_counter() - t0, 2)
+                log_ev({"tool": "run_docmem", "args": fn_args.get("args"), "rc": "timeout", "seconds": dt, "out_chars": 0})
+                print(f"  [docmem] {' '.join(cmd[1:])} -> TIMEOUT after {limit:.0f}s", flush=True)
+                return False, f"ERROR: docmem command timed out after {limit:.0f}s (no output). Use find/read instead."
             dt = round(time.perf_counter() - t0, 2)
             out = (proc.stdout or "") + ("\nSTDERR:\n" + proc.stderr if proc.stderr else "")
             log_ev({"tool": "run_docmem", "args": fn_args.get("args"), "rc": proc.returncode, "seconds": dt, "out_chars": len(out)})

@@ -97,6 +97,39 @@ Verifier-invisible issues:
 2. Field mis-pairing: none found. Multi-number facts use explicit per-field units (`mass`/`unit_mass`, `pressure`/`unit_pressure`).
 3. Excluded missions inside allowed docs: still extracted (12 facts mention Apollo 9–17 hardware), but 11 of 12 carry a specific `scope_tag` ("Apollo 15–17", "Apollo 14 onward", "Apollo 12") instead of `common`. One battery spec stayed `common`. So recommendation 4 can key off `scope_tag` for Haiku output.
 
+## Haiku 5.5 as model builder + default local Gemma 4 E2B as docmem's LLM (page subset)
+Reading of the request: Haiku 5.5 (API) drives `modeling_agent_loop.py` and writes the rsysdsl model; docmem's LLM (`next-fact` extractor) is the default local Gemma 4 E2B, not the API. rsysdsl itself has no LLM in this loop. For speed the scope was cut to 4 pages per domain:
+- `apollo_subset`: Saturn V, Apollo Lunar Module, Apollo command and service module, Apollo 13 (99 sections). No AGC, F-1 or J-2 pages.
+- `type_vii_subset`: Type VII submarine, G7e torpedo, Submarine snorkel, 8.8 cm SK C/35 (28 sections). No G7a, U-96 or U-47 pages.
+Goals and exclusion notes were unchanged from the full runs.
+
+Setup: llama-cpp-python 0.3.38, `gemma-4-E2B-it-Q4_K_M.gguf` served warm on 127.0.0.1:8001 (`llama_cpp.server --n_ctx 16384 --n_threads 4 --logits_all false`; without `--logits_all false` it tries to allocate 16 GiB). `DOCMEM_API_BASE` unset, so docmem auto-detects the loopback Gemma.
+
+Because a live Gemma `next-fact` call is slow, Gemma first mined the subset's spec sections (4 Apollo, 6 U-boat, the same sections as the Gemma rows above) with `harness/gemma_extract.py`. The verified facts were passed to the loop as `--seed-facts` (U-boat: all 68; Apollo: the 59 quantitative facts, to fit the loop's 12000-char seed cap). `next-fact` stayed available to Haiku on Gemma. The loop now takes `DOCMEM_TOOL_TIMEOUT` (set to 600 s here; default 120 s) and returns a timeout message to the model instead of crashing. A single live `docmem next-fact --scope type_vii_subset --batch 3` on the warm Gemma took **132 s**, over the old 120 s limit.
+
+| | Apollo: local Haiku (full) | Apollo: API Haiku (full) | **Apollo: Haiku + Gemma (subset)** | U-boat: local Haiku (full) | U-boat: API Haiku (full) | **U-boat: Haiku + Gemma (subset)** |
+|---|---|---|---|---|---|---|
+| Gemma pre-mining | — | — | 97 verified / 1 rejected, 20.5 min | — | — | 68 verified / 2 rejected, 14.5 min |
+| `cargo test` + `rsysdsl check` | PASS | PASS | PASS (lint) | PASS | PASS | PASS (lint) |
+| loop steps / `write_and_test_model` (rc≠0) | — | 9 / 3 (2) | 11 / 3 (2: compile errors, then OMG audit) | — | 9 / 1 (0) | 9 / 2 (1: audit test) |
+| parts / reqs / interface defs | 22 / 3 / 1+7 TBD | 22 / 2 / 3+1 | 10 / 3 / 2 | 16 / 3 / 4 | 10 / 3 / 2 | 10 / 2 / 1 |
+| TBDs | 9 | 3 | 2 (AGC cycle time: AGC page not in subset) | 5 | 5 | 6 (incl. G7a range: G7a page not in subset) |
+| numbers not literally in KB | 94, conversions | 48, conversions | 40, all conversions (all checked) | 44, conversions | 20, conversions | 25, all conversions (all checked) |
+| fabricated numbers / excluded mentions | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| attribution slips | none | none | none found (checked S-IVB 225000 lbf, heat shield 3000 lb, DPS 10–60% throttle) | 2 | 2 | 1–2 (2800 bhp still on one `DieselEngine`, now with 3200 bhp noted as the alternative; saddle-tank "range" is the *added* range) |
+| docmem calls | 12–14 | 12 | 16 (9 find, 7 read), 0 `next-fact` | 12–14 | 16 | 16 (9 find, 7 read), 0 `next-fact` |
+| Haiku wall time | 6.5 min | ~5.4 min | ~4.0 min (161 s LLM + 79 s tools) | 6.1 min | ~3.6 min | ~3.9 min (137 s LLM + 98 s tools) |
+| tokens in / out | — | 418k / 67k | 438k / 44k | — | 253k / 30k | 369k / 35k |
+| Haiku cost (list price) | — | ~$0.075 | ~$0.066 | — | ~$0.040 | ~$0.055 |
+
+Findings:
+1. Haiku again **never called `next-fact`**, even with a working Gemma behind it. Gemma's only effect is the seed block. About half of the distinct numbers in the models' doc comments also appear in the seed (Apollo 21/47, U-boat 21/42), but Haiku still ran the same `find`/`read` pattern (16 calls) and re-read the sources. The seed did not reduce lookups.
+2. Quality matches the full runs: both models pass, 0 fabricated numbers, 0 excluded mentions, and every conversion is correct. The smaller page set shows up as honest TBDs, not invented values.
+3. Apollo is smaller (10 parts vs 22) because the subset drops the F-1, J-2 and AGC pages.
+4. Cost is dominated by Gemma time on CPU (35 min for 10 sections). The Haiku part is about 4 minutes and under $0.07 per model. A live Gemma `next-fact` (132 s for 3 facts) would not fit the loop's old 120 s timeout.
+
+Artifacts: `baseline_haiku_builder_gemma_docmem/{apollo,uboat}/` (lib.rs, summary, traces, `seed_facts.json`, `gemma_extract.json.gz`, `gemma_paths.txt`), run scripts, `live_next_fact_uboat.txt`.
+
 ## Recommendations
 1. Use grammar/JSON-schema-constrained output (llama.cpp `response_format`/grammar) for local Gemma.
 2. Prefix each window with the leaf section heading and penalise subject == doc title when the section is deeper.
@@ -104,7 +137,7 @@ Verifier-invisible issues:
 4. Tag `scope_tag` from excluded-title mentions in the evidence sentence; drop or flag those facts.
 5. In `modeling_agent_loop.py`, verify with `rsysdsl check` (traced) instead of bare `cargo test`; default `--rsysdsl-repo` from env/sibling instead of `/home/antigravity/...`.
 6. Keep wikitables (render as `key: value` lines) in scan-mediawiki.
-7. Nudge agents toward `next-fact` (or seed facts): neither API run used it, even with a working extractor configured.
+7. Nudge agents toward `next-fact` (or seed facts): none of the four API runs used it, even with a working extractor (API Haiku or local Gemma) configured. Seeded facts did not reduce `find`/`read` calls either.
 8. Attribute class-vs-variant: have the agent cite the subclass sentence for per-variant values (both Haiku variants slipped here on U-boat).
 
 Artifacts: see this directory (`baseline_local_haiku/`, `baseline_api_haiku/`, `gemma_*_rescored.json.gz`, `haiku_*_extract_rescored.json.gz`, `harness/`). HANDOVER.md explains how to continue.

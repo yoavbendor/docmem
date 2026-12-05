@@ -1,0 +1,11 @@
+cd /home/user/docmem; W=/home/user/work
+export PATH=/home/user/rsysdsl/target/release:$PATH
+unset DOCMEM_API_BASE DOCMEM_MODEL DOCMEM_API_KEY
+ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY" DOCMEM_TOOL_TIMEOUT=600 \
+.venv/bin/python tools/modeling_agent_loop.py --provider anthropic --api-base https://api.anthropic.com \
+  --model claude-haiku-5-5 --max-steps 40 --seed-facts $W/gemma_subset/apollo_seed.json \
+  --kb $W/apollo/kb --scope apollo_subset --crate-dir $W/models/gemma_apollo --crate-name gemma_apollo \
+  --rsysdsl-repo /home/user/rsysdsl --log-dir $W/runs/gemma_apollo \
+  --goal "Model ONLY the Apollo 11 and Apollo 13 missions with their shared hardware: Saturn V (S-IC, S-II, S-IVB stages; F-1 and J-2 engines; Instrument Unit), CSM (command module, service module incl. service propulsion and electrical power / fuel cells / oxygen tanks), Lunar Module (descent stage with descent propulsion system, ascent stage), Apollo Guidance Computer. Include key quantitative attributes from the KB, the main interfaces, and a few requirements actually stated in the sources, with TBD where no number is given. Aim for roughly 10-20 parts." \
+  --exclude-note "Exclude Apollo 1, 8, 10, 12, 14, 15, 16, 17." > $W/runs/gemma_apollo/console.log 2>&1
+echo EXIT $? >> $W/runs/gemma_apollo/console.log

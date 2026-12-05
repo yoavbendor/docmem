@@ -1,0 +1,26 @@
+numbers in KB: 113 | not literally in KB: 25
+  L  59       3.0867 | /// (6 kn = 3.0867 m/s, using 1 kn = 0.514444 m/s.)
+  L  59     0.514444 | /// (6 kn = 3.0867 m/s, using 1 kn = 0.514444 m/s.)
+  L  66       3.0867 | #[sysml::attr(default = 3.0867, unit = "m/s")]
+  L 106          001 | #[sysml::satisfy(req = DivingDepthLimit, id = "UBOAT-DEPTH-001")]
+  L 110       0.0185 | #[sysml::attr(default = 0.0185, unit = "m")]
+  L 125     517000.0 | #[sysml::attr(default = 517000.0, unit = "kg")]
+  L 131      2.088e6 | /// MAN M6V40/46 2800 bhp = 2.088e6 W (1 bhp = 745.7 W); Germaniawerft F46 3200 bhp = 2.386e6 W (alternative).
+  L 131        745.7 | /// MAN M6V40/46 2800 bhp = 2.088e6 W (1 bhp = 745.7 W); Germaniawerft F46 3200 bhp = 2.386e6 W (alternative).
+  L 131      2.386e6 | /// MAN M6V40/46 2800 bhp = 2.088e6 W (1 bhp = 745.7 W); Germaniawerft F46 3200 bhp = 2.386e6 W (alternative).
+  L 136    2088000.0 | #[sysml::attr(default = 2088000.0, unit = "W")]
+  L 138       8.7456 | /// Top speed of MAN-powered Type VIIC boats (17 kn = 8.7456 m/s).
+  L 139       8.7456 | #[sysml::attr(default = 8.7456, unit = "m/s")]
+  L 160          001 | #[sysml::satisfy(req = SnorkelSpeedLimit, id = "UBOAT-SNORKEL-001")]
+  L 183        0.533 | #[sysml::attr(default = 0.533, unit = "m")]
+  L 193       0.5334 | #[sysml::attr(default = 0.5334, unit = "m")]
+  L 202      60000.0 | #[sysml::attr(default = 60000.0, unit = "W")]
+  L 207      15.4333 | /// G7e(TII) speed 30 kn = 15.4333 m/s.
+  L 208      15.4333 | #[sysml::attr(default = 15.4333, unit = "m/s")]
+  L 238        0.088 | #[sysml::attr(default = 0.088, unit = "m")]
+  L 257      40000.0 | #[sysml::attr(default = 40000.0, unit = "kg")]
+  L 259       4.63e6 | /// Range 2500 nmi = 4.63e6 m (1 nmi = 1852 m).
+  L 259         1852 | /// Range 2500 nmi = 4.63e6 m (1 nmi = 1852 m).
+  L 260    4630000.0 | #[sysml::attr(default = 4630000.0, unit = "m")]
+  L 262       5.1444 | /// Reference speed for the stated range: 10 kn = 5.1444 m/s.
+  L 263       5.1444 | #[sysml::attr(default = 5.1444, unit = "m/s")]
