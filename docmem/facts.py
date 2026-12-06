@@ -863,6 +863,57 @@ def export_kg_json(db: Path, scope_name: str, out_path: Path) -> dict:
 # ---------------------------------------------------------------- CLI entry points
 
 
+async def scope_sections(kb, scope_name: str) -> list[dict]:
+    """Every section of a scope, in document + offset order, with its verified passage text.
+
+    Zero LLM. Each entry: ``{"path", "doc_title", "line", "text", "passages": [{"line", "text"}]}``.
+    Sections whose passages cannot be read back (changed or unavailable sources) are left out."""
+    scope = load_scope(kb.root, scope_name)
+    doc_list = scope.get("documents") or []
+    doc_ids = [d["doc_id"] for d in doc_list]
+    doc_title_by_id = {d["doc_id"]: d["title"] for d in doc_list}
+    doc_order = {d["doc_id"]: idx for idx, d in enumerate(doc_list)}
+    sec_edges = kb.edges(rels=["doc"], dst=doc_ids) if doc_ids else []
+    sec_to_doc = {str(s): str(f) for s, f, _, _ in sec_edges}
+    sec_ids = sorted(sec_to_doc)
+    sec_nodes = {str(n["id"]): store.node_props(n) for n in await kb.get_nodes(sec_ids)} if sec_ids else {}
+    ordered = sorted(
+        sec_ids,
+        key=lambda sid: (doc_order.get(sec_to_doc.get(sid, ""), 10_000), int(sec_nodes.get(sid, {}).get("offset") or 0)),
+    )
+    out: list[dict] = []
+    for sid in ordered:
+        sec = sec_nodes.get(sid, {})
+        sec_path = str(sec.get("path") or "")
+        doc_title = doc_title_by_id.get(sec_to_doc.get(sid, ""), sec_path.split(" › ")[0] if sec_path else "")
+        pids = [str(p) for p, _, _, _ in kb.edges(rels=["section"], dst=[sid], src_type="DocPassage")]
+        if not pids:
+            continue
+        p_nodes = sorted((store.node_props(n) for n in await kb.get_nodes(pids)), key=lambda n: int(n.get("offset") or 0))
+        passages = []
+        for pn in p_nodes:
+            text, status = sources.read_span(
+                str(pn.get("name") or ""),
+                int(pn.get("offset") or 0),
+                int(pn.get("length") or 0),
+                pn.get("sha256") or None,
+                extractor=pn.get("extractor") or None,
+                doc_sha256=pn.get("doc_sha256") or None,
+                title=doc_title or None,
+            )
+            if status == "ok" and text.strip():
+                passages.append({"line": int(pn.get("line") or 0), "text": text})
+        if passages:
+            out.append({
+                "path": sec_path,
+                "doc_title": doc_title,
+                "line": passages[0]["line"],
+                "text": "\n".join(p["text"] for p in passages),
+                "passages": passages,
+            })
+    return out
+
+
 def scope_main(argv=None) -> None:
     ap = argparse.ArgumentParser(
         prog="docmem scope",
@@ -888,6 +939,9 @@ def scope_main(argv=None) -> None:
 
     sub.add_parser("list", help="list saved scopes in this KB")
 
+    ss = sub.add_parser("sections", help="every section of a scope with its verified text (JSON, zero LLM)")
+    ss.add_argument("name")
+
     dl = sub.add_parser("delete", help="delete a saved scope and its fact cursor")
     dl.add_argument("name")
 
@@ -899,6 +953,12 @@ def scope_main(argv=None) -> None:
         return
     if a.cmd == "show":
         print(json.dumps(load_scope(a.db, a.name), ensure_ascii=False, indent=2))
+        return
+    if a.cmd == "sections":
+        store.configure(a.db)
+        sources.enable_disk_cache(a.db)
+        secs = asyncio.run(scope_sections(store.kb_(), a.name))
+        print(json.dumps({"scope": a.name, "sections": secs}, ensure_ascii=False, indent=2))
         return
     if a.cmd == "delete":
         removed = []

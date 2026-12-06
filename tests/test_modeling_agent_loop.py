@@ -50,3 +50,35 @@ def test_v3_tools_and_prompt():
     prompt = loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None)
     assert "Skeleton phase" in prompt and "write_and_test_model" not in prompt
     assert "write_and_test_model" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 2, None)
+
+
+def test_relevant_sections_drop_excluded_and_numberless():
+    secs = [
+        {"path": "U-boat › Walter turbine", "text": "speed 25 kn", "passages": [{"line": 1, "text": "speed 25 kn"}]},
+        {"path": "Type VII submarine › Design", "text": "769 t", "passages": [{"line": 9, "text": "769 t"}]},
+        {"path": "Type VII submarine › Legacy", "text": "no numbers", "passages": [{"line": 3, "text": "no numbers"}]},
+    ]
+    keep = loop._relevant_sections(secs, "Exclude Type II, Walter.")
+    assert [s["path"] for s in keep] == ["Type VII submarine › Design"]
+
+
+def test_unseen_sections_and_batch():
+    secs = [
+        {"path": "A › x", "text": "a 1", "passages": [{"line": 2, "text": "The boat displaced 769 t at the surface."}]},
+        {"path": "A › y", "text": "b 2", "passages": [{"line": 5, "text": "Range was 8,500 nmi at 10 kn."}]},
+        {"path": "A › z", "text": "c 3", "passages": [{"line": 7, "text": "Crew of 44 to 52 men."}]},
+    ]
+    unseen = loop._unseen_sections(secs, {"A › x"}, "... range was 8,500 nmi at 10 kn. ...")
+    assert [s["path"] for s in unseen] == ["A › z"]
+    shown, text = loop._coverage_batch(secs, max_chars=60)
+    assert [s["path"] for s in shown] == ["A › x"]
+    assert "(line 2) The boat displaced" in text
+
+
+def test_rank_sections_puts_goal_matches_first():
+    secs = [
+        {"path": "U-boat › In film", "text": "A 1981 film about a boat.", "passages": []},
+        {"path": "Type VII submarine › Snorkel", "text": "The snorkel allowed diesels to run at 6 kn submerged.", "passages": []},
+    ]
+    ranked = loop._rank_sections(secs, "Model the snorkel and diesels of the Type VII boat")
+    assert ranked[0]["path"] == "Type VII submarine › Snorkel"

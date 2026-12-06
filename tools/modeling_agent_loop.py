@@ -138,6 +138,83 @@ def _grounding_issues(code: str, seen_paths: set[str], read_text: str) -> list[s
     return list(dict.fromkeys(issues))
 
 
+def _exclude_terms(exclude_note: str) -> list[str]:
+    """Distinctive terms of an exclusion note ("Exclude Type II, Type IX, Walter.") for path filtering."""
+    body = re.sub(r"(?i)^\s*exclude\s*", "", exclude_note or "")
+    return [t for t in (x.strip(" .;").lower() for x in re.split(r"[,;/]| and ", body)) if len(t) >= 4]
+
+
+def _relevant_sections(sections: list[dict], exclude_note: str) -> list[dict]:
+    """Sections worth a modeller's look: they state a number, and their path names no excluded topic."""
+    terms = _exclude_terms(exclude_note)
+    keep = []
+    for sec in sections:
+        path = str(sec.get("path") or "").lower()
+        if not re.search(r"\d", sec.get("text") or ""):
+            continue
+        if any(re.search(r"(?<![\w])" + re.escape(t) + r"(?![\w])", path) for t in terms):
+            continue
+        keep.append(sec)
+    return keep
+
+
+_GOAL_STOP = set(
+    "model with the and for from where sources them their each include key quantitative attributes main interfaces "
+    "requirements actually stated given number note lost table roughly parts also two concrete instances shared "
+    "definitions specializing subclass reusing common hardware specific facts articles focus variant distinguish only "
+    "missions mission reuse same incl that this those these into than when what which".split())
+_UNIT_NUM = re.compile(r"\d+(?:[.,]\d+)?\s*(?:kn|knots|t|tons|tonnes|m|mm|cm|km|kg|lb|lbf|hp|kw|ps|bhp|nmi|ft|feet|s|"
+                       r"metres|meters|°|%|psi|kpa|mph|km/h|n)\b")
+
+
+def _goal_terms(goal: str) -> list[str]:
+    toks = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-/.]*[A-Za-z0-9]", goal or "")
+    return sorted({t.lower() for t in toks if t.lower() not in _GOAL_STOP and (len(t) >= 4 or re.search(r"\d", t))})
+
+
+def _rank_sections(sections: list[dict], goal: str) -> list[dict]:
+    """Most goal-relevant first: goal terms in the path and text (rarer terms weigh more), plus stated measurements."""
+    import math
+
+    terms = _goal_terms(goal)
+    texts = [(str(s.get("path") or "").lower(), (s.get("text") or "").lower()) for s in sections]
+    n = max(len(texts), 1)
+    idf = {t: math.log(1 + n / (1 + sum(1 for p, x in texts if t in x or t in p))) for t in terms}
+    scored = []
+    for sec, (p, x) in zip(sections, texts):
+        score = sum(idf[t] for t in terms if t in x) + 2 * sum(idf[t] for t in terms if t in p)
+        score += 0.5 * min(len(_UNIT_NUM.findall(x)), 10)
+        scored.append((score, sec))
+    return [sec for _, sec in sorted(scored, key=lambda st: -st[0])]
+
+
+def _unseen_sections(sections: list[dict], seen_paths: set[str], read_text: str) -> list[dict]:
+    """Sections whose path docmem never printed in this run and whose opening text was never read."""
+    norm_read = _NORM(read_text)
+    out = []
+    for sec in sections:
+        if sec["path"] in seen_paths:
+            continue
+        head = _NORM(sec["passages"][0]["text"])[:160]
+        if head and head in norm_read:
+            continue
+        out.append(sec)
+    return out
+
+
+def _coverage_batch(unseen: list[dict], max_chars: int) -> tuple[list[dict], str]:
+    """The next sections to show (at least one), as text with the exact Source path and line numbers."""
+    shown, parts, used = [], [], 0
+    for sec in unseen:
+        block = f"### {sec['path']}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
+        if shown and used + len(block) > max_chars:
+            break
+        shown.append(sec)
+        parts.append(block[: max_chars] if not parts else block)
+        used += len(block)
+    return shown, "\n\n".join(parts)
+
+
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1,
                          rsysdsl_repo: Path | None = None) -> str:
     mini_skill = MINI_SKILL_PATH.read_text(encoding="utf-8") if MINI_SKILL_PATH.exists() else ""
@@ -492,6 +569,16 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                 messages.append({"role": "user", "content": note})
                 continue
         if not tool_uses:
+            nudges = getattr(args, "_nudges", 0)
+            if args.loop_version >= 3 and nudges < 2:
+                args._nudges = nudges + 1
+                print("[agent] Model returned text without tool calls; nudging it to call a tool.", flush=True)
+                log_ev({"step": step, "event": "nudge"})
+                messages.append({"role": "user", "content": (
+                    "You replied without a tool call, so nothing happened. Only tool calls act. If the model is done, "
+                    "call `finish` (for a coverage list with nothing in scope, `finish` again is the right answer); "
+                    "otherwise continue with `edit_file` / `write_files`.")})
+                continue
             print("[agent] Model returned text without tool calls; stopping.", flush=True)
             break
 
@@ -534,6 +621,10 @@ def main(argv: list[str] | None = None) -> None:
                          "(`rsysdsl new --split`), skeleton phase (compiled architecture with TBD values) before the "
                          "fill phase, `edit_file` patches, `rsysdsl_reference` topics, source/quote check against the "
                          "passages read, and a rubric self-review before finish")
+    ap.add_argument("--coverage", choices=("on", "off"), default="on",
+                    help="loop v3: before finishing, show the model every relevant scope section it has not read (default on)")
+    ap.add_argument("--coverage-chars", type=int, default=14000, help="max section text per coverage round")
+    ap.add_argument("--coverage-rounds", type=int, default=6, help="max coverage rounds before finish is allowed")
     ap.add_argument("--trace-thinking", action="store_true",
                     help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
@@ -579,7 +670,8 @@ def main(argv: list[str] | None = None) -> None:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
     review_state = {"done": False}
-    state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False}
+    state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False,
+             "coverage_rounds": 0, "relevant": None}
     src_dir = a.crate_dir / "src"
 
     def run_checks() -> tuple[bool, str]:
@@ -602,6 +694,14 @@ def main(argv: list[str] | None = None) -> None:
         if chk.returncode == 0 and proc.returncode != 0:
             text += f"\n\ncargo test rc={proc.returncode}\n" + out[-3000:]
         return proc.returncode == 0 and chk.returncode == 0, text
+
+    def load_scope_sections() -> list[dict]:
+        proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
+                              text=True, capture_output=True, timeout=600)
+        if proc.returncode != 0:
+            log_ev({"tool": "coverage", "error": (proc.stderr or "")[-500:]})
+            return []
+        return json.loads(proc.stdout).get("sections") or []
 
     def package_code() -> str:
         return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
@@ -737,6 +837,30 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"  [review] {len(issues)} issue(s); asking for a revision", flush=True)
                 return False, ("Not finished yet. Review found:\n- " + "\n- ".join(issues[:20]) +
                                "\nFix these (keep the check passing), then call `finish` again.")
+            if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
+                if state["relevant"] is None:
+                    state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
+                unseen = _unseen_sections(state["relevant"], state["seen_paths"], "\n".join(state["read_text"]))
+                if unseen:
+                    shown, text = _coverage_batch(unseen, a.coverage_chars)
+                    state["coverage_rounds"] += 1
+                    for sec in shown:
+                        state["seen_paths"].add(sec["path"])
+                    state["read_text"].append(text)
+                    log_ev({"tool": "coverage", "round": state["coverage_rounds"], "relevant": len(state["relevant"]),
+                            "unseen_before": len(unseen), "shown": [sec["path"] for sec in shown], "chars": len(text)})
+                    print(f"  [coverage] round {state['coverage_rounds']}: {len(unseen)}/{len(state['relevant'])} "
+                          f"relevant sections unread; showing {len(shown)}", flush=True)
+                    left = len(unseen) - len(shown)
+                    return False, (
+                        f"Not finished: coverage. {len(unseen)} of {len(state['relevant'])} relevant sections in the scope "
+                        f"were never read. Here are {len(shown)} of them" + (f" ({left} more after these)" if left else "") +
+                        " (most relevant to the goal first). For each, add every in-scope fact the model lacks: a value on the "
+                        "right part with its `/// Source: <path> (line N): \"<exact quote>\"` line (copy the path and line "
+                        "shown), a new part or requirement if the goal needs it, or a TBD that now has a number. Skip what "
+                        "is off-goal or already modelled. If nothing here belongs in the model, just call `finish` again: "
+                        f"that is fine. The coverage check ends after {a.coverage_rounds} rounds.\n\n"
+                        + text)
             if not state["rubric_done"]:
                 state["rubric_done"] = True
                 log_ev({"tool": "rubric"})
