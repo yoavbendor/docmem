@@ -3,7 +3,7 @@ import sys
 USAGE = """usage: docmem <command> ...
 
   scan   cut markdown files into sections and passages (JSON lines on stdout)
-  scan-structured  scan local XLSX, XLSM, and ARXML files with source-verified row/element context
+  scan-structured  scan local XLSX, XLSM, CSV, and ARXML files with source-verified row/element context
   scan-wiki  a random sample of English Wikipedia articles, read from the dump (JSON lines on stdout)
   scan-confluence  the pages of Confluence spaces, linked to their versions (JSON lines on stdout)
   crawl-heads  add priority crawl roots or retry failed sources in the shared frontier

@@ -139,21 +139,104 @@ def line_at(data: bytes, offset: int, base_offset: int, base_line: int) -> int:
     return base_line + data.count(b"\n", base_offset, offset)
 
 
+YAML_SUFFIXES = (".yaml", ".yml")
+FRONT_MATTER = re.compile(rb"\A---[ \t]*\r?\n(.*?\r?\n)?---[ \t]*(?:\r?\n|\Z)", re.S)
+FRONT_TITLE = re.compile(rb"^title:[ \t]*(.+?)[ \t]*$", re.M)
+MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+MD_EMPHASIS = re.compile(r"(\*\*|__)(.+?)\1")
+
+
+def file_label(path: Path, name: str) -> str:
+    """``parent/name``: files of the same name in sibling directories (``oresat0/beacon.yaml``,
+    ``oresat1/beacon.yaml``, ``obc/index``) are variants a reader and a title scope must tell apart. Derived from
+    the path alone, so scan, refresh and rebuild agree."""
+    return f"{path.parent.name}/{name}" if path.parent.name else name
+
+
+def front_matter(data: bytes):
+    """(end, title) of a leading YAML front matter block (Jekyll, Hugo, MkDocs); (0, None) without one."""
+    m = FRONT_MATTER.match(data)
+    if not m:
+        return 0, None
+    t = FRONT_TITLE.search(m.group(1) or b"")
+    title = t.group(1).decode("utf-8", "replace").strip().strip("\"'") if t else None
+    return m.end(), title or None
+
+
+def heading_text(title: str) -> str:
+    """A heading's plain text: ``[OBC]({{site.url}}/obc/)`` is ``OBC``, ``**Structure**`` is ``Structure``."""
+    return MD_EMPHASIS.sub(r"\2", MD_LINK.sub(r"\1", title)).strip() or title
+
+
+def yaml_context(data: bytes):
+    """A function from a 1-based line to the names of the YAML nodes enclosing it, outermost first: a mapping key
+    (``objects``) and, for a list item, its ``name`` (or first scalar ``key: value``). None if the file does not
+    parse, so a malformed file is still scanned as plain text."""
+    try:
+        import yaml
+        text = data.decode("utf-8", "replace")
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except Exception:
+        return None
+    lines = text.splitlines()
+    spans = []  # (first line, last line, depth, label), lines 1-based
+
+    def last_line(node):
+        """A node's end mark is where the next token starts; a mark after only indentation ends the line before."""
+        m = node.end_mark
+        prefix = lines[m.line][:m.column] if m.line < len(lines) else ""
+        return m.line if not prefix.strip() else m.line + 1
+
+    def item_label(node):
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        scalars = [(k.value, v.value) for k, v in node.value
+                   if isinstance(k, yaml.ScalarNode) and isinstance(v, yaml.ScalarNode)]
+        for k, v in scalars:
+            if k == "name":
+                return v
+        return f"{scalars[0][0]}: {scalars[0][1]}" if scalars else None
+
+    def visit(node, depth):
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if isinstance(k, yaml.ScalarNode) and not isinstance(v, yaml.ScalarNode):
+                    spans.append((k.start_mark.line + 1, last_line(v), depth, k.value))
+                    visit(v, depth + 1)
+        elif isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                label = item_label(item)
+                if label:
+                    spans.append((item.start_mark.line + 1, last_line(item), depth, label))
+                visit(item, depth + 1)
+
+    if root is not None:
+        visit(root, 0)
+
+    def at(line: int):
+        return [label for first, last, _, label in sorted(spans, key=lambda s: s[2])
+                if first <= line <= last and (first < line or last > line)]
+    return at
+
+
 def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), text: bool = False):
-    """Scan one file. ``text`` (code and text files, see iter_files) cuts it with no heading detection, so its one
-    section is the file: passages carry the path [file name] and the file has no links."""
+    """Scan one file. ``text`` (code and text files, see iter_files; any file whose suffix is not a markdown one)
+    cuts it with no heading detection, so its one section is the file: passages carry the path [parent/file name]
+    and the file has no links. A YAML file's passages also carry the names of their enclosing nodes."""
     data = path.read_bytes()
     doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
            "mtime": path.stat().st_mtime, "title": None}
-    if text:
-        doc["title"] = path.name
-        yield from scan_bytes(data, doc, path.name, target_words, max_words, links=[], markdown=False)
+    if text or path.suffix.lower() not in SUFFIXES:
+        label = file_label(path, path.name)
+        doc["title"] = label
+        context = yaml_context(data) if path.suffix.lower() in YAML_SUFFIXES else None
+        yield from scan_bytes(data, doc, label, target_words, max_words, links=[], markdown=False, context=context)
         return
-    yield from scan_bytes(data, doc, path.stem, target_words, max_words, id_patterns=id_patterns)
+    yield from scan_bytes(data, doc, file_label(path, path.stem), target_words, max_words, id_patterns=id_patterns)
 
 
 def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, max_words: int,
-               links=None, id_patterns=(), markdown: bool = True):
+               links=None, id_patterns=(), markdown: bool = True, context=None):
     """Cut markdown ``data`` into the doc's records. ``doc`` holds the doc record's fields (uri, sha256,
     size, mtime, and for a derived text "format", "extractor", ...); title None means the first "# "
     heading, else fallback_title. Offsets are into ``data``. ``markdown=False`` cuts code or text: no headings,
@@ -167,8 +250,15 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
         links = [] if "extractor" in doc else markdown_links(data, uri, id_patterns)
     links = sorted(links, key=lambda r: r["offset"])
     events = list(blocks(data, headings=markdown))
+    fm_title = None
+    if markdown:
+        # a leading front matter block is metadata, not a passage; its title names a page with no "# " heading
+        fm_end, fm_title = front_matter(data)
+        events = [e for e in events if e[3] >= fm_end]
+        events = [(k, lvl, heading_text(t), s, e, ln) if k == "heading" else (k, lvl, t, s, e, ln)
+                  for k, lvl, t, s, e, ln in events]
     title = doc.get("title") or next((t for kind, lvl, t, *_ in events if kind == "heading" and lvl == 1),
-                                     fallback_title)
+                                     fm_title or fallback_title)
     split = split_long if markdown else split_lines
     yield {"type": "doc", **doc, "title": title}
 
@@ -197,7 +287,14 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
             span = data[a:b]
             line = line_at(data, a, 0, 1)
             n_passages += 1
-            yield {"type": "passage", "uri": uri, "path": cur_path or [title], "offset": a, "length": b - a,
+            path = cur_path or [title]
+            if context is not None:  # the YAML nodes enclosing the whole passage, not only its first line
+                first, last = context(line), context(line + span.count(b"\n"))
+                common = 0
+                while common < min(len(first), len(last)) and first[common] == last[common]:
+                    common += 1
+                path = path + first[:common]
+            yield {"type": "passage", "uri": uri, "path": path, "offset": a, "length": b - a,
                    "line": line, "end_line": line + span.count(b"\n"),
                    "sha256": hashlib.sha256(span).hexdigest(), "text": span.decode("utf-8", "replace")}
 

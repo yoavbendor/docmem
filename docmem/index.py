@@ -12,6 +12,7 @@ scan no longer saw are removed from the index.
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path

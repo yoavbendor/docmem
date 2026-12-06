@@ -34,9 +34,10 @@ def test_text_file_is_one_section_path_is_its_name_and_it_has_no_links(tmp_path)
     recs = list(scan_file(f, 180, 320, text=True))
     assert [r["type"] for r in recs].count("section") == 0
     passages = [r for r in recs if r["type"] == "passage"]
-    assert passages and all(r["path"] == ["s3_reader.cpp"] for r in passages)
+    label = f"{tmp_path.name}/s3_reader.cpp"  # parent/name: same-named files in sibling directories differ
+    assert passages and all(r["path"] == [label] for r in passages)
     assert not any(r["type"] == "link" for r in recs)
-    assert recs[0]["title"] == "s3_reader.cpp"
+    assert recs[0]["title"] == label
     # byte ranges are exact: each passage's bytes are its text
     data = f.read_bytes()
     for r in passages:
@@ -91,3 +92,52 @@ def test_is_text_follows_the_suffix_and_name_lists():
     assert is_text(Path("a/x.CPP"), exts=(".cpp",))
     assert is_text(Path("proj/CMakeLists.txt"), names=("CMakeLists.txt",))
     assert not is_text(Path("proj/readme.md"), exts=(".cpp",), names=("CMakeLists.txt",))
+
+
+def test_same_named_files_in_sibling_directories_get_distinct_titles(tmp_path):
+    for mission in ("oresat0", "oresat1"):
+        (tmp_path / mission).mkdir()
+        (tmp_path / mission / "beacon.yaml").write_text("revision: 0\n")
+    titles = [next(scan_file(tmp_path / m / "beacon.yaml", 180, 320, text=True))["title"]
+              for m in ("oresat0", "oresat1")]
+    assert titles == ["oresat0/beacon.yaml", "oresat1/beacon.yaml"]
+
+
+def test_yaml_passages_carry_their_enclosing_node_names(tmp_path):
+    f = tmp_path / "base" / "battery.yaml"
+    f.parent.mkdir()
+    f.write_text("objects:\n  - index: 0x4000\n    name: pack_1\n    subindexes:\n"
+                 "      - subindex: 0x1\n        name: vbatt\n        unit: mV\n\n"
+                 "      - subindex: 0x2\n        name: vcell_max\n        unit: mV\n")
+    recs = list(scan_file(f, 3, 320))  # tiny target: one passage per blank-line block
+    passages = [r for r in recs if r["type"] == "passage"]
+    assert passages[-1]["path"] == ["base/battery.yaml", "objects", "pack_1", "subindexes", "vcell_max"]
+    data = f.read_bytes()
+    for r in passages:
+        assert data[r["offset"]:r["offset"] + r["length"]].decode() == r["text"]
+
+
+def test_malformed_yaml_is_still_scanned_as_text(tmp_path):
+    f = tmp_path / "bad.yml"
+    f.write_text("a: [1, 2\nb: : :\n")
+    passages = [r for r in scan_file(f, 180, 320) if r["type"] == "passage"]
+    assert passages and passages[0]["path"] == [f"{tmp_path.name}/bad.yml"]
+
+
+def test_front_matter_titles_the_page_and_is_not_a_passage(tmp_path):
+    f = tmp_path / "obc" / "index.md"
+    f.parent.mkdir()
+    f.write_text("---\ntitle: OBC Team\nlayout: default\n---\n\nThe OBC uses a PIC.\n\n"
+                 "## [Main PIC]({{site.url}}/obc/main/)\n\nRuns the **mission** code.\n")
+    recs = list(scan_file(f, 180, 320))
+    assert recs[0]["title"] == "OBC Team"
+    passages = [r for r in recs if r["type"] == "passage"]
+    assert all("layout:" not in r["text"] for r in passages)
+    assert passages[-1]["path"][-1] == "Main PIC"
+
+
+def test_markdown_without_title_is_named_by_its_directory(tmp_path):
+    f = tmp_path / "eps" / "index.md"
+    f.parent.mkdir()
+    f.write_text("Some text.\n")
+    assert next(scan_file(f, 180, 320))["title"] == "eps/index"
