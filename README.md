@@ -2,7 +2,7 @@
 
 > At work: see [WORK.md](WORK.md) to set up from a fresh clone and run the decision-model evaluation.
 >
-> Documents to SysML model (docmem + the modeling loop + rsysdsl) on one page: [docs/PIPELINE.md](docs/PIPELINE.md).
+> Documents to SysML model: the modeling agent loop lives in **rsysdsl** (`tools/modeling_loop/`, pipeline in its `docs/PIPELINE.md`); docmem is the knowledge base it reads. See [docs/PIPELINE.md](docs/PIPELINE.md).
 > Other file formats: `docmem scan --reader html|rst|pdf|csv|all` (`docmem scan --list-readers`; plugins via the
 > `docmem.readers` entry point, see `docmem/readers.py`).
 
