@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import csv
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ from .links import markdown_links
 EXCEL = 'excel-rows/1'
 ARXML = 'arxml-elements/1'
 BRIDGE_EXCEL = 'excel-bridge-rows/1'
+CSV = 'csv-rows/1'
 HINTS = ('vendor', 'sensor', 'model', 'semantic', 'name', 'switch', 'port', 'link',
          'format', 'destination', 'socket', 'ip', 'vlan', 'source', 'location', 'id', 'type',
          'pbc', 'vid', 'ethernet', 'can', 'avkit')
@@ -112,6 +114,30 @@ def bridge_excel_markdown(raw):
     return '\n'.join(parts)
 
 
+def csv_markdown(raw):
+    """One JSON line per CSV row, each cell named by the first row's header (a CSV has no other header)."""
+    text = raw.decode('utf-8-sig', 'replace')
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=',;\t|')
+    except csv.Error:
+        dialect = csv.excel
+    rows = list(csv.reader(io.StringIO(text), dialect))
+    names = rows[0] if rows else []
+    parts = ['## Rows\n', 'Header row: 1.\n']
+    for number, row in enumerate(rows[1:], 2):
+        cells = []
+        for i, value in enumerate(row):
+            if not value.strip():
+                continue
+            cell = {'column': i + 1, 'value': value}
+            if i < len(names) and names[i].strip():
+                cell['header'] = names[i]
+            cells.append(cell)
+        if cells:
+            parts.append(json.dumps({'row': number, 'cells': cells}, ensure_ascii=False) + '\n')
+    return '\n'.join(parts)
+
+
 def arxml_markdown(raw):
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
     root = ET.fromstring(raw, parser=parser)
@@ -146,6 +172,8 @@ def render(raw, extractor):
         return bridge_excel_markdown(raw)
     if extractor == ARXML:
         return arxml_markdown(raw)
+    if extractor == CSV:
+        return csv_markdown(raw)
     raise ValueError('unknown structured extractor')
 
 
@@ -155,6 +183,8 @@ def extractor_for(path):
         return EXCEL
     if suffix == '.arxml':
         return ARXML
+    if suffix == '.csv':
+        return CSV
     raise ValueError(f'unsupported structured document: {path}')
 
 
@@ -175,11 +205,11 @@ def records(path):
     extractor = extractor_for(path)
     md = render(raw, extractor)
     b = md.encode('utf-8')
-    doc = {'uri': path.as_uri(), 'title': path.name, 'sha256': hashlib.sha256(raw).hexdigest(),
+    doc = {'uri': path.as_uri(), 'title': scan.file_label(path, path.name), 'sha256': hashlib.sha256(raw).hexdigest(),
            'size': len(raw), 'mtime': path.stat().st_mtime, 'format': path.suffix.lower(),
            'extractor': extractor}
     links = markdown_links(b, doc['uri']) + identifiers.mentions(md)
-    return list(scan.scan_bytes(b, doc, path.name, 180, 320, links=links))
+    return list(scan.scan_bytes(b, doc, doc['title'], 180, 320, links=links))
 
 
 @lru_cache(maxsize=None)
@@ -260,7 +290,7 @@ def bridge_records(index, revid, title, source_sha256=None, refresh=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='docmem scan-structured', description=__doc__)
-    parser.add_argument('paths', nargs='*', type=Path, help='local .xlsx, .xlsm or .arxml files')
+    parser.add_argument('paths', nargs='*', type=Path, help='local .xlsx, .xlsm, .csv or .arxml files')
     parser.add_argument('--bridge-revision', help='indexed SharePoint revision URI')
     parser.add_argument('--db', type=Path, help='index containing the SharePoint revision and its cache')
     args = parser.parse_args(argv)

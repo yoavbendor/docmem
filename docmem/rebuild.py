@@ -41,7 +41,7 @@ def _rebuild(args):
     kind = ''
     if uri.startswith('file://'):
         path = store.uri_path(uri)
-        records = structured.records(path) if path.suffix.lower() in ('.xlsx', '.xlsm', '.arxml') else list(scan.scan_file(path, 180, 320))
+        records = structured.records(path) if path.suffix.lower() in ('.xlsx', '.xlsm', '.arxml', '.csv') else list(scan.scan_file(path, 180, 320))
     elif match := confluence.URI.match(uri):
         page = confluence.page_version(match.group('id'))
         if page is None:

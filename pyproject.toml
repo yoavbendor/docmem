@@ -17,6 +17,7 @@ dependencies = [
     "tokenizers",         # local CPU reranker tokenizer
     "openai>=1.0",        # your OpenAI-compatible LLM / embedding server
     "mwparserfromhell",   # scan-wiki, wikiplain
+    "pyyaml",             # scan: YAML node names in passage paths
     "rdflib",             # ontology, wiki-categories
     "openpyxl",           # tools/import_anzsrc.py (the ANZSRC .xlsx workbook)
     "pymupdf>=1.24",      # PDF text, tables and rendered pages

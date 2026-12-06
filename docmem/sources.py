@@ -331,7 +331,7 @@ def _read_span_impl(
         if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
             return data.decode('utf-8', 'replace'), 'changed'
         return data.decode('utf-8', 'replace'), 'ok'
-    if uri.startswith('file://') and extractor in ('excel-rows/1', 'arxml-elements/1'):
+    if uri.startswith('file://') and extractor in ('excel-rows/1', 'arxml-elements/1', 'csv-rows/1'):
         from .structured import read_local
 
         md, status = read_local(uri, doc_sha256, extractor)

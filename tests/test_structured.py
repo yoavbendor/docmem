@@ -111,3 +111,17 @@ def test_bridge_refresh_fetches_again_and_keeps_prior_cache(tmp_path, monkeypatc
     assert cache.get('structured:' + uri, 'v1') == new
     assert any('Worksheet new' in str(row) for row in rows)
     sources.clear_read_cache()
+
+
+def test_csv_rows_name_cells_by_header_and_read_back(tmp_path):
+    path = tmp_path / 'oresat0' / 'cards.csv'
+    path.parent.mkdir()
+    path.write_text('name,node_id,processor\nc3,0x1,octavo\nbattery_1,0x4,stm32\n')
+    recs = structured.records(path)
+    doc = recs[0]
+    assert doc['title'] == 'oresat0/cards.csv' and doc['extractor'] == structured.CSV
+    text = '\n'.join(r['text'] for r in recs if r['type'] == 'passage')
+    assert '"value": "battery_1", "header": "name"' in text and '"row": 3' in text
+    p = next(r for r in recs if r['type'] == 'passage')
+    assert sources.read_span(doc['uri'], p['offset'], p['length'], p['sha256'],
+                             extractor=doc['extractor'], doc_sha256=doc['sha256']) == (p['text'], 'ok')
