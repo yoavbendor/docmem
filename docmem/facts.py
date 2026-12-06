@@ -731,15 +731,18 @@ async def next_fact(
         def in_target(path: str) -> bool:
             return not prefixes or any(str(path or "").startswith(p) for p in prefixes)
 
+        def matches(f: dict) -> bool:
+            f_path = (f.get("provenance") or {}).get("section_path") or ""
+            v_ok = not only_variant or f.get("scope_tag", "common") in ("common", only_variant)
+            return (kind == "all" or f.get("kind") == kind) and in_target(f_path) and v_ok
+
         def pop_matching(limit: int) -> list[dict]:
             picked_now: list[dict] = []
             remaining: list[dict] = []
             if variants:
                 apply_variant_tags(state["queue"], variants)
             for f in state["queue"]:
-                f_path = (f.get("provenance") or {}).get("section_path") or ""
-                v_ok = not only_variant or f.get("scope_tag", "common") in ("common", only_variant)
-                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind) and in_target(f_path) and v_ok:
+                if len(picked_now) < limit and matches(f):
                     picked_now.append(f)
                 else:
                     remaining.append(f)
@@ -839,10 +842,11 @@ async def next_fact(
         state["updated_at"] = _now_iso()
         _write_private_json(facts_path(kb.root, scope_name), state)
 
-        remaining_secs = len(ordered_secs) - len(done_set)
-        remaining_queued = len(state["queue"]) if kind == "all" else sum(
-            1 for f in state["queue"] if f.get("kind") == kind
-        )
+        # Only work this call could still return counts: sections outside --section and queued facts of
+        # another kind or variant are left for other calls, so they must not keep `done` false.
+        remaining_secs = sum(1 for sid in ordered_secs if sid not in done_set
+                             and in_target(str(sec_nodes.get(sid, {}).get("path") or "")))
+        remaining_queued = sum(1 for f in state["queue"] if matches(f))
         done = (not picked) and (remaining_secs == 0) and (remaining_queued == 0)
         trace_log.emit(
             "facts.emit",

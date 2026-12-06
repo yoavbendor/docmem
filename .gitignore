@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 dbench_work/
 docmem_work_report.md
+pytest-report.xml
