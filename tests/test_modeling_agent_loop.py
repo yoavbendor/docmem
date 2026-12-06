@@ -82,3 +82,58 @@ def test_rank_sections_puts_goal_matches_first():
     ]
     ranked = loop._rank_sections(secs, "Model the snorkel and diesels of the Type VII boat")
     assert ranked[0]["path"] == "Type VII submarine › Snorkel"
+
+
+def test_plan_variants_tool_and_prompt_only_when_on():
+    class A:
+        loop_version, variant_plan = 3, "on"
+    assert [t["name"] for t in loop._tools(A, anthropic=True)][:2] == ["run_docmem", "plan_variants"]
+    A.variant_plan = "off"
+    assert "plan_variants" not in [t["name"] for t in loop._tools(A, anthropic=True)]
+    assert "plan_variants" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None, variant_plan=True)
+    assert "plan_variants" not in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None)
+
+
+def test_plan_variants_puts_platform_and_everywhere_parts_on_base():
+    text, plan = loop._plan_variants({"base": "PumpPlatform", "variants": ["P20", "P40", "P60"], "rows": [
+        {"part": "Controller", "variants": {"P20": "has", "P40": "has", "P60": "has"}},
+        {"part": "Seal kit", "platform": True, "variants": {"P20": "has", "P40": "unstated", "P60": "unstated"}},
+        {"part": "Heater", "variants": {"P20": "lacks", "P40": "has", "P60": "has"}},
+        {"part": "Display", "variants": {"P60": "has"}},
+        {"part": "Booster", "variants": {"P20": "lacks", "P60": "has"}},
+    ]})
+    p = plan["placement"]
+    assert p == {"Controller": "base", "Seal kit": "base", "Heater": "intermediate", "Display": "review",
+                 "Booster": "variant"}
+    assert "On `PumpPlatform`" in text and "Controller, Seal kit" in text
+    single, plan1 = loop._plan_variants({"base": "P", "variants": ["P40"], "rows": []})
+    assert "No product line" in single and plan1["placement"] == {}
+
+
+def test_coverage_batch_labels_variant_from_structure():
+    secs = [{"path": "P40 › Ratings", "doc_title": "P40", "passages": [{"line": 3, "text": "40 m3/h"}]},
+            {"path": "Shared platform › Seals", "doc_title": "Platform", "passages": [{"line": 5, "text": "2 seals"}]}]
+    _, text = loop._coverage_batch(secs, 10000, ["P20", "P40"])
+    assert "### P40 › Ratings  [variant: P40]" in text
+    assert "### Shared platform › Seals  [variant: not named; may be shared]" in text
+    _, plain = loop._coverage_batch(secs, 10000)
+    assert "[variant" not in plain
+
+
+def test_cargo_cache_store_then_restore_keeps_mtimes(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    (a / "target" / "debug" / "deps").mkdir(parents=True)
+    f = a / "target" / "debug" / "deps" / "libx.rlib"
+    f.write_text("x")
+    import os
+    os.utime(f, (1_000_000, 1_000_000))
+    cache = tmp_path / "cache" / "k"
+    assert loop._cargo_cache_restore(cache, b) is False  # nothing cached yet
+    assert loop._cargo_cache_store(cache, a) is True
+    assert loop._cargo_cache_store(cache, a) is False  # stored once
+    b.mkdir()
+    assert loop._cargo_cache_restore(cache, b) is True
+    g = b / "target" / "debug" / "deps" / "libx.rlib"
+    assert g.read_text() == "x" and int(g.stat().st_mtime) == 1_000_000
+    assert loop._cargo_cache_restore(cache, b) is False  # never over an existing target
+    assert loop._cargo_cache_dir(tmp_path, "off") is None

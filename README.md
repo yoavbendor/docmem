@@ -1,6 +1,10 @@
 # docmem
 
 > At work: see [WORK.md](WORK.md) to set up from a fresh clone and run the decision-model evaluation.
+>
+> Documents to SysML model (docmem + the modeling loop + rsysdsl) on one page: [docs/PIPELINE.md](docs/PIPELINE.md).
+> Other file formats: `docmem scan --reader html|rst|pdf|csv|all` (`docmem scan --list-readers`; plugins via the
+> `docmem.readers` entry point, see `docmem/readers.py`).
 
 Index documents into **Lance tables written by nanolance**, keeping vectors and provenance rather than passage text.
 The separately managed, private source cache can retain source content on disk for version-validated reuse.

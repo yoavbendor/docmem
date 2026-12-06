@@ -17,6 +17,11 @@ Passages ("meaning" units): a section's blocks (paragraphs, lists, tables, code 
 while they fit --target-words, and a block longer than --max-words is split at sentence ends. A
 passage never crosses a heading.
 
+Other formats: ``--reader html`` (repeatable, or ``--reader all``) also scans the files a registered reader
+handles (``docmem.readers``: HTML, reStructuredText, PDF, CSV, Excel, ARXML, plus any plugin): the reader renders the
+file to markdown, which is cut like a markdown page; the document's "extractor" names the reader, and a read-back
+renders the file again. ``--list-readers`` lists them.
+
 Code and text files: ``--ext .h,.cpp,.yml`` and ``--name CMakeLists.txt`` scan those files too, cut like markdown
 but with no headings (a "#" comment is not a section) and long blocks split at line ends. Their one section is the
 file: passage path [file name], no links. Hidden directories (``.github``) are skipped unless ``--include-hidden``.
@@ -219,10 +224,18 @@ def yaml_context(data: bytes):
     return at
 
 
-def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), text: bool = False):
-    """Scan one file. ``text`` (code and text files, see iter_files; any file whose suffix is not a markdown one)
+def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), text: bool = False, reader=None):
+    """Scan one file. ``reader`` (a ``docmem.readers.Reader``) renders a non-markdown format to markdown first. ``text`` (code and text files, see iter_files; any file whose suffix is not a markdown one)
     cuts it with no heading detection, so its one section is the file: passages carry the path [parent/file name]
     and the file has no links. A YAML file's passages also carry the names of their enclosing nodes."""
+    if reader is not None and not text:
+        from .readers import render_file
+        raw, md = render_file(path, reader)
+        doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
+               "mtime": path.stat().st_mtime, "title": None, "format": path.suffix.lower(), "extractor": reader.name}
+        links = markdown_links(md, doc["uri"], id_patterns) if reader.links else []
+        yield from scan_bytes(md, doc, file_label(path, path.stem), target_words, max_words, links=links)
+        return
     data = path.read_bytes()
     doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
            "mtime": path.stat().st_mtime, "title": None}
@@ -313,12 +326,22 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     yield {"type": "end", "uri": uri, "sections": n_sections, "passages": n_passages, "links": len(links)}
 
 
+def scan_indexed_file(path: Path, extractor: str | None, target_words: int = 180, max_words: int = 320):
+    """Scan a file again the way it was indexed: with the reader named by its passages' extractor, else as
+    markdown or text (refresh and rebuild use this)."""
+    reader = None
+    if extractor:
+        from .readers import get
+        reader = get(extractor)
+    yield from scan_file(path, target_words, max_words, reader=reader)
+
+
 def is_text(path: Path, exts=(), names=()) -> bool:
     """A code or text file (--ext / --name): cut like markdown with no headings, its path the file name."""
     return path.suffix.lower() in exts or path.name in names
 
 
-def iter_files(roots, exts=(), names=(), include_hidden: bool = False):
+def iter_files(roots, exts=(), names=(), include_hidden: bool = False, reader_suffixes=()):
     """The files to scan: markdown suffixes, plus the code and text files named by ``exts`` (suffixes) or
     ``names`` (exact file names). Directories are walked recursively; hidden directories (a name starting with
     a dot) are skipped unless include_hidden."""
@@ -326,7 +349,8 @@ def iter_files(roots, exts=(), names=(), include_hidden: bool = False):
         p = Path(root)
         if p.is_dir():
             yield from sorted(f for f in p.rglob("*")
-                              if f.is_file() and (f.suffix.lower() in SUFFIXES or is_text(f, exts, names))
+                              if f.is_file() and (f.suffix.lower() in SUFFIXES or is_text(f, exts, names)
+                                                  or f.suffix.lower() in reader_suffixes)
                               and (include_hidden or not any(part.startswith(".")
                                                              for part in f.relative_to(p).parts)))
         elif p.is_file():
@@ -350,7 +374,17 @@ def main(argv=None):
                     help="also scan files with this exact name as code or text (repeatable), e.g. CMakeLists.txt")
     ap.add_argument("--include-hidden", action="store_true",
                     help="scan hidden directories too (e.g. .github/workflows)")
+    ap.add_argument("--reader", action="append", default=[], metavar="NAME",
+                    help="also scan the files this reader handles (repeatable; `all` = every reader), e.g. html, pdf, "
+                         "rst; see --list-readers. A suffix given to --ext stays plain text.")
+    ap.add_argument("--list-readers", action="store_true", help="list the registered readers and exit")
     a = ap.parse_args(argv)
+    from . import readers as readers_mod
+    if a.list_readers:
+        for r in readers_mod.all_readers():
+            print(f"{r.short:8} {r.name:18} {' '.join(r.suffixes):22} {r.description}")
+        return
+    use_readers = readers_mod.select(a.reader)
     for pattern in a.id_pattern:
         try:
             re.compile(pattern)
@@ -363,9 +397,13 @@ def main(argv=None):
     out = sys.stdout
     uris = []
     out.write(json.dumps({"type": "scan_start", "protocol": PROTOCOL}) + "\n")
-    for f in iter_files(a.roots, exts, a.name, a.include_hidden):
+    reader_suffixes = tuple(x for r in use_readers for x in r.suffixes if x not in exts)
+    for f in iter_files(a.roots, exts, a.name, a.include_hidden, reader_suffixes):
+        reader = None if f.suffix.lower() in SUFFIXES else readers_mod.for_path(f, use_readers)
         if is_text(f, exts, a.name):
             recs = scan_file(f, a.target_words, a.max_words, text=True)
+        elif reader is not None:
+            recs = scan_file(f, a.target_words, a.max_words, a.id_pattern, reader=reader)
         else:
             recs = scan_file(f, a.target_words, a.max_words, a.id_pattern)
         for rec in recs:
