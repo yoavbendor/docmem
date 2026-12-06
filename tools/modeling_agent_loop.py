@@ -37,8 +37,11 @@ MINI_SKILL_PATH = REPO_ROOT / "MINI_SKILL.md"
 
 
 def _docmem_bin() -> Path:
-    venv = REPO_ROOT / ".venv" / "bin" / "docmem"
-    return venv if venv.exists() else Path("docmem")
+    """This checkout's venv, else the venv running the loop (a git worktree has no .venv), else PATH."""
+    for cand in (REPO_ROOT / ".venv" / "bin" / "docmem", Path(sys.executable).parent / "docmem"):
+        if cand.exists():
+            return cand
+    return Path(shutil.which("docmem") or "docmem")
 
 
 V2_RULES = (
