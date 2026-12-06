@@ -264,15 +264,16 @@ def test_next_fact_section_prefix_variant_and_kind_filters(pump_kb):
         _run(facts.next_fact(kb, "line3", SentenceChat(), batch=0))
 
 
-@pytest.mark.xfail(strict=True, reason="next_fact counts sections outside --section and queued facts of other "
-                   "variants as remaining, so `done` never turns true when a filter is set")
 @pytest.mark.parametrize("filters", [{"section_prefixes": ["P40 Pump › Motor"]},
                                      {"variants": ["P40", "P60"], "only_variant": "P40"}])
 def test_next_fact_reports_done_when_filtered_work_is_exhausted(pump_kb, filters):
     db, kb, _ = pump_kb
     _save_scope(db, kb, "line", titles=["pump"])
-    _, res = _drain(kb, "line", SentenceChat(), until_empty=True, **filters)
-    assert res["done"]
+    _, res = _drain(kb, "line", SentenceChat(), **filters)  # raises if `done` never turns true
+    assert res["done"] and res["facts"] == []
+    # Work outside the filter is still there for an unfiltered call
+    rest, _ = _drain(kb, "line", SentenceChat())
+    assert rest
 
 
 def test_extract_handles_bad_json_and_runs_coverage_followup():
