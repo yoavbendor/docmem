@@ -1,0 +1,8 @@
+{"run": "h55c1_apollo", "steps": 8, "writes": "2(1)", "cost": 0.066, "Mtok_in": 0.37, "parts": 21, "abstract": 3, "redef": 16, "dup": 0, "count_attr": 0, "valued": 42, "tbd": 9, "reqs": 2, "prov": "15/17", "verify": "}"}
+{"run": "h55c2_apollo", "steps": 12, "writes": "4(3)", "cost": 0.208, "Mtok_in": 0.67, "parts": 19, "abstract": 1, "redef": 0, "dup": 0, "count_attr": 2, "valued": 32, "tbd": 1, "reqs": 1, "prov": "14/15", "verify": "}"}
+{"run": "h55d1_apollo", "steps": 13, "writes": "6(0)", "cost": 0.219, "Mtok_in": 0.89, "parts": 21, "abstract": 3, "redef": 12, "dup": 0, "count_attr": 0, "valued": 37, "tbd": 10, "reqs": 2, "prov": "20/20", "verify": "}"}
+{"run": "h55d2_apollo", "steps": 14, "writes": "7(0)", "cost": 0.111, "Mtok_in": 0.88, "parts": 23, "abstract": 2, "redef": 9, "dup": 0, "count_attr": 0, "valued": 37, "tbd": 7, "reqs": 2, "prov": "0/0", "verify": "}"}
+{"run": "h55c1_uboat", "steps": 10, "writes": "2(1)", "cost": 0.116, "Mtok_in": 0.45, "parts": 17, "abstract": 1, "redef": 26, "dup": 0, "count_attr": 0, "valued": 50, "tbd": 17, "reqs": 2, "prov": "13/16", "verify": "}"}
+{"run": "h55c2_uboat", "steps": 12, "writes": "4(2)", "cost": 0.273, "Mtok_in": 0.7, "parts": 16, "abstract": 2, "redef": 30, "dup": 0, "count_attr": 0, "valued": 52, "tbd": 19, "reqs": 2, "prov": "14/15", "verify": "}"}
+{"run": "h55d1_uboat", "steps": 17, "writes": "11(0)", "cost": 0.436, "Mtok_in": 1.36, "parts": 16, "abstract": 2, "redef": 10, "dup": 0, "count_attr": 0, "valued": 23, "tbd": 9, "reqs": 2, "prov": "11/12", "verify": "}"}
+{"run": "h55d2_uboat", "steps": 10, "writes": "3(0)", "cost": 0.082, "Mtok_in": 0.59, "parts": 15, "abstract": 3, "redef": 12, "dup": 0, "count_attr": 0, "valued": 25, "tbd": 13, "reqs": 2, "prov": "0/0", "verify": "}"}

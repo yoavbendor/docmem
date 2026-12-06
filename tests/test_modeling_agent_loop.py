@@ -1,0 +1,84 @@
+"""Unit tests for the modeling loop's v3 helpers (no LLM, no cargo)."""
+import importlib.util
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "modeling_agent_loop", Path(__file__).resolve().parents[1] / "tools" / "modeling_agent_loop.py")
+loop = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(loop)
+
+
+SEEN = {"German submarine U-96 (1940) › Design", "Submarine snorkel › Operational limitations"}
+READ = "The boat had a displacement of 769 t when at the surface and 871 t while submerged."
+
+
+def test_grounding_accepts_exact_path_and_quote():
+    code = '/// Source: German submarine U-96 (1940) › Design (line 9): "displacement of 769 t when at the surface"'
+    assert loop._grounding_issues(code, SEEN, READ) == []
+
+
+def test_grounding_flags_path_without_parenthesised_title_and_suggests_it():
+    code = '/// Source: German submarine U-96 › Design (line 9): "displacement of 769 t"'
+    issues = loop._grounding_issues(code, SEEN, READ)
+    assert len(issues) == 1
+    assert "German submarine U-96 (1940) › Design" in issues[0]
+
+
+def test_grounding_flags_paraphrased_quote():
+    code = '/// Source: German submarine U-96 (1940) › Design (line 9): "the boat displaced 769 tonnes surfaced"'
+    issues = loop._grounding_issues(code, SEEN, READ)
+    assert any("Quote not found" in i for i in issues)
+
+
+def test_grounding_reads_rationale_paths_without_quotes():
+    code = '#[sysml::rationale("Source: Submarine snorkel › Operational limitations (line 25): limited to six knots")]'
+    assert loop._grounding_issues(code, SEEN, READ) == []
+
+
+def test_reference_topics(tmp_path):
+    ref = tmp_path / ".agents" / "skills" / "rsysdsl-modeling" / "references"
+    ref.mkdir(parents=True)
+    (ref / "REFERENCE.md").write_text("# T\n\n## skeleton\n\nfirst\n\n## multiplicity\n\nuse mult\n", encoding="utf-8")
+    assert loop._rsysdsl_reference(tmp_path, "Multiplicity") == "## multiplicity\n\nuse mult"
+    assert loop._rsysdsl_reference(tmp_path, "skeleton") == "## skeleton\n\nfirst"
+    assert "Topics: skeleton, multiplicity" in loop._rsysdsl_reference(tmp_path, "nope")
+
+
+def test_v3_tools_and_prompt():
+    names = [t["name"] for t in loop.TOOLS_ANTHROPIC_V3]
+    assert names == ["run_docmem", "rsysdsl_reference", "write_files", "edit_file", "finish"]
+    prompt = loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None)
+    assert "Skeleton phase" in prompt and "write_and_test_model" not in prompt
+    assert "write_and_test_model" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 2, None)
+
+
+def test_relevant_sections_drop_excluded_and_numberless():
+    secs = [
+        {"path": "U-boat › Walter turbine", "text": "speed 25 kn", "passages": [{"line": 1, "text": "speed 25 kn"}]},
+        {"path": "Type VII submarine › Design", "text": "769 t", "passages": [{"line": 9, "text": "769 t"}]},
+        {"path": "Type VII submarine › Legacy", "text": "no numbers", "passages": [{"line": 3, "text": "no numbers"}]},
+    ]
+    keep = loop._relevant_sections(secs, "Exclude Type II, Walter.")
+    assert [s["path"] for s in keep] == ["Type VII submarine › Design"]
+
+
+def test_unseen_sections_and_batch():
+    secs = [
+        {"path": "A › x", "text": "a 1", "passages": [{"line": 2, "text": "The boat displaced 769 t at the surface."}]},
+        {"path": "A › y", "text": "b 2", "passages": [{"line": 5, "text": "Range was 8,500 nmi at 10 kn."}]},
+        {"path": "A › z", "text": "c 3", "passages": [{"line": 7, "text": "Crew of 44 to 52 men."}]},
+    ]
+    unseen = loop._unseen_sections(secs, {"A › x"}, "... range was 8,500 nmi at 10 kn. ...")
+    assert [s["path"] for s in unseen] == ["A › z"]
+    shown, text = loop._coverage_batch(secs, max_chars=60)
+    assert [s["path"] for s in shown] == ["A › x"]
+    assert "(line 2) The boat displaced" in text
+
+
+def test_rank_sections_puts_goal_matches_first():
+    secs = [
+        {"path": "U-boat › In film", "text": "A 1981 film about a boat.", "passages": []},
+        {"path": "Type VII submarine › Snorkel", "text": "The snorkel allowed diesels to run at 6 kn submerged.", "passages": []},
+    ]
+    ranked = loop._rank_sections(secs, "Model the snorkel and diesels of the Type VII boat")
+    assert ranked[0]["path"] == "Type VII submarine › Snorkel"

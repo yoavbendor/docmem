@@ -1,0 +1,16 @@
+{"run": "h55c1_apollo", "out": 58502, "cycles": 2, "failed": 1, "cache_read": 0, "cov": 0, "quotes": 43, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55c2_apollo", "out": 67851, "cycles": 4, "failed": 3, "cache_read": 0, "cov": 0, "quotes": 31, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55d1_apollo", "out": 65930, "cycles": 8, "failed": 4, "cache_read": 0, "cov": 0, "quotes": 38, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55d2_apollo", "out": 47186, "cycles": 9, "failed": 2, "cache_read": 0, "cov": 0, "quotes": 43, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55e1_apollo", "out": 75148, "cycles": 27, "failed": 0, "cache_read": 0, "cov": 6, "quotes": 52, "bad": 0, "conv_wrong": 1, "finished": true}
+{"run": "h55e2_apollo", "out": 57681, "cycles": 17, "failed": 3, "cache_read": 0, "cov": 6, "quotes": 33, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55f1_apollo", "out": 83400, "cycles": 21, "failed": 2, "cache_read": 4193904, "cov": 6, "quotes": 67, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55f2_apollo", "out": 96390, "cycles": 25, "failed": 3, "cache_read": 5249383, "cov": 6, "quotes": 43, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55c1_uboat", "out": 59182, "cycles": 2, "failed": 1, "cache_read": 0, "cov": 0, "quotes": 49, "bad": 1, "conv_wrong": 0, "finished": true}
+{"run": "h55c2_uboat", "out": 83457, "cycles": 4, "failed": 2, "cache_read": 0, "cov": 0, "quotes": 50, "bad": 1, "conv_wrong": 0, "finished": true}
+{"run": "h55d1_uboat", "out": 52245, "cycles": 14, "failed": 4, "cache_read": 0, "cov": 0, "quotes": 25, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55d2_uboat", "out": 46714, "cycles": 6, "failed": 0, "cache_read": 0, "cov": 0, "quotes": 25, "bad": 1, "conv_wrong": 0, "finished": true}
+{"run": "h55e1_uboat", "out": 66053, "cycles": 20, "failed": 4, "cache_read": 0, "cov": 5, "quotes": 41, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55e2_uboat", "out": 73052, "cycles": 21, "failed": 6, "cache_read": 0, "cov": 5, "quotes": 38, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55f1_uboat", "out": 60158, "cycles": 10, "failed": 0, "cache_read": 1179909, "cov": 4, "quotes": 33, "bad": 0, "conv_wrong": 0, "finished": true}
+{"run": "h55f2_uboat", "out": 61945, "cycles": 13, "failed": 0, "cache_read": 1431160, "cov": 5, "quotes": 44, "bad": 0, "conv_wrong": 0, "finished": true}

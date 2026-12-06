@@ -162,14 +162,31 @@ Full write-up: [`haiku55_end_to_end/FINDINGS.md`](haiku55_end_to_end/FINDINGS.md
 
 
 ### Follow-up: override lint + worked example (runs C, 2026-12-06)
-- rsysdsl lint now warns on `renamed_inherited_attribute` and `repeated_sibling_attribute`, and MINI_SKILL
-  shows a TypeViiBoat → U96 `redefines` example.
+- rsysdsl lint now warns on `renamed_inherited_attribute` and `repeated_sibling_attribute`. rsysdsl's
+  MINI_SKILL also gained a TypeViiBoat → U96 `redefines` example, but (corrected 2026-12-06) the loop did
+  not put that file in the prompt, so the gains below come from the lint alone.
 - Two more runs per domain (C1, C2), all PASS.
 - Duplicate or repeated attributes: 0 in all four C runs, vs 25 across the six B runs (B2 U-boat 17,
   B3 U-boat 8).
 - U-boat `redefines`: 26 and 30, vs 2–3 in B.
 - Quotes, unit conversions and exclusions are unchanged. Cost is $0.07–0.27 per run.
 - Details: `haiku55_end_to_end/FINDINGS.md` § Runs C.
+
+### Follow-up: architecture first, loop v3 (runs D, 2026-12-06)
+- One file per package, a compiled skeleton phase before values, rustc-enforced Source lines
+  (`require_source`), a multiplicity lint, a library reference tool, an edit tool and a rubric review.
+- Four runs, all PASS, 0 duplicates, 0 `*_count` attributes, 0 real quote misses.
+- Most structural failures now happen in the skeleton phase. The rubric review added an abstract mission
+  base in D2 Apollo.
+- U-boat coverage fell to about half of C (25 vs 49-50 sourced facts); Apollo held. Cost $0.08-0.44.
+- Details: `haiku55_end_to_end/FINDINGS.md` § Runs D.
+
+### Follow-up: coverage step + prompt caching (runs E, F, 2026-12-06)
+- Coverage step: before finish, the loop shows the model every relevant scope section it never read,
+  ranked by goal relevance (up to 6 rounds). Prompt caching on the system prompt and conversation.
+- F (both on): mean 46.8 sourced facts vs 43.3 (C) and 32.8 (D); U-boat 33-44 vs 25 in D; Apollo up to 67.
+  Mean cost $0.28 per run (E without caching: $1.22). Output tokens per fact flat at about 1,600.
+- Details: `haiku55_end_to_end/FINDINGS.md` § Runs E and F.
 
 ## Recommendations
 1. Use grammar/JSON-schema-constrained output (llama.cpp `response_format`/grammar) for local Gemma.
