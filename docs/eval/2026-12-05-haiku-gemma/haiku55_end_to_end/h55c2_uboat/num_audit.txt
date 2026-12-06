@@ -1,0 +1,44 @@
+numbers in KB: 360 | not literally in KB: 43
+  L  81       3.0867 | /// Source: Submarine snorkel › Operational limitations (line 25): "limited to six knots" (6 kn = 3.0867 m/s).
+  L  82       3.0867 | #[sysml::attr(default = 3.0867, unit = "m/s")]
+  L 117          001 | #[sysml::satisfy(req = OperatingDepthRequirement, id = "DEP-REQ-001")]
+  L 131       2.0594 | /// Source: German submarine U-47 (1938) › Design (line 11): "producing a total of 2800 to 3200 PS" (2800 PS =
+  L 132    2059400.0 | #[sysml::attr(default = 2059400.0, unit = "W")]
+  L 134       2.3536 | /// Source: German submarine U-47 (1938) › Design (line 11): "producing a total of 2800 to 3200 PS" (3200 PS =
+  L 135    2353600.0 | #[sysml::attr(default = 2353600.0, unit = "W")]
+  L 149        551.6 | /// Source: German submarine U-47 (1938) › Design (line 11): "producing a total of 750 PS" (750 PS = 551.6 kW)
+  L 150     551600.0 | #[sysml::attr(default = 551600.0, unit = "W")]
+  L 169          001 | #[sysml::satisfy(req = SnorkelSpeedRequirement, id = "SNK-REQ-001")]
+  L 182        0.533 | #[sysml::attr(default = 0.533, unit = "m")]
+  L 198        0.088 | #[sysml::attr(default = 0.088, unit = "m")]
+  L 218      15.4333 | /// Common torpedo base: running speed 30 kn (15.4333 m/s); range varies by variant.
+  L 223      15.4333 | #[sysml::attr(default = 15.4333, unit = "m/s")]
+  L 236        7.163 | #[sysml::attr(default = 7.163, unit = "m")]
+  L 239       0.5334 | #[sysml::attr(default = 0.5334, unit = "m")]
+  L 372     753000.0 | #[sysml::attr(redefines = "surfacedDisplacement", default = 753000.0, unit = "kg")]
+  L 375     857000.0 | #[sysml::attr(redefines = "submergedDisplacement", default = 857000.0, unit = "kg")]
+  L 378         66.5 | #[sysml::attr(redefines = "totalLength", default = 66.5, unit = "m")]
+  L 381         48.8 | #[sysml::attr(redefines = "pressureHullLength", default = 48.8, unit = "m")]
+  L 384          6.2 | #[sysml::attr(redefines = "beam", default = 6.2, unit = "m")]
+  L 392       9.2086 | /// Source: German submarine U-47 (1938) › Design (line 11): "maximum surface speed of 17.9 kn" (9.2086 m/s)
+  L 393       9.2086 | #[sysml::attr(redefines = "maxSurfaceSpeed", default = 9.2086, unit = "m/s")]
+  L 395       4.1156 | /// Source: German submarine U-47 (1938) › Design (line 11): "maximum submerged speed of 8 kn" (4.1156 m/s)
+  L 396       4.1156 | #[sysml::attr(redefines = "maxSubmergedSpeed", default = 4.1156, unit = "m/s")]
+  L 398     16112400 | /// Source: German submarine U-47 (1938) › Design (line 11): "8700 nmi at 10 kn" (8700 nmi = 16112400 m)
+  L 399   16112400.0 | #[sysml::attr(redefines = "surfacedRange", default = 16112400.0, unit = "m")]
+  L 401       166680 | /// Source: German submarine U-47 (1938) › Design (line 11): "90 nmi at 4 kn" (90 nmi = 166680 m)
+  L 402     166680.0 | #[sysml::attr(redefines = "submergedRange", default = 166680.0, unit = "m")]
+  L 422     769000.0 | #[sysml::attr(redefines = "surfacedDisplacement", default = 769000.0, unit = "kg")]
+  L 425     871000.0 | #[sysml::attr(redefines = "submergedDisplacement", default = 871000.0, unit = "kg")]
+  L 428         67.1 | #[sysml::attr(redefines = "totalLength", default = 67.1, unit = "m")]
+  L 431         50.5 | #[sysml::attr(redefines = "pressureHullLength", default = 50.5, unit = "m")]
+  L 434          6.2 | #[sysml::attr(redefines = "beam", default = 6.2, unit = "m")]
+  L 437          9.6 | #[sysml::attr(redefines = "height", default = 9.6, unit = "m")]
+  L 442       9.1057 | /// Source: German submarine U-96 (1940) › Design (line 9): "maximum surface speed of 17.7 kn" (9.1057 m/s)
+  L 443       9.1057 | #[sysml::attr(redefines = "maxSurfaceSpeed", default = 9.1057, unit = "m/s")]
+  L 445       3.9098 | /// Source: German submarine U-96 (1940) › Design (line 9): "maximum submerged speed of 7.6 kn" (3.9098 m/s)
+  L 446       3.9098 | #[sysml::attr(redefines = "maxSubmergedSpeed", default = 3.9098, unit = "m/s")]
+  L 448     15742000 | /// Source: German submarine U-96 (1940) › Design (line 9): "8500 nmi at 10 kn" (8500 nmi = 15742000 m)
+  L 449   15742000.0 | #[sysml::attr(redefines = "surfacedRange", default = 15742000.0, unit = "m")]
+  L 451       148160 | /// Source: German submarine U-96 (1940) › Design (line 9): "80 nmi at 4 kn" (80 nmi = 148160 m)
+  L 452     148160.0 | #[sysml::attr(redefines = "submergedRange", default = 148160.0, unit = "m")]

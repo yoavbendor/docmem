@@ -1,0 +1,35 @@
+numbers in KB: 127 | not literally in KB: 34
+  L  83       3.0867 | /// (6 kn = 3.0867 m/s, converted to SI) to avoid damaging or breaking the snorkel tube.
+  L  89       3.0867 | /// LIMIT: six knots (6 kn = 3.0867 m/s).
+  L  90       3.0867 | #[sysml::attr(unit = "m/s", default = 3.0867)]
+  L 130          002 | #[sysml::satisfy(req = DivingDepthRequirement, id = "VII-REQ-002")]
+  L 133       0.0185 | /// Type VIIC base hull thickness, 18.5 mm (0.0185 m).
+  L 134       0.0185 | #[sysml::attr(unit = "m", default = 0.0185)]
+  L 144        0.021 | /// Type VIIC/41 pressure hull variant: hull thickness raised from 18.5 mm to 21 mm (0.021 m),
+  L 150        0.021 | #[sysml::attr(unit = "m", default = 0.021)]
+  L 155          630 | /// range at 10 kn (2500 nmi = 4 630 000 m), standard displacement 517 t (517 000 kg),
+  L 155          000 | /// range at 10 kn (2500 nmi = 4 630 000 m), standard displacement 517 t (517 000 kg),
+  L 155          000 | /// range at 10 kn (2500 nmi = 4 630 000 m), standard displacement 517 t (517 000 kg),
+  L 156        2.088 | /// diesel options MAN M6V40/46 at 2800 bhp (2.088 MW) and Germaniawerft F46 at 3200 bhp (2.386 MW).
+  L 156        2.386 | /// diesel options MAN M6V40/46 at 2800 bhp (2.088 MW) and Germaniawerft F46 at 3200 bhp (2.386 MW).
+  L 163      40000.0 | #[sysml::attr(unit = "kg", default = 40000.0)]
+  L 165    4630000.0 | #[sysml::attr(unit = "m", default = 4630000.0)]
+  L 167     517000.0 | #[sysml::attr(unit = "kg", default = 517000.0)]
+  L 169    2087960.0 | #[sysml::attr(unit = "W", default = 2087960.0)]
+  L 171    2386240.0 | #[sysml::attr(unit = "W", default = 2386240.0)]
+  L 179          001 | #[sysml::satisfy(req = SnorkelRaisedSpeedRequirement, id = "VII-REQ-001")]
+  L 184       3.0867 | #[sysml::attr(unit = "m/s", default = 3.0867)]
+  L 186         4500 | /// Surface visibility of diesel exhaust: about 4.5 km (4500 m).
+  L 187       4500.0 | #[sysml::attr(unit = "m", default = 4500.0)]
+  L 192       8.7455 | /// Type VIIC maximum speed 17 kn (8.7455 m/s). Rated power for the VIIC is not stated in the KB.
+  L 201       8.7455 | #[sysml::attr(unit = "m/s", default = 8.7455)]
+  L 229       0.5334 | /// Torpedo tube set: four bow tubes and one stern tube, 53.3 cm (0.5334 m) diameter.
+  L 239       0.5334 | #[sysml::attr(unit = "m", default = 0.5334)]
+  L 244      20.5778 | /// 1538 kg prepared for launch; 40 kn (20.5778 m/s) setting with 7500 m maximum running distance.
+  L 249       0.5334 | #[sysml::attr(unit = "m", default = 0.5334)]
+  L 251        7.163 | #[sysml::attr(unit = "m", default = 7.163)]
+  L 255      20.5778 | #[sysml::attr(unit = "m/s", default = 20.5778)]
+  L 267       0.5334 | #[sysml::attr(unit = "m", default = 0.5334)]
+  L 271      60000.0 | #[sysml::attr(unit = "W", default = 60000.0)]
+  L 273      72000.0 | #[sysml::attr(unit = "W", default = 72000.0)]
+  L 284        0.088 | #[sysml::attr(unit = "m", default = 0.088)]

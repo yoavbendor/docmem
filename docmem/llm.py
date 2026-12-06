@@ -105,16 +105,26 @@ class Chat:
 
         kwargs: dict = {
             "model": self.model,
-            "temperature": 0,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
+        if getattr(self, "_send_temperature", True):
+            kwargs["temperature"] = 0
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
         effort = reasoning_effort or os.environ.get("DOCMEM_REASONING_EFFORT")
         if effort:
             kwargs["reasoning_effort"] = effort
         try:
-            r = self.client.chat.completions.create(**kwargs)
+            try:
+                r = self.client.chat.completions.create(**kwargs)
+            except BadRequestError as e:
+                # Newer models (e.g. claude-haiku-5-5) reject `temperature`; drop it for this Chat.
+                if "temperature" in kwargs and "temperature" in str(e).lower():
+                    self._send_temperature = False
+                    kwargs.pop("temperature")
+                    r = self.client.chat.completions.create(**kwargs)
+                else:
+                    raise
         except BadRequestError as e:
             message = str(e)
             low = message.lower()

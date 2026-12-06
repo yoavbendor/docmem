@@ -1,0 +1,16 @@
+=== F1 [part] (common) 8.8 cm SK C/35 naval gun ===
+Claim:  The 8.8 cm SK C/35 was a German naval gun.
+Fields: {"name": "8.8 cm SK C/35"}
+Quote:  "The 8.8 cm SK C/35 was a German naval gun used in World War II."
+Source: 8.8 cm SK C/35 naval gun (line 3) [ok] | https://en.wikipedia.org/w/index.php?oldid=1311166592
+=== F2 [part] (common) 8.8 cm SK C/35 naval gun ===
+Claim:  The 8.8 cm SK C/35 gun weighed 776 kg.
+Fields: {"name": "weight", "value": "776", "unit": "kg"}
+Quote:  "The 8.8 cm SK C/35 gun weighed 776 kg"
+Source: 8.8 cm SK C/35 naval gun › Description (line 7) [ok] | https://en.wikipedia.org/w/index.php?oldid=1311166592
+=== F3 [part] (common) 8.8 cm SK C/35 naval gun ===
+Claim:  The 8.8 cm SK C/35 gun had an overall length of 3.985 m.
+Fields: {"name": "length", "value": "3.985", "unit": "m"}
+Quote:  "and had an overall length of 3.985 m"
+Source: 8.8 cm SK C/35 naval gun › Description (line 7) [ok] | https://en.wikipedia.org/w/index.php?oldid=1311166592
+Progress: sections 2/28 | emitted 3 | queued 6 | rejected 0

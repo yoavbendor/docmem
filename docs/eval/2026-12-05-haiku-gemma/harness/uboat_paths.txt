@@ -1,0 +1,8 @@
+Type VII submarine › Subclasses › Type VIIC
+Type VII submarine › Subclasses › Type VIIB
+Type VII submarine › Armament
+G7e torpedo › G7e(TII)
+G7a torpedo › Technical data for G7a(TI) torpedo
+8.8 cm SK C/35 naval gun › Description
+Submarine snorkel › Operational limitations
+German submarine U-96 (1940) › Design

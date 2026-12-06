@@ -1,0 +1,48 @@
+numbers in KB: 194 | not literally in KB: 47
+  L  18          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L  82      15240.0 | #[sysml::attr(default = 15240.0, unit = "m")]
+  L  96     172800.0 | #[sysml::attr(default = 172800.0, unit = "s")]
+  L 139     110.6424 | #[sysml::attr(default = 110.6424, unit = "m")]
+  L 163   33361662.1 | #[sysml::attr(redefines = "thrust", default = 33361662.1, unit = "N")]
+  L 169    137438.85 | #[sysml::attr(redefines = "dryMass", default = 137438.85, unit = "kg")]
+  L 181    4448221.6 | #[sysml::attr(redefines = "thrust", default = 4448221.6, unit = "N")]
+  L 187     43091.28 | #[sysml::attr(redefines = "dryMass", default = 43091.28, unit = "kg")]
+  L 198          171 | /// Source: Saturn V › Mission profile › S-IVB sequence (line 171): "The third stage burned for about 2.5 minu
+  L 201          171 | /// Source: Saturn V › Mission profile › S-IVB sequence (line 171): "the S-IVB's single J-2 engine"
+  L 262          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 263     91188.54 | #[sysml::attr(redefines = "thrust", default = 91188.54, unit = "N")]
+  L 265          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS Isp: 314
+  L 268          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine p
+  L 269     18411.31 | #[sysml::attr(redefines = "propellantMass", default = 18411.31, unit = "kg")]
+  L 277          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 280          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 283          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "two
+  L 286          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "eac
+  L 287     147.8711 | #[sysml::attr(default = 147.8711, unit = "kg")]
+  L 289          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Spacecraft d
+  L 290      2804.16 | #[sysml::attr(default = 2804.16, unit = "m/s")]
+  L 311      2048000 | /// Source: Apollo Guidance Computer (line 3): "a 2.048 MHz crystal clock" (2.048 MHz = 2048000 Hz)
+  L 312    2048000.0 | #[sysml::attr(default = 2048000.0, unit = "Hz")]
+  L 321      2150.03 | #[sysml::attr(default = 2150.03, unit = "kg")]
+  L 324       4672.0 | #[sysml::attr(default = 4672.0, unit = "kg")]
+  L 327     15568.78 | #[sysml::attr(default = 15568.78, unit = "N")]
+  L 333      2352.78 | #[sysml::attr(default = 2352.78, unit = "kg")]
+  L 341          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "Mass including propellant: 22,78
+  L 342     10334.19 | #[sysml::attr(default = 10334.19, unit = "kg")]
+  L 351          001 | #[sysml::satisfy(req = DpsPericynthionRequirement, id = "APOLLO-REQ-DPS-001")]
+  L 354          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS thrust: 10,125 lbf" (convert
+  L 355     45038.24 | #[sysml::attr(redefines = "thrust", default = 45038.24, unit = "N")]
+  L 357          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS specific impulse: 311 s"
+  L 360          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS propellant mass: 18,000 lb" 
+  L 361      8164.66 | #[sysml::attr(redefines = "propellantMass", default = 8164.66, unit = "kg")]
+  L 367          001 | #[sysml::satisfy(req = LmSurfaceStayRequirement, id = "APOLLO-REQ-LM-001")]
+  L 373       172800 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 85): "sufficient for a lunar surface sta
+  L 374     172800.0 | #[sysml::attr(default = 172800.0, unit = "s")]
+  L 416          167 | /// Provenance: Apollo 11 › Mission › Landing (line 167)
+  L 421          167 | /// Source: Apollo 11 › Mission › Landing (line 167): "with 216 lb of usable fuel remaining" (converted to kg)
+  L 422        97.98 | #[sysml::attr(default = 97.98, unit = "kg")]
+  L 424          167 | /// Source: Apollo 11 › Mission › Landing (line 167): "about 12 minutes and 35 seconds after the start of its 
+  L 424          755 | /// Source: Apollo 11 › Mission › Landing (line 167): "about 12 minutes and 35 seconds after the start of its 
+  L 425        755.0 | #[sysml::attr(default = 755.0, unit = "s")]
+  L 429          237 | /// Provenance: Apollo 13 (line 9); Apollo 13 › Investigation and response; Electrical power system (line 237)
+  L 434          237 | /// Source: Apollo 13 (line 9): "an oxygen tank in the service module (SM) exploded two days into the mission"

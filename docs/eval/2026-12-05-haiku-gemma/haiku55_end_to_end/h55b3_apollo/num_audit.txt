@@ -1,0 +1,75 @@
+numbers in KB: 209 | not literally in KB: 74
+  L  26          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Electrical s
+  L  40          169 | /// Source: Apollo 13 › Investigation and response › Changes in response (line 169): "The LM was modified to m
+  L  58        45038 | /// Descent propulsion thrust envelope: the throttle range upper limit of 10125 lbf (45038 N).
+  L  64        45038 | /// Source: Descent propulsion system › Development (line 11): "The engine could throttle between 1050 and(-) 
+  L  65      45038.0 | #[sysml::attr(default = 45038.0, unit = "N")]
+  L 105          193 | /// Source: Apollo Guidance Computer › Design › Software (line 193): "The average pseudo-instruction required 
+  L 106        0.024 | #[sysml::attr(default = 0.024, unit = "s")]
+  L 114      6.672e6 | /// Source: Rocketdyne F-1 › Design (line 23): "generating 1500000 lbf of thrust" (1500000 lbf = 6.672e6 N)
+  L 115      6.672e6 | #[sysml::attr(default = 6.672e6, unit = "N")]
+  L 133           63 | /// Source: Saturn V › Specifications (line 63): "It provided 7,500,000 lbf of thrust at sea level." (= 3.336e
+  L 133      3.336e7 | /// Source: Saturn V › Specifications (line 63): "It provided 7,500,000 lbf of thrust at sea level." (= 3.336e
+  L 134      3.336e7 | #[sysml::attr(default = 3.336e7, unit = "N")]
+  L 136           63 | /// Source: Saturn V › Specifications (line 63): "The S-IC had a dry mass of about 303000 lbs." (= 1.374e5 kg)
+  L 136      1.374e5 | /// Source: Saturn V › Specifications (line 63): "The S-IC had a dry mass of about 303000 lbs." (= 1.374e5 kg)
+  L 137      1.374e5 | #[sysml::attr(default = 1.374e5, unit = "kg")]
+  L 139           63 | /// Source: Saturn V › Specifications (line 63): "When fully fueled at launch, it had a total mass of 4881000 
+  L 139      2.214e6 | /// Source: Saturn V › Specifications (line 63): "When fully fueled at launch, it had a total mass of 4881000 
+  L 140      2.214e6 | #[sysml::attr(default = 2.214e6, unit = "kg")]
+  L 142           63 | /// Source: Saturn V › Specifications (line 63): "The S-IC had a burn time of approximately 150 seconds."
+  L 145           63 | /// Source: Saturn V › Specifications (line 63): "The S-IC was powered by five Rocketdyne F-1 engines arrayed 
+  L 166      4.448e6 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "The second stage accelerated the Saturn 
+  L 167      4.448e6 | #[sysml::attr(redefines = "thrust", default = 4.448e6, unit = "N")]
+  L 169      4.309e4 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "The S-II had a dry mass of about 95000 l
+  L 170      4.309e4 | #[sysml::attr(redefines = "dryMass", default = 4.309e4, unit = "kg")]
+  L 172      4.704e5 | /// Source: Saturn V › Specifications › S-II second stage (line 87): "when fully fueled, it weighed 1037000 lb
+  L 173      4.704e5 | #[sysml::attr(redefines = "loadedMass", default = 4.704e5, unit = "kg")]
+  L 211           63 | /// Source: Saturn V › Specifications (line 63): "Fully fueled, the Saturn V had a mass of 6,221,823 to 6,537,
+  L 211      2.822e6 | /// Source: Saturn V › Specifications (line 63): "Fully fueled, the Saturn V had a mass of 6,221,823 to 6,537,
+  L 212      2.822e6 | #[sysml::attr(default = 2.822e6, unit = "kg")]
+  L 214           63 | /// Source: Saturn V › Specifications (line 63): "with a low Earth orbit (LEO) payload capacity of about 14000
+  L 215        1.4e5 | #[sysml::attr(default = 1.4e5, unit = "kg")]
+  L 217           63 | /// Source: Saturn V › Specifications (line 63): "could send about 43500 kg to the Moon."
+  L 218       4.35e4 | #[sysml::attr(default = 4.35e4, unit = "kg")]
+  L 234          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 234      9.119e4 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 235      9.119e4 | #[sysml::attr(default = 9.119e4, unit = "N")]
+  L 237          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS Isp: 314
+  L 240          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Service Prop
+  L 240      2.994e3 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Service Prop
+  L 241      2.994e3 | #[sysml::attr(default = 2.994e3, unit = "kg")]
+  L 249          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 252          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 255          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 265          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "eac
+  L 265       147.87 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "eac
+  L 266       147.87 | #[sysml::attr(default = 147.87, unit = "kg")]
+  L 296          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Mass: 54060 
+  L 296      2.452e4 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "Mass: 54060 
+  L 297      2.452e4 | #[sysml::attr(default = 2.452e4, unit = "kg")]
+  L 309          001 | #[sysml::satisfy(req = DescentEngineThrustRequirement, id = "APL-REQ-001")]
+  L 312          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS thrust: 10,125 lbf, throttle
+  L 312      4.504e4 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS thrust: 10,125 lbf, throttle
+  L 313      4.504e4 | #[sysml::attr(default = 4.504e4, unit = "N")]
+  L 315          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS specific impulse: 311 s (3,0
+  L 318        178.7 | /// Source: Descent propulsion system › Development (line 11): "It weighed 394 lb" (= 178.7 kg)
+  L 319        178.7 | #[sysml::attr(default = 178.7, unit = "kg")]
+  L 327          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "Mass including propellant: 22,78
+  L 327      1.033e4 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "Mass including propellant: 22,78
+  L 328      1.033e4 | #[sysml::attr(default = 1.033e4, unit = "kg")]
+  L 330          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS propellant mass: 18,000 lb s
+  L 330      8.165e3 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS propellant mass: 18,000 lb s
+  L 331      8.165e3 | #[sysml::attr(default = 8.165e3, unit = "kg")]
+  L 341      2.150e3 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 85): "Mass, dry: 4740 lb" (= 2.150e3 kg)
+  L 342      2.150e3 | #[sysml::attr(default = 2.150e3, unit = "kg")]
+  L 344      4.672e3 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 85): "Mass, gross: 10300 lb" (= 4.672e3 
+  L 345      4.672e3 | #[sysml::attr(default = 4.672e3, unit = "kg")]
+  L 347      1.557e4 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 85): "APS thrust: 3,500 lbf" (= 1.557e4 
+  L 348      1.557e4 | #[sysml::attr(default = 1.557e4, unit = "N")]
+  L 360       172800 | /// Source: Apollo Lunar Module › Specifications › Ascent stage (line 85): "stored in amounts sufficient for a
+  L 361     172800.0 | #[sysml::attr(default = 172800.0, unit = "s")]
+  L 395          167 | /// Apollo 11 mission (Eagle landing, Columbia in lunar orbit). Provenance: Apollo 11 › Mission › Landing (lin
+  L 400          167 | /// Source: Apollo 11 › Mission › Landing (line 167): "the lunar module had landed safely on the Moon with 216
+  L 400        97.98 | /// Source: Apollo 11 › Mission › Landing (line 167): "the lunar module had landed safely on the Moon with 216
+  L 401        97.98 | #[sysml::attr(default = 97.98, unit = "kg")]

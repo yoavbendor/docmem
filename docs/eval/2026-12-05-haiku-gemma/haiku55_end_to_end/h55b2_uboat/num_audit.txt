@@ -1,0 +1,62 @@
+numbers in KB: 403 | not literally in KB: 61
+  L  59     0.514444 | /// Source: Submarine snorkel › Operational limitations (line 25): "U-boats with their snorkels raised were li
+  L  60        3.087 | #[sysml::attr(unit = "m/s", default = 3.087)]
+  L 139          123 | /// Provenance: U-boat › Interwar years (1919–1939) › U-Boat design and layout (line 123). Battery compartment
+  L 145          123 | /// Source: U-boat › Interwar years (1919–1939) › U-Boat design and layout (line 123): "with a battery compart
+  L 166        0.533 | /// Source: Type VII submarine › Armament (line 23): "53.3 cm torpedo tubes" (53.3 cm = 0.533 m)
+  L 167        0.533 | #[sysml::attr(unit = "m", default = 0.533)]
+  L 175        0.088 | /// Source: 8.8 cm SK C/35 naval gun › Description (line 7): "The gun fired a 9.5 kg projectile 88 mm in diame
+  L 176        0.088 | #[sysml::attr(unit = "m", default = 0.088)]
+  L 199       0.5334 | /// Source: G7a torpedo › Design (line 11): "The G7a(TI) torpedo was 533.4 mm in diameter" (533.4 mm = 0.5334 
+  L 200       0.5334 | #[sysml::attr(unit = "m", default = 0.5334)]
+  L 215        7.163 | /// Source: G7a torpedo › Design (line 11): "7163 mm in length" (7.163 m)
+  L 216        7.163 | #[sysml::attr(unit = "m", default = 7.163)]
+  L 221       20.578 | /// Source: G7a torpedo › Design (line 11): "7,500 m at 74 km/h (8,250 yd at 40 kt)" (40 kn = 20.578 m/s)
+  L 222       20.578 | #[sysml::attr(unit = "m/s", default = 20.578)]
+  L 284        40000 | /// Source: Type VII submarine › Subclasses › Type VIIB (line 39): "saddle tanks with 40 t of fuel added 2500 
+  L 285      40000.0 | #[sysml::attr(unit = "kg", default = 40000.0)]
+  L 299        8.746 | /// Source: Type VII submarine › Subclasses › Type VIIC (line 47): "the 2800 bhp MAN M6V40/46, which gave a to
+  L 300        8.746 | #[sysml::attr(unit = "m/s", default = 8.746)]
+  L 311       753000 | /// Source: German submarine U-47 (1938) › Design (line 13): "U-47 had a displacement of 753 t when at the sur
+  L 312     753000.0 | #[sysml::attr(unit = "kg", default = 753000.0)]
+  L 314       857000 | /// Source: German submarine U-47 (1938) › Design (line 13): "857 t while submerged" (857 t = 857000 kg)
+  L 315     857000.0 | #[sysml::attr(unit = "kg", default = 857000.0)]
+  L 318         66.5 | #[sysml::attr(unit = "m", default = 66.5)]
+  L 321         48.8 | #[sysml::attr(unit = "m", default = 48.8)]
+  L 324          6.2 | #[sysml::attr(unit = "m", default = 6.2)]
+  L 332        9.209 | /// Source: German submarine U-47 (1938) › Design (line 13): "a maximum surface speed of 17.9 kn" (17.9 kn = 9
+  L 333        9.209 | #[sysml::attr(unit = "m/s", default = 9.209)]
+  L 335        4.116 | /// Source: German submarine U-47 (1938) › Design (line 13): "a maximum submerged speed of 8 kn" (8 kn = 4.116
+  L 336        4.116 | #[sysml::attr(unit = "m/s", default = 4.116)]
+  L 338       166680 | /// Source: German submarine U-47 (1938) › Design (line 13): "could operate for 90 nmi at 4 kn" (90 nmi = 1666
+  L 339     166680.0 | #[sysml::attr(unit = "m", default = 166680.0)]
+  L 341     16112400 | /// Source: German submarine U-47 (1938) › Design (line 13): "she could travel 8700 nmi at 10 kn" (8700 nmi = 
+  L 342   16112400.0 | #[sysml::attr(unit = "m", default = 16112400.0)]
+  L 344     2.0594e6 | /// Source: German submarine U-47 (1938) › Design (line 13): "producing a total of 2800 to 3200 PS" (2800 PS =
+  L 345     2.0594e6 | #[sysml::attr(unit = "W", default = 2.0594e6)]
+  L 347     2.3536e6 | /// Source: German submarine U-47 (1938) › Design (line 13): "producing a total of 2800 to 3200 PS" (3200 PS =
+  L 348     2.3536e6 | #[sysml::attr(unit = "W", default = 2.3536e6)]
+  L 350     5.5162e5 | /// Source: German submarine U-47 (1938) › Design (line 13): "two AEG GU 460/8-276 double-acting electric moto
+  L 351     5.5162e5 | #[sysml::attr(unit = "W", default = 5.5162e5)]
+  L 367       769000 | /// Source: German submarine U-96 (1940) › Design (line 9): "U-96 had a displacement of 769 t when at the surf
+  L 368     769000.0 | #[sysml::attr(unit = "kg", default = 769000.0)]
+  L 370       871000 | /// Source: German submarine U-96 (1940) › Design (line 9): "871 t while submerged" (871 t = 871000 kg)
+  L 371     871000.0 | #[sysml::attr(unit = "kg", default = 871000.0)]
+  L 374         67.1 | #[sysml::attr(unit = "m", default = 67.1)]
+  L 377         50.5 | #[sysml::attr(unit = "m", default = 50.5)]
+  L 380          6.2 | #[sysml::attr(unit = "m", default = 6.2)]
+  L 383          9.6 | #[sysml::attr(unit = "m", default = 9.6)]
+  L 388        9.106 | /// Source: German submarine U-96 (1940) › Design (line 9): "maximum surface speed of 17.7 kn" (17.7 kn = 9.10
+  L 389        9.106 | #[sysml::attr(redefines = "maxSurfaceSpeed", unit = "m/s", default = 9.106)]
+  L 391        3.910 | /// Source: German submarine U-96 (1940) › Design (line 9): "a maximum submerged speed of 7.6 kn" (7.6 kn = 3.
+  L 392         3.91 | #[sysml::attr(unit = "m/s", default = 3.91)]
+  L 394       148160 | /// Source: German submarine U-96 (1940) › Design (line 9): "When submerged, the boat could operate for 80 nmi
+  L 395     148160.0 | #[sysml::attr(unit = "m", default = 148160.0)]
+  L 397     15742000 | /// Source: German submarine U-96 (1940) › Design (line 9): "when surfaced, she could travel 8500 nmi at 10 kn
+  L 398   15742000.0 | #[sysml::attr(unit = "m", default = 15742000.0)]
+  L 400     2.0594e6 | /// Source: German submarine U-96 (1940) › Design (line 9): "producing a total of 2800 to 3200 PS" (2800 PS = 
+  L 401     2.0594e6 | #[sysml::attr(unit = "W", default = 2.0594e6)]
+  L 403     2.3536e6 | /// Source: German submarine U-96 (1940) › Design (line 9): "producing a total of 2800 to 3200 PS" (3200 PS = 
+  L 404     2.3536e6 | #[sysml::attr(unit = "W", default = 2.3536e6)]
+  L 406     5.5162e5 | /// Source: German submarine U-96 (1940) › Design (line 9): "two AEG GU 460/8–27 double-acting electric motors
+  L 407     5.5162e5 | #[sysml::attr(unit = "W", default = 5.5162e5)]

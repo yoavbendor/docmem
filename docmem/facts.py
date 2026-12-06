@@ -286,11 +286,26 @@ def _extract_numeric_tokens(obj: Any) -> list[str]:
     return nums
 
 
-def verify_numbers_in_text(fields: dict, text: str) -> tuple[bool, str | None]:
+# Fields that name things rather than measure them: digits there are designators ("Apollo 11",
+# "F-1", "U-96"), which the enclosing document/section title may establish without the passage
+# repeating them.
+_NAME_FIELDS = frozenset({"name", "parent", "from", "to", "interface", "on_event", "to_state", "component", "part"})
+
+
+def verify_numbers_in_text(fields: dict, text: str, context: str = "") -> tuple[bool, str | None]:
     """Ensure any numeric value claimed in ``fields`` appears in ``text`` (or matches a scaled SI form
-    or spelled-out English number word such as ``one``, ``two``, ``five``)."""
+    or spelled-out English number word such as ``one``, ``two``, ``five``). Numbers inside name-like
+    fields (``_NAME_FIELDS``) are also accepted when they occur in ``context`` (document title and
+    section path)."""
     if not isinstance(fields, dict):
         return True, None
+    if context:
+        ctx_nums = set(_NUM_RE.findall(_COMMA_NUM_RE.sub("", context)))
+        name_nums = set(_extract_numeric_tokens({k: v for k, v in fields.items() if k in _NAME_FIELDS}))
+        fields = {k: v for k, v in fields.items() if k not in _NAME_FIELDS}
+        unresolved = sorted(n for n in name_nums if n not in ctx_nums)
+        if unresolved:
+            fields["__names__"] = unresolved
     norm_text = _COMMA_NUM_RE.sub("", text)
     text_nums = set(_NUM_RE.findall(norm_text))
     for w in _WORD_RE.findall(text.casefold()):
@@ -342,28 +357,37 @@ def _parse_json_response(raw: str) -> dict:
                 return data
         except json.JSONDecodeError:
             pass
-    # Salvage complete fact objects if a small/thinking model hit max_tokens mid-array
-    m = re.search(r'"facts"\s*:\s*\[', txt)
-    if m:
-        dec = json.JSONDecoder()
-        pos = m.end()
-        facts_out: list[dict] = []
-        while pos < len(txt):
-            while pos < len(txt) and txt[pos] in " \t\r\n,":
-                pos += 1
-            if pos >= len(txt) or txt[pos] != "{":
-                break
-            try:
-                obj, next_pos = dec.raw_decode(txt, pos)
-                if isinstance(obj, dict):
-                    facts_out.append(obj)
-                pos = next_pos
-            except json.JSONDecodeError:
-                break
-        if facts_out:
-            return {"facts": facts_out}
+    # Salvage every complete fact object. Small models (e.g. Gemma 4 E2B) often emit one
+    # `{"facts": [...]}` wrapper per fact, bare fact objects followed by stray `]}`, or hit
+    # max_tokens mid-array; keeping only the first object silently dropped most verified facts.
+    facts_out = _salvage_fact_objects(txt)
+    if facts_out:
+        return {"facts": facts_out}
     data = json.loads(txt[start : end + 1] if start >= 0 and end > start else txt)
     return data if isinstance(data, dict) else {"facts": []}
+
+
+def _salvage_fact_objects(txt: str) -> list[dict]:
+    """Collect every complete fact-like JSON object in ``txt`` (in order), unwrapping
+    ``{"facts": [...]}`` wrappers and skipping truncated or malformed fragments."""
+    dec = json.JSONDecoder()
+    out: list[dict] = []
+    pos = 0
+    while True:
+        i = txt.find("{", pos)
+        if i < 0:
+            break
+        try:
+            obj, nxt = dec.raw_decode(txt, i)
+        except json.JSONDecodeError:
+            pos = i + 1  # descend into a truncated wrapper to reach its complete inner objects
+            continue
+        pos = nxt
+        if isinstance(obj, dict) and isinstance(obj.get("facts"), list):
+            out.extend(f for f in obj["facts"] if isinstance(f, dict))
+        elif isinstance(obj, dict) and "kind" in obj:
+            out.append(obj)
+    return out
 
 
 def _group_passage_windows(passages: list[dict], max_window_chars: int = 1200) -> list[list[dict]]:
@@ -424,9 +448,10 @@ def _verify_raw_items(
             rejected.append({"reason": "quote_not_found_in_source", "quote": quote, "claim": claim})
             continue
 
-        nums_ok, bad_num = verify_numbers_in_text(fields, matched_p["text"])
+        context = f"{doc_title} {section_path}"
+        nums_ok, bad_num = verify_numbers_in_text(fields, matched_p["text"], context)
         if not nums_ok:
-            nums_ok, bad_num = verify_numbers_in_text(fields, combined)
+            nums_ok, bad_num = verify_numbers_in_text(fields, combined, context)
         if not nums_ok:
             rejected.append({"reason": f"number_not_in_source:{bad_num}", "claim": claim, "fields": fields})
             continue
@@ -619,9 +644,13 @@ async def next_fact(
     batch: int = 1,
     reset: bool = False,
     max_sections_per_call: int = 5,
+    section_prefixes: list[str] | None = None,
 ) -> dict:
     """Return the next ``batch`` verified modeling facts from ``scope_name``, mining unread sections
-    on demand with ``chat`` and verifying every quote/number deterministically."""
+    on demand with ``chat`` and verifying every quote/number deterministically.
+
+    ``section_prefixes`` targets the miner: only sections whose path starts with one of the prefixes
+    (e.g. ``"Type VII submarine › Subclasses"``) are mined, and only their queued facts are returned."""
     if batch < 1:
         raise ValueError("batch must be >= 1")
     scope = load_scope(kb.root, scope_name)
@@ -649,11 +678,17 @@ async def next_fact(
         done_set = set(state.get("sections_done") or [])
         seen_keys = {_fact_dedup_key(f) for f in (state.get("emitted") or []) + (state.get("queue") or [])}
 
+        prefixes = [p.strip() for p in (section_prefixes or []) if p and p.strip()]
+
+        def in_target(path: str) -> bool:
+            return not prefixes or any(str(path or "").startswith(p) for p in prefixes)
+
         def pop_matching(limit: int) -> list[dict]:
             picked_now: list[dict] = []
             remaining: list[dict] = []
             for f in state["queue"]:
-                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind):
+                f_path = (f.get("provenance") or {}).get("section_path") or ""
+                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind) and in_target(f_path):
                     picked_now.append(f)
                 else:
                     remaining.append(f)
@@ -663,7 +698,8 @@ async def next_fact(
         picked = pop_matching(batch)
         mined_now = 0
         while len(picked) < batch and mined_now < max_sections_per_call:
-            unread = [sid for sid in ordered_secs if sid not in done_set]
+            unread = [sid for sid in ordered_secs if sid not in done_set
+                      and in_target(str(sec_nodes.get(sid, {}).get("path") or ""))]
             if not unread:
                 break
             sid = unread[0]
@@ -912,6 +948,9 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--batch", type=int, default=1, help="number of facts to return (default: 1)")
     ap.add_argument("--max-sections", type=int, default=5, help="max unread sections to mine in one call")
     ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
+    ap.add_argument("--section", action="append", default=[], metavar="PATH_PREFIX",
+                    help="only mine/return facts from sections whose path starts with this prefix "
+                         "(repeatable), e.g. --section \"Type VII submarine › Subclasses\"")
     ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
     ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"), help="model preset (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--api-base", default=None)
@@ -950,6 +989,7 @@ def next_fact_main(argv=None) -> None:
             batch=a.batch,
             reset=a.reset,
             max_sections_per_call=a.max_sections,
+            section_prefixes=a.section,
         )
     )
     if a.json:

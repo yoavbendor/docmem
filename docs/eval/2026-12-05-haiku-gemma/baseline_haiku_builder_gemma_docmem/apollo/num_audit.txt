@@ -1,0 +1,41 @@
+numbers in KB: 120 | not literally in KB: 40
+  L  80      1000850 | /// Saturn V S-IVB: the single J-2 engine thrust is stated as 225,000 lbf (1,000,850 N).
+  L  86      1000850 | /// LIMIT: 225,000 lbf = 1,000,850 N (source value used as the design limit).
+  L  87    1000850.0 | #[sysml::attr(default = 1000850.0, unit = "N")]
+  L  94        45038 | /// Apollo Lunar Module descent stage: DPS full thrust is stated as 10,125 lbf (45,038 N),
+  L 101        45038 | /// LIMIT: 10,125 lbf = 45,038 N (source value used as the design limit).
+  L 102      45038.0 | #[sysml::attr(default = 45038.0, unit = "N")]
+  L 159          001 | #[sysml::satisfy(req = SIvbThrustRequirement, id = "APOLLO-REQ-001")]
+  L 169      1000850 | /// Single J-2 engine thrust: 225,000 lbf = 1,000,850 N.
+  L 170    1000850.0 | #[sysml::attr(default = 1000850.0, unit = "N")]
+  L 172        15241 | /// Dry mass: about 33,600 lb = 15,241 kg.
+  L 173      15241.0 | #[sysml::attr(default = 15241.0, unit = "kg")]
+  L 175       120474 | /// Fully fueled mass: about 265,600 lb = 120,474 kg.
+  L 176     120474.0 | #[sysml::attr(default = 120474.0, unit = "kg")]
+  L 196         1361 | /// Ablative heat shield, about 3,000 lb = 1,361 kg.
+  L 197       1361.0 | #[sysml::attr(default = 1361.0, unit = "kg")]
+  L 206        3.912 | /// Diameter 12 ft 10 in = 3.912 m.
+  L 207        3.912 | #[sysml::attr(default = 3.912, unit = "m")]
+  L 209        4.521 | /// Length 14 ft 10 in = 4.521 m.
+  L 210        4.521 | #[sysml::attr(default = 4.521, unit = "m")]
+  L 212        91189 | /// SPS engine thrust 20,500 lbf = 91,189 N.
+  L 213      91189.0 | #[sysml::attr(default = 91189.0, unit = "N")]
+  L 218         2804 | /// Spacecraft delta-v 9,200 ft/s = 2,804 m/s.
+  L 219       2804.0 | #[sysml::attr(default = 2804.0, unit = "m/s")]
+  L 241        3.231 | /// Height 10 ft 7.2 in = 3.231 m (excluding landing probes).
+  L 242        3.231 | #[sysml::attr(default = 3.231, unit = "m")]
+  L 244        9.449 | /// Width/depth with landing gear extended: 31.0 ft = 9.449 m.
+  L 245        9.449 | #[sysml::attr(default = 9.449, unit = "m")]
+  L 247        10334 | /// Mass including propellant: 22,783 lb = 10,334 kg.
+  L 248      10334.0 | #[sysml::attr(default = 10334.0, unit = "kg")]
+  L 250        45038 | /// DPS full thrust 10,125 lbf = 45,038 N, throttleable between 10% and 60%.
+  L 251      45038.0 | #[sysml::attr(default = 45038.0, unit = "N")]
+  L 256         2469 | /// DPS delta-v 8,100 ft/s = 2,469 m/s.
+  L 257       2469.0 | #[sysml::attr(default = 2469.0, unit = "m/s")]
+  L 269         2150 | /// Dry mass 4,740 lb = 2,150 kg.
+  L 270       2150.0 | #[sysml::attr(default = 2150.0, unit = "kg")]
+  L 272         4672 | /// Gross mass 10,300 lb = 4,672 kg.
+  L 273       4672.0 | #[sysml::attr(default = 4672.0, unit = "kg")]
+  L 275        15569 | /// APS engine thrust 3,500 lbf = 15,569 N.
+  L 276      15569.0 | #[sysml::attr(default = 15569.0, unit = "N")]
+  L 295          003 | #[sysml::satisfy(req = AgcCycleTimeRequirement, id = "APOLLO-REQ-003")]
