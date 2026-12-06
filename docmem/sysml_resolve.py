@@ -798,7 +798,7 @@ def show_main(argv=None):
     ap = argparse.ArgumentParser(prog="docmem model-show", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", type=Path, required=True)
-    ap.add_argument("name", help="the qualified name, e.g. 'Apollo11::LunarModule'")
+    ap.add_argument("name", help="the qualified name, e.g. 'PumpLine::PumpHead'")
     a = ap.parse_args(argv)
     store.configure(a.db)
     asyncio.run(show_async(a.name, sys.stdout))

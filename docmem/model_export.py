@@ -1,6 +1,6 @@
 """Export a model DB's resolved model as a nomograph index, for sysmldiag and nomograph-sysml. Model DBs only.
 
-    docmem model-export --db MODELDB --model apollo11 --out index.json [--include-library]
+    docmem model-export --db MODELDB --model pump_line --out index.json [--include-library]
 
 The file has the shape ``nomograph-sysml index`` writes, ``{"elements": [...], "relationships": [...]}``, so
 ``nomograph-sysml stat|check|inspect|trace|query --index`` and ``sysmldiag --index`` read it. Everything comes from the

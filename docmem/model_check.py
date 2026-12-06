@@ -1,8 +1,8 @@
 """Model checks in a model DB: nomograph-sysml's completeness checks on the model's export, kept as findings.
 Model DBs only (never a prose DB). No LLM.
 
-    docmem model-check --db MODELDB --model apollo11 [--nomograph nomograph-sysml]
-    docmem model-gaps  --db MODELDB [--model apollo11] [--check NAME] [--under "Qualified::Prefix"]
+    docmem model-check --db MODELDB --model pump_line [--nomograph nomograph-sysml]
+    docmem model-gaps  --db MODELDB [--model pump_line] [--check NAME] [--under "Qualified::Prefix"]
 
 ``model-check`` exports the model as ``model-export`` does, runs ``nomograph-sysml check all --detail`` on that export
 (in a temporary directory), and stores each finding as a ModelFinding node: name = the element's qualified name,

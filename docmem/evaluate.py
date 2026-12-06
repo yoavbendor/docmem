@@ -38,7 +38,7 @@ def source_name(h) -> str:
 
 def heading_in(path: str, heading: str) -> bool:
     """The heading is one segment of the path (case-insensitive). A model item's path segments are its labels
-    ("model › apollo11 › package P › part def ApolloLunarModule"), so its heading is e.g. "part def ApolloLunarModule"."""
+    ("model › pump_line › package P › part def PumpHeadAssembly"), so its heading is e.g. "part def PumpHeadAssembly"."""
     return heading.strip().lower() in [p.strip().lower() for p in path.split("›")]
 
 

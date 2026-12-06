@@ -147,8 +147,8 @@ MD_EMPHASIS = re.compile(r"(\*\*|__)(.+?)\1")
 
 
 def file_label(path: Path, name: str) -> str:
-    """``parent/name``: files of the same name in sibling directories (``oresat0/beacon.yaml``,
-    ``oresat1/beacon.yaml``, ``obc/index``) are variants a reader and a title scope must tell apart. Derived from
+    """``parent/name``: files of the same name in sibling directories (``variant_a/config.yaml``,
+    ``variant_b/config.yaml``, ``obc/index``) are variants a reader and a title scope must tell apart. Derived from
     the path alone, so scan, refresh and rebuild agree."""
     return f"{path.parent.name}/{name}" if path.parent.name else name
 
