@@ -1,60 +1,17 @@
-# From documents to a SysML model: the pipeline on one page
+# From documents to a SysML model
 
-docmem turns source documents into a verified knowledge base (KB). The modeling loop
-(`tools/modeling_agent_loop.py`) lets a model (Claude Haiku, Gemma, any OpenAI-compatible model) read
-that KB and write an `rsysdsl` model: Rust structs with `#[sysml::...]` attributes that `rustc` checks
-and that compile to SysML v2. Every value in the model quotes the passage it came from.
+The modeling agent loop is part of **rsysdsl**, not docmem. The pipeline page, the loop
+(`modeling_agent_loop.py`) and the one-command runner (`model_from_docs.py`) are in the rsysdsl repository:
 
-```mermaid
-flowchart LR
-  subgraph docmem
-    D[Documents<br/>md, html, rst, pdf, csv, wiki, Confluence] -->|scan + readers| S[sections and passages]
-    S -->|index| KB[(KB)]
-    KB -->|scope save| SC[scope: the documents for one product]
-  end
-  subgraph loop["modeling loop (docmem tools/)"]
-    SC -->|find / read / next-fact| R[research]
-    R --> P[plan_variants:<br/>what is shared, what is per variant]
-    P --> K[skeleton: architecture,<br/>TBD values]
-    K -->|check passes| F[fill: values with<br/>Source quotes]
-    F --> C[coverage: unread sections]
-    C --> V[code review:<br/>reuse and hierarchy]
-    V --> U[rubric] --> FIN[finish]
-  end
-  subgraph rsysdsl
-    K & F -.->|every write| CHK[rsysdsl check:<br/>rustc + strict audit + lint]
-    FIN --> E[.sysml, lint, tbd, view]
-  end
-```
+- `docs/PIPELINE.md`: phases, tools and what each check guarantees.
+- `tools/modeling_loop/`: the loop, its runner, its tests and how to run them.
 
-## Steps
+docmem's part is the knowledge base the loop reads: `docmem scan` (with readers), `docmem index`,
+`docmem scope save`, and the research commands the agent calls (`find`, `read`, `trace`, `note`, `next-fact`,
+`scope sections`), described for the agent in [MINI_SKILL.md](../MINI_SKILL.md). The loop also imports the docmem
+Python package (`docmem.llm`, `docmem.facts.variant_tag`), so run it with a Python that has docmem installed,
+such as this repository's `.venv`.
 
-| Step | Where | What it guarantees |
-| --- | --- | --- |
-| Scan | `docmem scan` (`docmem/scan.py`, `docmem/readers.py`) | Each passage keeps its byte range and hash in the file, or in the reader's rendering of it, so it can be read back and checked. |
-| Index and scope | `docmem index`, `docmem scope save` | Retrieval and fact mining stay inside the named product's documents. |
-| Research | loop tool `run_docmem` | The model only cites passages it has read with status `ok`. |
-| Plan variants | loop tool `plan_variants` | Components every variant has (or that the sources call the shared platform) go on the abstract base, once. |
-| Skeleton | loop tools `write_files` / `edit_file`, phase `skeleton` | The architecture compiles before any number is written; values are refused in this phase. |
-| Fill | same tools, phase `fill` | Every value has a `/// Source: <path> (line N): "quote"`; the loop lists quotes that are not in what was read. |
-| Coverage | `finish`, up to 6 rounds | The model sees every relevant section it never read, labelled with the variant the structure ties it to. |
-| Code review | `finish`, one tool-free model call | A reviewer reads the package files for reuse and class hierarchy; the model applies the findings. |
-| Rubric | `finish` | A last self-check: instances specialize classes, limits are requirements, values sit on the right element. |
-| Check | `rsysdsl check` after every write | rustc (ports, specializations, units), strict OMG audit, and lint warnings (repeated parts and attributes, renamed copies, counts as attributes) all gate the loop. |
-
-## Words used throughout
-
-- **KB**: a docmem knowledge base folder (`--db`).
-- **Scope**: a saved list of KB documents for one product (`docmem scope save`).
-- **Reader**: a function that renders a file format to markdown for scanning (`docmem scan --list-readers`).
-- **Skeleton / fill**: the two phases of loop v3: structure with TBD values first, then sourced values.
-- **TBD**: a value the sources do not give, written as `tbd_value = "reason"`; `rsysdsl tbd` lists them.
-- **Variant**: one product of a product line (a model, a build, a mission); it specializes the abstract base.
-
-## Run it
-
-- One command: `tools/model_from_docs.py --docs <folder> --product "the P-series pumps" --work <dir> --model <id>`.
-- The loop alone: `tools/modeling_agent_loop.py --help` (`--variant-plan`, `--code-review`, `--coverage`,
-  `--cargo-cache`).
-- Evaluations and their results: `docs/eval/<date>-<topic>/` (each has a README or RESULTS file).
-- The rsysdsl side: `AGENTS.md` and `.agents/skills/rsysdsl-modeling/` in the rsysdsl repository.
+Run scripts under `docs/eval/` from before 2026-12-06 call `tools/modeling_agent_loop.py` in this repository;
+that file is now `tools/modeling_loop/modeling_agent_loop.py` in rsysdsl (same flags; `--rsysdsl-repo` defaults
+to the rsysdsl checkout it runs from).
