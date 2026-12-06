@@ -1,6 +1,6 @@
 """Alignment between the prose KB and the SysML model DB: which model elements a prose document is about.
 
-    docmem align --kb KBDB --model MODELDB --model-name apollo11 --out ALIGNDIR
+    docmem align --kb KBDB --model MODELDB --model-name pump_line --out ALIGNDIR
     docmem align --from-provenance --kb KBDB --model MODELDB --model-name NAME --corpus DIR --out ALIGNDIR
         (the links the model states itself: each element's @Provenance source, no scoring; see align_provenance)
     docmem ask --db KBDB --with-model ALIGNDIR --model-db MODELDB "question"
@@ -55,7 +55,7 @@ _BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-
 
 def name_tokens(text: str) -> tuple[str, ...]:
     """Lowercase words of a name: split at CamelCase, letter/digit boundaries, underscores, hyphens and quotes.
-    "ApolloLunarModule" -> (apollo, lunar, module); "Apollo11Mission" -> (apollo, 11, mission); single letters
+    "PumpHeadAssembly" -> (pump, head, assembly); "Pump40Unit" -> (pump, 40, unit); single letters
     are dropped ("clr-R114" -> (clr, 114))."""
     spaced = _BOUNDARY.sub(" ", text.strip().strip("'\""))
     return tuple(t.lower() for t in re.split(r"[^0-9A-Za-z]+", spaced) if len(t) >= 2)
@@ -579,7 +579,7 @@ def align_main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kb", type=Path, required=True, help="the prose KB")
     ap.add_argument("--model", type=Path, required=True, help="the model DB")
-    ap.add_argument("--model-name", required=True, help="the model's name in its section paths, e.g. apollo11")
+    ap.add_argument("--model-name", required=True, help="the model's name in its section paths, e.g. pump_line")
     ap.add_argument("--out", type=Path, required=True, help="the alignment directory (rebuilt each run)")
     ap.add_argument("--weights", default=",".join(f"{k}={v}" for k, v in WEIGHTS.items()),
                     help="signal weights, name=..,keyword=..,vector=..")

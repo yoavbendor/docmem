@@ -116,7 +116,7 @@ def bridge_excel_markdown(raw):
 
 def csv_markdown(raw, label=None):
     """One JSON line per CSV row, each cell named by the first row's header (a CSV has no other header). The
-    heading names the file (``Rows of oresat0/cards.csv``): same-named CSVs of sibling variants must not share a
+    heading names the file (``Rows of variant_a/parts.csv``): same-named CSVs of sibling variants must not share a
     section path."""
     text = raw.decode('utf-8-sig', 'replace')
     try:
