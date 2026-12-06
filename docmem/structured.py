@@ -114,8 +114,10 @@ def bridge_excel_markdown(raw):
     return '\n'.join(parts)
 
 
-def csv_markdown(raw):
-    """One JSON line per CSV row, each cell named by the first row's header (a CSV has no other header)."""
+def csv_markdown(raw, label=None):
+    """One JSON line per CSV row, each cell named by the first row's header (a CSV has no other header). The
+    heading names the file (``Rows of oresat0/cards.csv``): same-named CSVs of sibling variants must not share a
+    section path."""
     text = raw.decode('utf-8-sig', 'replace')
     try:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=',;\t|')
@@ -123,7 +125,7 @@ def csv_markdown(raw):
         dialect = csv.excel
     rows = list(csv.reader(io.StringIO(text), dialect))
     names = rows[0] if rows else []
-    parts = ['## Rows\n', 'Header row: 1.\n']
+    parts = [f'## Rows of {label}\n' if label else '## Rows\n', 'Header row: 1.\n']
     for number, row in enumerate(rows[1:], 2):
         cells = []
         for i, value in enumerate(row):
@@ -165,7 +167,7 @@ def arxml_markdown(raw):
     return '\n'.join(parts)
 
 
-def render(raw, extractor):
+def render(raw, extractor, label=None):
     if extractor == EXCEL:
         return excel_markdown(raw)
     if extractor == BRIDGE_EXCEL:
@@ -173,7 +175,7 @@ def render(raw, extractor):
     if extractor == ARXML:
         return arxml_markdown(raw)
     if extractor == CSV:
-        return csv_markdown(raw)
+        return csv_markdown(raw, label)
     raise ValueError('unknown structured extractor')
 
 
@@ -196,14 +198,15 @@ def read_local(uri, doc_sha256, extractor):
         return None, 'missing'
     if doc_sha256 and hashlib.sha256(raw).hexdigest() != doc_sha256:
         return None, 'changed'
-    return render(raw, extractor).encode('utf-8'), 'ok'
+    label = scan.file_label(store.uri_path(uri), store.uri_path(uri).name) if extractor == CSV else None
+    return render(raw, extractor, label).encode('utf-8'), 'ok'
 
 
 def records(path):
     path = Path(path).resolve()
     raw = path.read_bytes()
     extractor = extractor_for(path)
-    md = render(raw, extractor)
+    md = render(raw, extractor, scan.file_label(path, path.name) if extractor == CSV else None)
     b = md.encode('utf-8')
     doc = {'uri': path.as_uri(), 'title': scan.file_label(path, path.name), 'sha256': hashlib.sha256(raw).hexdigest(),
            'size': len(raw), 'mtime': path.stat().st_mtime, 'format': path.suffix.lower(),

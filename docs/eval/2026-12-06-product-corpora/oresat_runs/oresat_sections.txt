@@ -1,0 +1,48 @@
+2 OreSat
+1 Bringing Space to oregon
+1 2016 CubeSat Launch Intiative (CSLI) Proposal
+1 The OreSat Bus
+1 OreSat Block Diagram
+0 OreSat
+2 OreSat0.5
+1 Oregon's Second Satellite!
+1 2024-05-27: Handoff to Exolaunch
+1 2024-08-16: Launch
+1 2024-08-18: FIRST BEACONS!!
+1 2024-12-23: Update
+0 OreSat0.5
+2 OreSat0
+2 OreSat0 › Flight Heritage, we want it
+1 Mission: do not catch fire in space
+3 THANK YOU
+1 2022-03-15: Launch on ASTRA LV009
+1 2022-03-29: Mission Update
+1 2022-10-23: Mission Update
+1 2024-08-01: Mission Update
+0 OreSat0
+1 Mission 1: OreSat Live
+1 Mission 1: OreSat live (Oregon's very own 400 km long selfie stick)
+1 Mission 1: OreSat live (Oregon's very own 400 km long selfie stick) › Kids build a ground station
+2 Mission 1: OreSat live (Oregon's very own 400 km long selfie stick) › We coordinate a place and time
+0 Mission 1: OreSat Live
+1 Mission 2: CFC
+1 Mission 2: Cirrus Flux Camera (CFC) Cirrus cloud science Ftw
+1 Cirrus clouds
+1 Cirrus clouds › SWIR Camera
+1 Cirrus clouds › Identifying Cirrus Clouds
+0 Mission 2: CFC
+2 CubeSat Subsystems
+1 Open Source CubeSat Workshop 2021
+1 Open Source CubeSat Workshop 2021 › Mechanical
+1 Open Source CubeSat Workshop 2021 › Electrical
+1 Open Source CubeSat Workshop 2021 › Software/Firmware
+3 OreSat bus subsystems
+2 Attitude Determination System (ADS)
+1 Attitude Control System (ACS)
+1 OreSat Live mission
+1 Cirrus Flux Cam mission
+1 Distributed Computational Resources
+0 CubeSat Subsystems
+3 Rows
+5 Rows
+5 Rows

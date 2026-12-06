@@ -122,6 +122,7 @@ def test_csv_rows_name_cells_by_header_and_read_back(tmp_path):
     assert doc['title'] == 'oresat0/cards.csv' and doc['extractor'] == structured.CSV
     text = '\n'.join(r['text'] for r in recs if r['type'] == 'passage')
     assert '"value": "battery_1", "header": "name"' in text and '"row": 3' in text
+    assert {tuple(r['path']) for r in recs if r['type'] == 'passage'} == {('Rows of oresat0/cards.csv',)}
     p = next(r for r in recs if r['type'] == 'passage')
     assert sources.read_span(doc['uri'], p['offset'], p['length'], p['sha256'],
                              extractor=doc['extractor'], doc_sha256=doc['sha256']) == (p['text'], 'ok')
