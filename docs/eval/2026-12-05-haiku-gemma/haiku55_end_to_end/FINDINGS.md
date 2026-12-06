@@ -45,8 +45,8 @@ two Apollo missions)?
 | specializations / redefines | 3 / 0 | 0 / 0 | 8 / 18 | 3 / 2 | 2 / 0 | 6 / 3 | 4 / 5 | 4 / 2 |
 | instances modelled | – | – (2 orphan variant parts) | Apollo11/13 (empty) | – (not asked) | Apollo11/13 + mission facts | U47 ⊂ VIIB, U96 ⊂ VIIC | Apollo11/13 + facts | U47Boat, U96Boat |
 | requirements (satisfied) | 1 (1) | 2 (2) | 3 (3) | 2 (2) | 2 (2) | 3 (3) | 2 (2) | 3 (3) |
-| requirement source paths valid | 2/2 | 2/2 | 3/3 | 2/2 | 2/2 | 2/3 | 2/2 | 2/3 |
-| part provenance paths valid | 5/6 | 16/16 | 17/18 | 8/9 | 17/17 | 8/14 | 20/20 | 9/14 |
+| requirement source paths valid† | 2/2 | 2/2 | 3/3 | 2/2 | 2/2 | 3/3 | 2/2 | 3/3 |
+| part provenance paths valid† | 5/6 | 16/16 | 17/18 | 9/9 | 17/17 | 13/14 | 20/20 | 14/14 |
 | attributes with a source line | **4/43** | **4/32** | 55/55 | 25/25 | 37/37 | 55/55 | 41/41 | 52/52 |
 | quoted source strings found verbatim in KB | – | – | 58/58 | 25/26 | 37/37 | 61/61 | 42/42 | 51/54* |
 | unit conversions recomputed: wrong | 0/1 | 0/10 | 0/47 | 0/7 | 0/28 | 0/26 | 0/39 | 0/21 |
@@ -58,6 +58,8 @@ two Apollo missions)?
 
 \* The 3 misses are parser artefacts: the quotes contain an inch mark (`21\"`). The B1 U-boat miss is a
 table row paraphrased as "Speed: 30 kn / 40 kn / 44 kn".
+
+† Rescored on 2026-12-06 after a scorer fix (see Corrections at the end). A and B1 Apollo were not rescored.
 Provenance-path misses are almost all the model dropping the year in a doc title ("German submarine U-47 ›
 Design" instead of "German submarine U-47 (1938) › Design") on `Provenance:` lines. The per-attribute
 `Source:` lines keep it.
@@ -164,7 +166,8 @@ Change under test (rsysdsl, same branch). Nothing else changed: same loop v2, sa
   - `repeated_sibling_attribute`: the same attribute (name and unit) is declared separately in two or more
     child branches of a common ancestor that does not declare it. The suggested fix is to declare it once on
     the ancestor and redefine it per child.
-- MINI_SKILL (system prompt) adds an "Override, never copy" paragraph with a worked example. Abstract
+- rsysdsl's MINI_SKILL adds an "Override, never copy" paragraph with a worked example (see Corrections:
+  this text never reached the loop's prompt in runs C). Abstract
   `TypeViiBoat` declares `surface_displacement` as TBD ("varies by boat"), and `U96` uses
   `redefines = "surfaceDisplacement", default = 769000.0`. It also fixes the existing example to camelCase
   `redefines` and adds a row for each new code to the fix table.
@@ -190,9 +193,9 @@ Other quality measures did not get worse:
 - Unit conversions: 0 wrong in all four runs.
 - Excluded topics: 0 hits.
 - Instances modelled in every run: U47/U96, and Apollo 11/13 mission parts.
-- Requirement paths: all valid for Apollo. One invalid per U-boat run (`German submarine U-96 › Design`
-  drops the "(1940)" in the title, as in B).
-- Provenance paths: Apollo 16/17 and 15/15 valid; U-boat 9/16 and 8/15 valid (same paren-dropping issue).
+- Requirement paths: all valid (rescored, see Corrections).
+- Provenance paths (rescored): Apollo 15/17 and 14/15 valid; U-boat 13/16 and 14/15. The misses are
+  paths with notes or two sections in them, e.g. `Type VII submarine › Design / Armament`.
 
 What the traces show:
 - The lint did its job inside the loop. In C1 U-boat the first write failed with
@@ -210,5 +213,75 @@ What the traces show:
 
 Verdict: better on the target issue. Duplicate attributes went from 25 across the six B runs to 0 across
 the four C runs. U-boat overrides went up roughly 10×. Pass rate (4/4) and source quality held. Still open
-(see the list above): provenance paths that drop "(…)", multiplicity modelled as `*_count`, and few
-requirements.
+(see the list above): multiplicity modelled as `*_count`, and few requirements.
+
+
+## Corrections (2026-12-06)
+
+Two claims above were wrong. Both were found while building loop v3.
+
+1. **The rsysdsl MINI_SKILL never reached the loop's prompt.** `modeling_agent_loop.py` (loop v1 and v2)
+   puts docmem's own `MINI_SKILL.md` in the system prompt, not rsysdsl's. So the "Override, never copy"
+   example was not seen in runs C. The C gains (0 duplicates, 26-30 U-boat redefines) came from the two
+   lint warnings alone, through the failed `cargo test` messages. Loop v3 now includes rsysdsl's
+   MINI_SKILL.
+2. **The "(1940)" provenance problem was a scorer bug.** `harness/quality.py` cut each path at the first
+   " (", which also removed a title's own parentheses, such as "German submarine U-96 (1940)". The models
+   wrote those paths correctly. The scorer now cuts only at " (line". Rescored, B2/B3 U-boat provenance is
+   13/14 and 14/14 (was 8/14 and 9/14), and every requirement path in B and C is valid.
+
+## Runs D: architecture first, loop v3 (2026-12-06)
+
+What changed (rsysdsl + docmem, branch `claude/modeling-architecture-first`):
+
+1. **One file per package.** `rsysdsl new --split` scaffolds `types.rs`, `requirements.rs`,
+   `subsystems.rs`, `context.rs`, each `include!`d at top level so rustc errors point at the right file.
+2. **Library reference.** `.agents/skills/rsysdsl-modeling/references/REFERENCE.md` has short compiled
+   examples per topic (skeleton, override, multiplicity, tbd, source, units, requirement, connect,
+   instances). The loop gives the model rsysdsl's MINI_SKILL in the prompt and an `rsysdsl_reference`
+   tool for one topic at a time.
+3. **Compiled skeleton first.** Loop v3 (now the default) has two phases. Skeleton: every part, port,
+   interface, connection and requirement shell, with attributes as TBD; values are refused. It must pass
+   `cargo test` + `rsysdsl check` before the fill phase starts. Fill: values with sources.
+4. **Grounding checks.** `#[sysml::package(require_source)]` makes rustc reject any valued attribute or
+   requirement without a `/// Source:` line. New lint `count_attribute_instead_of_multiplicity` flags
+   `*_count` attributes and suggests `mult = "n"` with `[T; n]`. At finish the loop checks that quoted
+   sources appear in the passages the model actually read. A scaffold test fails on a TBD with no reason.
+5. **Patch tool.** `edit_file` replaces one exact snippet in one file, so fixes do not resend the model.
+6. **Rubric review.** One self-review at finish: shared structure abstract, limits as requirements,
+   values on the right part, counts as multiplicity, TBDs justified.
+7. Connections can now name one element of a multiplied part: `from = diesel[0].air_in` (emits
+   `diesel.airIn`). D1 U-boat hit this gap.
+
+Results, scored with the fixed harness (`runs_cd_scores.jsonl`):
+
+| run | check | cost | input tokens | failed checks (skeleton / fill) | parts (abstract) | redefines | duplicates | `*_count` | valued attrs | quotes checked / not in KB | TBDs |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| C1 Apollo | PASS | $0.066 | 0.37M | 1 full write | 21 (3) | 16 | 0 | 0 | 42 | 43 / 0 | 9 |
+| C2 Apollo | PASS | $0.208 | 0.67M | 3 full writes | 19 (1) | 0 | 0 | 2 | 32 | 31 / 0 | 1 |
+| **D1 Apollo** | PASS | $0.219 | 0.89M | 4 / 0 | 21 (3) | 12 | 0 | 0 | 37 | 38 / 0 | 10 |
+| **D2 Apollo** | PASS | $0.111 | 0.88M | 0 / 2 | 23 (2) | 9 | 0 | 0 | 37 | 43 / 0 | 7 |
+| C1 U-boat | PASS | $0.116 | 0.45M | 1 full write | 17 (1) | 26 | 0 | 0 | 50 | 49 / 1 | 17 |
+| C2 U-boat | PASS | $0.273 | 0.70M | 2 full writes | 16 (2) | 30 | 0 | 0 | 52 | 50 / 1 | 19 |
+| **D1 U-boat** | PASS | $0.436 | 1.36M | 3 / 1 | 16 (2) | 10 | 0 | 0 | 23 | 25 / 0 | 9 |
+| **D2 U-boat** | PASS | $0.082 | 0.59M | 0 / 0 | 15 (3) | 12 | 0 | 0 | 25 | 25 / 1* | 13 |
+
+\* The inch-mark parser artefact (`21\"`), not a real miss.
+
+What it shows:
+- **Structure errors moved to the cheap phase.** In D1 all 4 Apollo failures and 3 of 4 U-boat failures
+  were in the skeleton, where a rewrite costs a small file. D2 U-boat passed both phases first time.
+- **Every value is sourced, by construction.** rustc refuses a value without a Source line, and 0 quotes
+  were missing from the KB (one artefact). No `*_count` attributes in any D run (C2 Apollo had 2).
+- **The rubric review did real modelling work.** In D2 Apollo it introduced an abstract `ApolloMission`
+  holding the shared Saturn V/CSM/LM usages and added a throttle-range requirement.
+- **Coverage dropped on the U-boat.** D U-boat has about half the sourced facts of C (25 vs 49-50 quotes).
+  Fewer redefines (10-12 vs 26-30) follow from this: C mostly redefined per-boat TBDs. Apollo coverage held
+  (37-43 vs 31-43). The skeleton phase uses steps and tokens the fill phase then lacks, and Haiku stops
+  once the checks pass.
+- **Cost is mixed.** D mean $0.212 vs C $0.166, but D1 U-boat ($0.436, 1.36M input tokens) is most of the
+  gap; D2 averaged $0.097.
+
+Verdict: architecture first gives sound, fully sourced, earlier-failing models with 0 duplicates and 0
+count attributes. The next gap is coverage: add a fill-phase step that walks the KB sections with
+`docmem next-fact --section` and asks for each section's facts before finish is allowed.

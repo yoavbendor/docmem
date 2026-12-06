@@ -45,8 +45,8 @@ def paths_in(text):
     out = []
     for chunk in re.split(r";|\bProvenance:|\bSource:", text):
         chunk = chunk.split("///")[0]
-        chunk = re.sub(r"\s\(.*?\)", "", chunk)
-        chunk = re.sub(r"\s\(.*$", "", chunk)
+        # cut at "(line N)"; keep parentheses that belong to a title, such as "U-96 (1940)"
+        chunk = re.split(r"\s\(line\b", chunk)[0]
         chunk = re.split(r"\.\s|\.$|:\s", chunk)[0].strip(" .\"')")
         if "›" in chunk:
             seg = [s.strip() for s in chunk.split("›")]
