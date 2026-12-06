@@ -1,7 +1,7 @@
 """Pages of any MediaWiki as a scan stream, through its Action API: scan-wiki's trick without the dump.
 
     docmem scan-mediawiki --api https://en.wikipedia.org/w/api.php \\
-        --title "Apollo program" --category "Apollo program missions" --depth 1 | docmem index --db kb/
+        --title "Centrifugal pump" --category "Pumps" --depth 1 | docmem index --db kb/
 
 Pages are chosen by title (--title, --titles FILE), by category (--category, with --depth levels of
 subcategories) or as the article pages one page links to (--links-of). Each page's latest revision is a

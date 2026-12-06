@@ -2,7 +2,7 @@
 """Closed-loop Big-Brain (`Haiku` / `GPT-6-Luna` / `Gemini`) <-> `docmem` <-> `rsysdsl` modeling agent.
 
 Encodes the exact prompt, scaffold-preservation, scoping, and full-tracing workflow proven
-in the Apollo 11/13 and U-boat experiments:
+in the product-line modeling experiments:
   1. Preserves the full `rsysdsl new` scaffolded `src/lib.rs` (imports, 4-layer macros,
      `build_model()`, `audit_model_with_stdlib`, `lint_model`).
   2. Equips the modeling agent with `run_docmem` (scoped `find --scope`, `outline`,
@@ -50,7 +50,7 @@ V2_RULES = (
     "- **Hierarchy & reuse:** define each kind of equipment ONCE and reuse it. Put what several variants/instances "
     "share in an `#[sysml::part(abstract)]` parent (with the shared part usages and attributes), then "
     "`#[sysml::specializes(Parent)]` per variant/instance and `#[sysml::attr(redefines = \"camelCaseName\", ...)]` "
-    "only for values that differ. Instances named in the goal (e.g. specific boats or missions) are parts that "
+    "only for values that differ. Instances named in the goal or the sources (e.g. specific units, builds or releases) are parts that "
     "specialize their class and compose the shared hardware defs; never copy a def per instance.\n"
     "- **No orphans:** every concrete part def is either used as a part usage, specialized, or is the single "
     "top-level context. Variants must specialize their base, not float beside it.\n"
@@ -82,12 +82,12 @@ V3_RULES = (
 
 RUBRIC = (
     "Before finishing, check the model against this rubric and fix what fails (use `edit_file`):\n"
-    "1. Every instance named in the goal (boat, mission) is a part that specializes its class; values that differ per "
+    "1. Every variant and instance named in the goal or the sources is a part that specializes its class; values that differ per "
     "instance are TBD on the class and redefined on the instance, not redeclared.\n"
-    "2. Every limit stated in the passages you read (speed, depth, throttle range, delta-v, capacity) is a requirement "
+    "2. Every limit stated in the passages you read (a maximum, minimum, range or capacity) is a requirement "
     "quoting its sentence, satisfied by the part that realizes it.\n"
-    "3. Each value sits on the element the source sentence is about (class vs variant vs instance; stage vs vehicle; "
-    "engine vs stage).\n"
+    "3. Each value sits on the element the source sentence is about (class vs variant vs instance; assembly vs "
+    "component).\n"
     "4. Counts of identical parts are multiplicities (`mult`), not attributes.\n"
     "5. A TBD is used only where the passages you read give no value, and its reason says so.\n"
     "Then call `finish` again, saying in the summary which items you checked and what you changed."
@@ -158,13 +158,31 @@ def _relevant_sections(sections: list[dict], exclude_note: str) -> list[dict]:
     return keep
 
 
-_GOAL_STOP = set(
-    "model with the and for from where sources them their each include key quantitative attributes main interfaces "
-    "requirements actually stated given number note lost table roughly parts also two concrete instances shared "
-    "definitions specializing subclass reusing common hardware specific facts articles focus variant distinguish only "
-    "missions mission reuse same incl that this those these into than when what which".split())
-_UNIT_NUM = re.compile(r"\d+(?:[.,]\d+)?\s*(?:kn|knots|t|tons|tonnes|m|mm|cm|km|kg|lb|lbf|hp|kw|ps|bhp|nmi|ft|feet|s|"
-                       r"metres|meters|°|%|psi|kpa|mph|km/h|n)\b")
+# One goal wording for every corpus: only the product name changes (`--product`). Its own words are not
+# search terms; neither are common English function words.
+GOAL_TEMPLATE = (
+    "Model {product} as a product line from the sources in the scope: the shared component definitions, the "
+    "variants and the individual units or builds the sources name, each specializing what it is built from; "
+    "counts of identical parts as multiplicities; the quantitative attributes the sources state, each with its "
+    "source; the main interfaces; and the requirements or limits the sources state. Use a TBD with a reason "
+    "where the sources give no value."
+)
+_STOP_WORDS = set(
+    "a an the and or of to in on at by for from with as is are be was were it its this that these those which what "
+    "when where who how than then into onto each every any all some only also just very more most such same other "
+    "their them they there here not no yes can could should would will shall may might must do does did have has had "
+    "include including incl e.g. etc via per about over under between".split())
+_GOAL_STOP = _STOP_WORDS | {w.lower() for w in re.findall(r"[A-Za-z]+", GOAL_TEMPLATE)}
+
+# A number followed by a unit token (SI symbols with prefixes, common derived and non-SI units, unit words):
+# measures sections by how many stated measurements they hold, whatever the domain.
+_UNIT_TOKENS = (
+    r"(?:[pnuµmckgt]|da|h)?(?:m|g|s|a|k|mol|cd|hz|n|pa|j|w|c|v|f|ohm|Ω|wb|h|lm|lx|wh|ah|ev|b|bit|bps|b/s|db|dbm|dbi|l)"
+    r"|t|rpm|°c|°f|°|%|min|bar|psi|atm|mph|kn|knots|nmi|mi|ft|feet|inch|inches|lb|lbs|lbf|oz|gal|hp|bhp|ps"
+    r"|tons|tonnes|metres|meters|kilometres|kilometers|seconds|minutes|hours|days|degrees|volts|watts|amps|hertz"
+    r"|u|kg/s|m/s|km/s|km/h|m/s2|m/s\^2|n·m|n\*m|nm|w/kg|wh/kg"
+)
+_UNIT_NUM = re.compile(r"\d+(?:[.,]\d+)?\s*(?:" + _UNIT_TOKENS + r")(?![\w])")
 
 
 def _goal_terms(goal: str) -> list[str]:
@@ -237,9 +255,9 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
            "`pub fn build_model() -> Model`, and `#[cfg(test)] mod tests` (`audit_model_with_stdlib` + `lint_model`) "
            "from the scaffolded `src/lib.rs`.\n") +
         "- **Units & counts:** SI units only (`m`, `m/s`, `W`, `s`, `kg`, `Pa`, `N`, `V`, `A`, `Hz`) on `Quantity<f64>` "
-        "(convert non-SI units like `kn`, `lb`, `ft`, `PS`, `nmi` to SI and note the original in `///` doc comments). "
+        "(convert any non-SI unit the source uses to SI and note the original in `///` doc comments). "
         "Dimensionless numbers (crew size, ratios) use `#[sysml::attr(default = ..., dimensionless)]` on `f64`; a count of "
-        "identical parts is a multiplicity on the part usage (`#[sysml::part(mult = \"5\")] pub f1_engine: [F1Engine; 5]`), not an attribute.\n"
+        "identical parts is a multiplicity on the part usage (`#[sysml::part(mult = \"5\")] pub impeller: [Impeller; 5]`), not an attribute.\n"
         "- **No invented numbers:** if a requirement has no numeric threshold in the source, use `tbd_value = \"...\"`.\n"
         "- **Interfaces & reuse:** with 3+ interfaces, declare an `#[sysml::interface(abstract)]` parent and "
         "`#[sysml::specializes(...)]`. Share common subsystems across variants; do NOT duplicate identical port sets "
@@ -249,7 +267,7 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
         f"{excl}"
         f"{V2_RULES if loop_version >= 2 else ''}"
         f"{V3_RULES if loop_version >= 3 else ''}\n\n"
-        f"### Mission Goal\n{goal}\n\n"
+        f"### Goal\n{goal}\n\n"
         + ("Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
            "`edit_file` / `write_files` -> call `finish`."
            if loop_version >= 3 else
@@ -608,8 +626,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--crate-dir", type=Path, required=True, help="target rsysdsl crate directory (scaffolded if absent)")
     ap.add_argument("--crate-name", required=True, help="snake_case crate name for `rsysdsl new`")
     ap.add_argument("--rsysdsl-repo", type=Path, default=Path("/home/antigravity/yoavbendor/rsysdsl"), help="path to rsysdsl repository")
-    ap.add_argument("--goal", required=True, help="modeling goal statement")
-    ap.add_argument("--exclude-note", default="", help="optional hard exclusion instruction (e.g. 'Exclude Type IX / Apollo 12')")
+    ap.add_argument("--goal", default=None, help="modeling goal statement (default: GOAL_TEMPLATE with --product)")
+    ap.add_argument("--product", default=None, help="product (line) name for the standard goal template, e.g. \"the P-series pumps\"")
+    ap.add_argument("--exclude-note", default="", help="optional hard exclusion instruction (e.g. 'Exclude the legacy product family')")
     ap.add_argument("--seed-facts", type=Path, default=None, help="optional JSON file of pre-mined verified facts (`mined_state.json` or `kg.json`)")
     ap.add_argument("--log-dir", type=Path, required=True, help="directory for docmem_trace.jsonl, rsysdsl_trace.jsonl, agent_trace.jsonl")
     ap.add_argument("--provider", choices=("openai", "anthropic"), default="openai", help="openai (corporate gateway / Gemini / Ollama) or anthropic (native Claude API)")
@@ -636,6 +655,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
+    if not a.goal:
+        if not a.product:
+            ap.error("pass --goal or --product")
+        a.goal = GOAL_TEMPLATE.format(product=a.product)
 
     a.log_dir.mkdir(parents=True, exist_ok=True)
     docmem_trace = a.log_dir / "docmem_trace.jsonl"

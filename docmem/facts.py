@@ -286,8 +286,8 @@ def _extract_numeric_tokens(obj: Any) -> list[str]:
     return nums
 
 
-# Fields that name things rather than measure them: digits there are designators ("Apollo 11",
-# "F-1", "U-96"), which the enclosing document/section title may establish without the passage
+# Fields that name things rather than measure them: digits there are designators ("Model 40",
+# "P-7", "SN-1042"), which the enclosing document/section title may establish without the passage
 # repeating them.
 _NAME_FIELDS = frozenset({"name", "parent", "from", "to", "interface", "on_event", "to_state", "component", "part"})
 
@@ -650,7 +650,7 @@ async def next_fact(
     on demand with ``chat`` and verifying every quote/number deterministically.
 
     ``section_prefixes`` targets the miner: only sections whose path starts with one of the prefixes
-    (e.g. ``"Type VII submarine › Subclasses"``) are mined, and only their queued facts are returned."""
+    (e.g. ``"P-series datasheet › Variants"``) are mined, and only their queued facts are returned."""
     if batch < 1:
         raise ValueError("batch must be >= 1")
     scope = load_scope(kb.root, scope_name)
@@ -923,7 +923,7 @@ def scope_main(argv=None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sv = sub.add_parser("save", help="create or overwrite a named document scope")
-    sv.add_argument("name", help="scope name (e.g. apollo_11_13, sys_a_b0)")
+    sv.add_argument("name", help="scope name (e.g. pump_line, sys_a_b0)")
     sv.add_argument("--title", action="append", default=[], help="case-insensitive document title substring (repeatable)")
     sv.add_argument("--uri", action="append", default=[], help="exact document URI (repeatable)")
     sv.add_argument("--uri-prefix", action="append", default=[], help="document URI / space / folder prefix (repeatable)")
@@ -1010,7 +1010,7 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
     ap.add_argument("--section", action="append", default=[], metavar="PATH_PREFIX",
                     help="only mine/return facts from sections whose path starts with this prefix "
-                         "(repeatable), e.g. --section \"Type VII submarine › Subclasses\"")
+                         "(repeatable), e.g. --section \"P-series datasheet › Variants\"")
     ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
     ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"), help="model preset (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--api-base", default=None)
