@@ -44,8 +44,22 @@ jobs:
       - name: Syntax check
         run: .venv/bin/python -m compileall -q docmem tests tools cognee_egress
 
-      - name: Run unit & integration tests
-        run: .venv/bin/pytest tests/ -v
+      - name: Run unit & integration tests (offline, no API keys)
+        run: .venv/bin/pytest tests/ -v -ra --durations=10 --junitxml=pytest-report.xml
+
+      - name: Test summary
+        if: always()
+        run: |
+          [ -f pytest-report.xml ] || exit 0
+          .venv/bin/python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          root = ET.parse("pytest-report.xml").getroot()
+          s = root if root.tag == "testsuite" else root.find("testsuite")
+          total, failed, errors, skipped = (int(s.get(k, 0)) for k in ("tests", "failures", "errors", "skipped"))
+          files = {c.get("classname", "").rsplit(".", 1)[0] for c in s.iter("testcase")}
+          print(f"### pytest: {total - failed - errors - skipped} passed, {failed} failed, {errors} errors, "
+                f"{skipped} skipped/xfailed, {len(files)} test files, {float(s.get('time', 0)):.1f} s")
+          PY
 
       - name: Run before/after hierarchy benchmark
         run: .venv/bin/python tools/eval_hierarchy.py
