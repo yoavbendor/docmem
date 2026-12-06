@@ -124,6 +124,15 @@ CODE_REVIEW_PROMPT = (
 )
 
 
+VARIATION_RULES = (
+    "\n\n### Product line as a SysML variation\n"
+    "Besides the variants that specialize the abstract base, declare the product line as a variation: an enum "
+    "`#[sysml::variation(of = <Base>)]` with one entry per variant, and in the top-level context a usage "
+    "`#[sysml::part(variation = <Enum>)] pub selected: <Base>` beside the instances. See `rsysdsl_reference` "
+    "topic `variation`.\n"
+)
+
+
 def _plan_variants(fn_args: dict) -> tuple[str, dict]:
     """Classify each component of a product line as base / variant-specific from a has/lacks/unstated table."""
     base = str(fn_args.get("base") or "the abstract base").strip()
@@ -411,7 +420,8 @@ def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[
 
 
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1,
-                         rsysdsl_repo: Path | None = None, variant_plan: bool = False) -> str:
+                         rsysdsl_repo: Path | None = None, variant_plan: bool = False,
+                         variation: bool = False) -> str:
     mini_skill = MINI_SKILL_PATH.read_text(encoding="utf-8") if MINI_SKILL_PATH.exists() else ""
     if loop_version >= 3 and rsysdsl_repo is not None:
         # v1/v2 only showed docmem's MINI_SKILL; v3 adds rsysdsl's authoring guide (syntax, lint fixes)
@@ -444,7 +454,8 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
         f"{excl}"
         f"{V2_RULES if loop_version >= 2 else ''}"
         f"{V3_RULES if loop_version >= 3 else ''}"
-        f"{VARIANT_PLAN_RULES if loop_version >= 3 and variant_plan else ''}\n\n"
+        f"{VARIANT_PLAN_RULES if loop_version >= 3 and variant_plan else ''}"
+        f"{VARIATION_RULES if loop_version >= 3 and variation else ''}\n\n"
         f"### Goal\n{goal}\n\n"
         + ("Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
            "`edit_file` / `write_files` -> call `finish`."
@@ -509,7 +520,7 @@ TOOLS_OPENAI_V3 = [
         "function": {
             "name": "rsysdsl_reference",
             "description": "Return one topic of the rsysdsl reference (skeleton, override, multiplicity, tbd, source, "
-                           "units, requirement, connect, instances) with a compiling example.",
+                           "units, requirement, connect, instances, variation) with a compiling example.",
             "parameters": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]},
         },
     },
@@ -870,6 +881,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--variant-plan", choices=("on", "off"), default="on",
                     help="loop v3: before the first skeleton write, the model fills a has/lacks/unstated table per "
                          "variant (`plan_variants`) and gets told which components go on the abstract base (default on)")
+    ap.add_argument("--variation", choices=("on", "off"), default="off",
+                    help="loop v3 (experiment): also state the product line as a SysML variation enum with a "
+                         "variation usage in the context (default off)")
     ap.add_argument("--code-review", choices=("on", "off"), default="on",
                     help="loop v3: at finish, one tool-free model call reviews the package files for reuse and class "
                          "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
@@ -899,7 +913,7 @@ def main(argv: list[str] | None = None) -> None:
     agent_trace = a.log_dir / "agent_trace.jsonl"
 
     system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version, a.rsysdsl_repo,
-                                         variant_plan=a.variant_plan == "on")
+                                         variant_plan=a.variant_plan == "on", variation=a.variation == "on")
     if a.dry_run:
         print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
         print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
