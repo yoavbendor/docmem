@@ -1,0 +1,121 @@
+[setup] Scaffolding h55n2_apollo at /home/user/work/models/h55n2_apollo...
+created h55n2-apollo at /home/user/work/models/h55n2_apollo
+{"ok":true,"package":"h55n2-apollo","crate_name":"h55n2_apollo","dir":"/home/user/work/models/h55n2_apollo","sysml_packages":["H55n2ApolloTypes","H55n2ApolloRequirements","H55n2ApolloSubsystems","H55n2ApolloContext"],"files":["/home/user/work/models/h55n2_apollo/Cargo.toml","/home/user/work/models/h55n2_apollo/src/lib.rs","/home/user/work/models/h55n2_apollo/src/types.rs","/home/user/work/models/h55n2_apollo/src/requirements.rs","/home/user/work/models/h55n2_apollo/src/subsystems.rs","/home/user/work/models/h55n2_apollo/src/context.rs","/home/user/work/models/h55n2_apollo/src/bin/emit.rs"],"workspace_member":null,"next_steps":["cargo test --manifest-path /home/user/work/models/h55n2_apollo/Cargo.toml","cargo run -q --manifest-path /home/user/work/models/h55n2_apollo/Cargo.toml --bin emit-h55n2-apollo -- -o /home/user/work/models/h55n2_apollo/target/h55n2_apollo.sysml --omit-std","rsysdsl audit --files /home/user/work/models/h55n2_apollo/target/h55n2_apollo.sysml --stdlib --strict --pretty","rsysdsl lint --files /home/user/work/models/h55n2_apollo/target/h55n2_apollo.sysml --strict --format markdown"]}
+[agent] Step 1/40: calling Anthropic claude-haiku-5-5...
+  [retry] model rejects temperature; retrying without it
+[agent] Step 1: 2.99s | usage={'input_tokens': 4, 'cache_creation_input_tokens': 12064, 'cache_read_input_tokens': 0, 'cache_creation': {'ephemeral_5m_input_tokens': 12064, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 745, 'output_tokens_details': {'thinking_tokens': 78}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem', 'run_docmem', 'run_docmem', 'run_docmem', 'run_docmem']
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 Saturn V stages S-IC S-II S-IVB -> rc=0 (3.5s)
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 command module service module service propulsion -> rc=0 (3.33s)
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 Lunar Module descent propulsion ascent stage -> rc=0 (2.67s)
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 Apollo Guidance Computer -> rc=0 (1.57s)
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 Apollo 13 oxygen tank failure -> rc=0 (1.69s)
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 Apollo 11 lunar landing -> rc=0 (2.41s)
+[agent] Step 2/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 2: 1.75s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5345, 'cache_read_input_tokens': 12064, 'cache_creation': {'ephemeral_5m_input_tokens': 5345, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 347, 'output_tokens_details': {'thinking_tokens': 45}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem', 'run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H2 H3 H4 -> rc=0 (1.7s)
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H9 H10 H13 -> rc=0 (1.59s)
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H18 H11 H23 -> rc=0 (1.33s)
+[agent] Step 3/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 3: 3.15s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 16637, 'cache_read_input_tokens': 17409, 'cache_creation': {'ephemeral_5m_input_tokens': 16637, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 592, 'output_tokens_details': {'thinking_tokens': 278}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'run_docmem', 'run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H25 H28 H35 -> rc=0 (1.28s)
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H34 H41 H49 -> rc=0 (1.86s)
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H7 H8 H1 -> rc=0 (1.67s)
+[agent] Step 4/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 4: 2.56s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 12162, 'cache_read_input_tokens': 34046, 'cache_creation': {'ephemeral_5m_input_tokens': 12162, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 394, 'output_tokens_details': {'thinking_tokens': 243}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H42 H78 H47 -> rc=0 (1.74s)
+[agent] Step 5/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 5: 82.21s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5563, 'cache_read_input_tokens': 46208, 'cache_creation': {'ephemeral_5m_input_tokens': 5563, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 18988, 'output_tokens_details': {'thinking_tokens': 18791}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem', 'rsysdsl_reference']
+  [docmem] outline --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H25 -> rc=0 (0.34s)
+[agent] Step 6/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 6: 3.13s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 20290, 'cache_read_input_tokens': 51771, 'cache_creation': {'ephemeral_5m_input_tokens': 20290, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 514, 'output_tokens_details': {'thinking_tokens': 359}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H98 H100 -> rc=0 (1.01s)
+[agent] Step 7/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 7: 52.81s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1658, 'cache_read_input_tokens': 72061, 'cache_creation': {'ephemeral_5m_input_tokens': 1658, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 16547, 'output_tokens_details': {'thinking_tokens': 8490}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_files']
+  [check] phase=skeleton cargo test rc=101 rsysdsl check rc=1 (177.72s)
+[agent] Step 8/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 8: 26.88s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 16791, 'cache_read_input_tokens': 73719, 'cache_creation': {'ephemeral_5m_input_tokens': 16791, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 8531, 'output_tokens_details': {'thinking_tokens': 2580}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_files']
+  [check] phase=skeleton cargo test rc=0 rsysdsl check rc=0 (3.93s)
+[agent] Step 9/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 9: 47.94s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 8738, 'cache_read_input_tokens': 90510, 'cache_creation': {'ephemeral_5m_input_tokens': 8738, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 15312, 'output_tokens_details': {'thinking_tokens': 6078}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['write_files']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (5.41s)
+[agent] Step 10/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 10: 3.8s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 15406, 'cache_read_input_tokens': 99248, 'cache_creation': {'ephemeral_5m_input_tokens': 15406, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 817, 'output_tokens_details': {'thinking_tokens': 352}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file', 'edit_file', 'edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (5.5s)
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (5.12s)
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (4.93s)
+[agent] Step 11/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 11: 4.82s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1168, 'cache_read_input_tokens': 114654, 'cache_creation': {'ephemeral_5m_input_tokens': 1168, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 1019, 'output_tokens_details': {'thinking_tokens': 147}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.55s)
+  [coverage] round 1: 113/164 relevant sections unread; showing 4
+[agent] Step 12/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 12: 5.65s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5577, 'cache_read_input_tokens': 115822, 'cache_creation': {'ephemeral_5m_input_tokens': 5577, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 1137, 'output_tokens_details': {'thinking_tokens': 950}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H87 -> rc=0 (0.76s)
+[agent] Step 13/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 13: 6.5s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 2889, 'cache_read_input_tokens': 121399, 'cache_creation': {'ephemeral_5m_input_tokens': 2889, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 1620, 'output_tokens_details': {'thinking_tokens': 1050}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file', 'edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.88s)
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.81s)
+[agent] Step 14/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 14: 2.38s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1856, 'cache_read_input_tokens': 124288, 'cache_creation': {'ephemeral_5m_input_tokens': 1856, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 418, 'output_tokens_details': {'thinking_tokens': 92}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.12s)
+  [coverage] round 2: 109/164 relevant sections unread; showing 4
+[agent] Step 15/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 15: 3.8s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 4719, 'cache_read_input_tokens': 126144, 'cache_creation': {'ephemeral_5m_input_tokens': 4719, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 714, 'output_tokens_details': {'thinking_tokens': 420}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.35s)
+  [coverage] round 3: 105/164 relevant sections unread; showing 3
+[agent] Step 16/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 16: 3.85s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 4870, 'cache_read_input_tokens': 130863, 'cache_creation': {'ephemeral_5m_input_tokens': 4870, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 570, 'output_tokens_details': {'thinking_tokens': 313}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.52s)
+  [coverage] round 4: 102/164 relevant sections unread; showing 3
+[agent] Step 17/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 17: 2.91s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 4645, 'cache_read_input_tokens': 135733, 'cache_creation': {'ephemeral_5m_input_tokens': 4645, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 373, 'output_tokens_details': {'thinking_tokens': 114}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (4.37s)
+  [coverage] round 5: 99/164 relevant sections unread; showing 5
+[agent] Step 18/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 18: 3.04s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5222, 'cache_read_input_tokens': 140378, 'cache_creation': {'ephemeral_5m_input_tokens': 5222, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 511, 'output_tokens_details': {'thinking_tokens': 297}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.4s)
+  [coverage] round 6: 93/164 relevant sections unread; showing 6
+[agent] Step 19/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 19: 4.47s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5333, 'cache_read_input_tokens': 145600, 'cache_creation': {'ephemeral_5m_input_tokens': 5333, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 632, 'output_tokens_details': {'thinking_tokens': 442}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] find --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo --scope apollo_11_13 F-1 engine thrust 1500000 lbf each second single F-1 burned -> rc=0 (1.51s)
+[agent] Step 20/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 20: 1.85s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1437, 'cache_read_input_tokens': 150933, 'cache_creation': {'ephemeral_5m_input_tokens': 1437, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 84, 'output_tokens_details': {'thinking_tokens': 0}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['run_docmem']
+  [docmem] read --session h55n2_apollo-1796556972 --db /home/user/work/apollo/kb_h55n2_apollo H116 -> rc=0 (0.97s)
+[agent] Step 21/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 21: 2.89s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 2607, 'cache_read_input_tokens': 152370, 'cache_creation': {'ephemeral_5m_input_tokens': 2607, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 588, 'output_tokens_details': {'thinking_tokens': 261}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (4.58s)
+[agent] Step 22/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 22: 2.09s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 682, 'cache_read_input_tokens': 154977, 'cache_creation': {'ephemeral_5m_input_tokens': 682, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 363, 'output_tokens_details': {'thinking_tokens': 103}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (2.98s)
+  [review] rubric self-review requested
+[agent] Step 23/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 23: 20.48s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 630, 'cache_read_input_tokens': 155659, 'cache_creation': {'ephemeral_5m_input_tokens': 630, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 4881, 'output_tokens_details': {'thinking_tokens': 4116}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=101 rsysdsl check rc=1 (3.58s)
+[agent] Step 24/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 24: 4.83s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 5419, 'cache_read_input_tokens': 156289, 'cache_creation': {'ephemeral_5m_input_tokens': 5419, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 944, 'output_tokens_details': {'thinking_tokens': 486}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.56s)
+[agent] Step 25/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 25: 3.07s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1038, 'cache_read_input_tokens': 161708, 'cache_creation': {'ephemeral_5m_input_tokens': 1038, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 714, 'output_tokens_details': {'thinking_tokens': 280}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=101 rsysdsl check rc=1 (3.82s)
+[agent] Step 26/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 26: 2.71s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1252, 'cache_read_input_tokens': 162746, 'cache_creation': {'ephemeral_5m_input_tokens': 1252, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 516, 'output_tokens_details': {'thinking_tokens': 0}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.64s)
+[agent] Step 27/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 27: 3.47s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 610, 'cache_read_input_tokens': 163998, 'cache_creation': {'ephemeral_5m_input_tokens': 610, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 858, 'output_tokens_details': {'thinking_tokens': 298}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=101 rsysdsl check rc=1 (3.91s)
+[agent] Step 28/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 28: 1.75s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 1044, 'cache_read_input_tokens': 164608, 'cache_creation': {'ephemeral_5m_input_tokens': 1044, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 204, 'output_tokens_details': {'thinking_tokens': 0}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['edit_file']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (3.7s)
+[agent] Step 29/40: calling Anthropic claude-haiku-5-5...
+[agent] Step 29: 5.95s | usage={'input_tokens': 2, 'cache_creation_input_tokens': 298, 'cache_read_input_tokens': 165652, 'cache_creation': {'ephemeral_5m_input_tokens': 298, 'ephemeral_1h_input_tokens': 0}, 'output_tokens': 1120, 'output_tokens_details': {'thinking_tokens': 366}, 'service_tier': 'standard', 'inference_geo': 'global', 'speed': 'standard'} | tools=['finish']
+  [check] phase=fill cargo test rc=0 rsysdsl check rc=0 (2.9s)
+
+=== MODELING AGENT FINISHED ===
+Rubric check, item by item:
+1. Variants and instances: Apollo 11 and Apollo 13 are now parts that specialize a shared abstract LunarMission (which owns the Saturn V, CSM and LM part usages and both connects). Changed: the mission structs no longer redeclare those parts (the audit rejects duplicate members).
+2. Limits: REQ-LM-001 (surface stay 172800 s), REQ-SV-001 (TLI payload 43500 kg) and REQ-SV-002 (LEO payload 140000 kg, added this round, satisfied by SaturnV) each quote their sentence. Gap: the DPS throttle range (10% to 60%) is kept as attributes on the descent engine, not as a requirement.
+3. Element placement: the 140000 kg LEO capacity is on SaturnV; SPS, fuel cell, oxygen tank, CSM mass and LM stage values sit on their own parts; mission facts (landing propellant, EVA time, lunar samples, Apollo 13 oxygen tanks vented, lifeboat crew and duration, 34.23 s return DPS burn) sit on the mission parts.
+4. Counts: engines (F-1 x5, J-2 x5 and x1), fuel cells (x3), oxygen tanks (x2) and the crew are multiplicities or dimensionless values, not count attributes.
+5. TBDs: the F-1 per-engine thrust is now sourced (line 23, 1500000 lbf). Remaining TBDs: the Instrument Unit mass (no value in the verified passages), and the LaunchStage abstract parent, whose reason is that each stage redefines the value. The types-package interface loads (stack, umbilical, docking) are TBD because no value is stated.
+Check: rsysdsl check passes (rc=0). Coverage still lists about 90 unread narrative sections (Apollo 11 and 13 detail, Saturn V and F-1/J-2 history, Skylab, Apollo 1); none needs a new part or value for the stated goal.
+[logs] docmem=/home/user/work/runs/h55n2_apollo/docmem_trace.jsonl | rsysdsl=/home/user/work/runs/h55n2_apollo/rsysdsl_trace.jsonl | agent=/home/user/work/runs/h55n2_apollo/agent_trace.jsonl
+EXIT 0
