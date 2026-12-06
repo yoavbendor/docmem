@@ -160,6 +160,17 @@ Full write-up: [`haiku55_end_to_end/FINDINGS.md`](haiku55_end_to_end/FINDINGS.md
   - Use prompt caching, since the context goes past 100k tokens.
   - Run several seeds per configuration.
 
+
+### Follow-up: override lint + worked example (runs C, 2026-12-06)
+- rsysdsl lint now warns on `renamed_inherited_attribute` and `repeated_sibling_attribute`, and MINI_SKILL
+  shows a TypeViiBoat → U96 `redefines` example.
+- Two more runs per domain (C1, C2), all PASS.
+- Duplicate or repeated attributes: 0 in all four C runs, vs 25 across the six B runs (B2 U-boat 17,
+  B3 U-boat 8).
+- U-boat `redefines`: 26 and 30, vs 2–3 in B.
+- Quotes, unit conversions and exclusions are unchanged. Cost is $0.07–0.27 per run.
+- Details: `haiku55_end_to_end/FINDINGS.md` § Runs C.
+
 ## Recommendations
 1. Use grammar/JSON-schema-constrained output (llama.cpp `response_format`/grammar) for local Gemma.
 2. Prefix each window with the leaf section heading and penalise subject == doc title when the section is deeper.

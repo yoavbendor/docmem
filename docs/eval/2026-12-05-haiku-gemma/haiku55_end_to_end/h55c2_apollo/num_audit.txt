@@ -1,0 +1,36 @@
+numbers in KB: 148 | not literally in KB: 35
+  L  17          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): bus 
+  L  54        15240 | /// Source: Descent propulsion system › Requirements (line 7): "with a pericynthion of 50000 ft" (50000 ft = 1
+  L  55      15240.0 | #[sysml::attr(unit = "m", default = 15240.0)]
+  L  78    6672332.4 | #[sysml::attr(default = 6672332.4, unit = "N")]
+  L  87    1033100.0 | #[sysml::attr(default = 1033100.0, unit = "N")]
+  L  96   33361662.0 | #[sysml::attr(default = 33361662.0, unit = "N")]
+  L 102    137438.85 | #[sysml::attr(default = 137438.85, unit = "kg")]
+  L 116    4448221.6 | #[sysml::attr(default = 4448221.6, unit = "N")]
+  L 122     43091.28 | #[sysml::attr(default = 43091.28, unit = "kg")]
+  L 136    1000849.9 | #[sysml::attr(default = 1000849.9, unit = "N")]
+  L 142     15240.70 | #[sysml::attr(default = 15240.70, unit = "kg")]
+  L 178    2048000.0 | #[sysml::attr(default = 2048000.0, unit = "Hz")]
+  L 186          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS engine t
+  L 187     91188.54 | #[sysml::attr(default = 91188.54, unit = "N")]
+  L 189          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "SPS Isp: 314
+  L 192          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "Ele
+  L 195          257 | /// Source: Apollo command and service module › Development history › Specifications (line 257): "three 1.4 kW
+  L 198          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "two
+  L 201          237 | /// Source: Apollo command and service module › Development history › Electrical power system (line 237): "eac
+  L 202       147.87 | #[sysml::attr(default = 147.87, unit = "kg")]
+  L 234          149 | /// Provenance: Apollo Lunar Module › Specifications › Descent stage (line 149)
+  L 236          001 | #[sysml::satisfy(req = DescentPericynthionRequirement, id = "APOLLO-LM-REQ-001")]
+  L 239          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS thrust: 10,125 lbf" (convert
+  L 240     45038.24 | #[sysml::attr(default = 45038.24, unit = "N")]
+  L 242          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS specific impulse: 311 s".
+  L 247          149 | /// Provenance: Apollo Lunar Module › Specifications › Descent stage (line 149)
+  L 251          149 | /// Source: Apollo Lunar Module › Specifications › Descent stage (line 149): "DPS propellant mass: 18,000 lb" 
+  L 252      8164.66 | #[sysml::attr(default = 8164.66, unit = "kg")]
+  L 263     15568.78 | #[sysml::attr(default = 15568.78, unit = "N")]
+  L 266      2352.78 | #[sysml::attr(default = 2352.78, unit = "kg")]
+  L 301          233 | /// Source: Apollo 11 › Mission › Columbia in lunar orbit (line 233): "this venture has been structured for th
+  L 317          171 | /// Source: Apollo 11 › Mission › Landing (line 171): "the lunar module had landed safely on the Moon with 216
+  L 318       97.976 | #[sysml::attr(default = 97.976, unit = "kg")]
+  L 327       201293 | /// Source: Apollo 13 › Flight of Apollo 13 › Accident (line 105): "The accident happened at 55:54:53" (missio
+  L 328     201293.0 | #[sysml::attr(default = 201293.0, unit = "s")]

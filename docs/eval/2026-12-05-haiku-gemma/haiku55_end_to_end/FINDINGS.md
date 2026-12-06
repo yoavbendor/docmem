@@ -154,3 +154,61 @@ Loop v2 is the first configuration that, at the same time:
 - models the instances;
 - reuses shared definitions;
 - cites every attribute verbatim.
+
+## Runs C: override lint + worked example (2026-12-06)
+Change under test (rsysdsl, same branch). Nothing else changed: same loop v2, same goals, same KBs as B2/B3.
+- `rsysdsl lint` has two new warnings. The scaffold test requires zero warnings, so both block `cargo test` in the loop.
+  - `renamed_inherited_attribute`: a new attribute whose name contains an inherited attribute's name (same
+    unit), with only the part's own name or ancestor names added. Example: `TorpedoG7a.torpedoLength` vs
+    inherited `length`. The suggested fix is `redefines = "length"`.
+  - `repeated_sibling_attribute`: the same attribute (name and unit) is declared separately in two or more
+    child branches of a common ancestor that does not declare it. The suggested fix is to declare it once on
+    the ancestor and redefine it per child.
+- MINI_SKILL (system prompt) adds an "Override, never copy" paragraph with a worked example. Abstract
+  `TypeViiBoat` declares `surface_displacement` as TBD ("varies by boat"), and `U96` uses
+  `redefines = "surfaceDisplacement", default = 769000.0`. It also fixes the existing example to camelCase
+  `redefines` and adds a row for each new code to the fix table.
+
+Duplicate and override counts, from the new lint run over each final model:
+
+| run | check | renamed copies | repeated sibling attrs | redefines | specializations | abstract | cost | writes (failed) |
+|---|---|---|---|---|---|---|---|---|
+| B1 Apollo | PASS | 0 | 1 | 18 | 8 | 3 | $0.130 | 2 (1) |
+| B2 Apollo | PASS | 0 | 0 | 0 | 2 | 1 | $0.065 | 2 (0) |
+| B3 Apollo | PASS | 0 | 0 | 5 | 4 | 2 | $0.318 | 3 (1) |
+| **C1 Apollo** | PASS | 0 | 0 | 16 | 8 | 3 | $0.066 | 2 (1) |
+| **C2 Apollo** | PASS | 0 | 0 | 0 | 2 | 1 | $0.208 | 4 (3) |
+| B1 U-boat | PASS | 0 | 0 | 2 | 3 | 2 | $0.050 | 2 (1) |
+| B2 U-boat | PASS | 1 | 16 | 3 | 6 | 2 | $0.130 | 4 (3) |
+| B3 U-boat | PASS | 0 | 8 | 2 | 4 | 3 | $0.059 | 1 (0) |
+| **C1 U-boat** | PASS | 0 | 0 | 26 | 7 | 2 | $0.116 | 2 (1) |
+| **C2 U-boat** | PASS | 0 | 0 | 30 | 6 | 2 | $0.273 | 4 (2) |
+
+Other quality measures did not get worse:
+- Quotes: C1 43/0 and 49/1, C2 31/0 and 50/1 (checked/not in KB). The C2 U-boat miss is a paraphrase,
+  "The gun weighed 776 kg".
+- Unit conversions: 0 wrong in all four runs.
+- Excluded topics: 0 hits.
+- Instances modelled in every run: U47/U96, and Apollo 11/13 mission parts.
+- Requirement paths: all valid for Apollo. One invalid per U-boat run (`German submarine U-96 › Design`
+  drops the "(1940)" in the title, as in B).
+- Provenance paths: Apollo 16/17 and 15/15 valid; U-boat 9/16 and 8/15 valid (same paren-dropping issue).
+
+What the traces show:
+- The lint did its job inside the loop. In C1 U-boat the first write failed with
+  `repeated_sibling_attribute` on `TypeViiBoat` (13 attributes repeated on U47/U96). Haiku moved them to
+  the abstract class as TBD and redefined them per boat, which is the example's pattern. In C2 Apollo a
+  write failed on one attribute repeated across the mission parts, and the next write fixed it.
+- U-boat is where duplication was a problem (B2: 17 duplicate names, B3: 8). Both C runs have 0, and
+  redefines rose from 2–3 to 26–30. Boat-varying values now sit on `U47`/`U96` as overrides of the
+  class's TBDs.
+- Apollo had little duplication to begin with. C2 Apollo is flat (0 redefines, like B2), but it is not
+  duplicated either. The lint stops copies; it does not force abstraction when the parts share no
+  attributes.
+- Cost is in the same range as B (C mean $0.166, B2/B3 mean $0.143). C2 spent more because its context
+  passed 100k tokens (the higher price tier) after 3 failed writes, 1 of them from the new lint.
+
+Verdict: better on the target issue. Duplicate attributes went from 25 across the six B runs to 0 across
+the four C runs. U-boat overrides went up roughly 10×. Pass rate (4/4) and source quality held. Still open
+(see the list above): provenance paths that drop "(…)", multiplicity modelled as `*_count`, and few
+requirements.
