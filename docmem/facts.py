@@ -411,6 +411,49 @@ def _group_passage_windows(passages: list[dict], max_window_chars: int = 1200) -
     return windows
 
 
+def _variant_pattern(name: str) -> re.Pattern:
+    """A variant name as a whole word: ``P40`` must not match inside ``P40.5`` or ``P400``."""
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(name.strip()) + r"(?![A-Za-z0-9]|\.\d)", re.IGNORECASE)
+
+
+def variant_tag(variants, *, section_path: str = "", doc_title: str = "", uri: str = "") -> str | None:
+    """The variant a section belongs to, read from the document structure alone: the section path (most
+    specific), then the document title, then the file's parent folder (``variant_b/config.yaml``). A level
+    naming exactly one variant decides; a level naming several (a comparison) or none passes to the next.
+    None when no level names exactly one."""
+    names = [v for v in (variants or []) if v and v.strip()]
+    if not names:
+        return None
+    folder = ""
+    if uri.startswith("file://"):
+        parts = uri.rstrip("/").split("/")
+        folder = parts[-2] if len(parts) >= 2 else ""
+    for text in (section_path, doc_title, folder):
+        if not text:
+            continue
+        hits = {v for v in names if _variant_pattern(v).search(text)}
+        # a longer name that contains a shorter one ("P40 HD" vs "P40") counts once, as the longer
+        hits = {v for v in hits if not any(o != v and v.lower() in o.lower() for o in hits)}
+        if len(hits) == 1:
+            return hits.pop()
+        if len(hits) > 1:
+            return None
+    return None
+
+
+def apply_variant_tags(facts: list[dict], variants) -> None:
+    """Set ``scope_tag`` from the document structure where it names one variant (``scope_tag_basis`` =
+    ``structure``); otherwise keep the extractor's tag (``model``)."""
+    for f in facts:
+        prov = f.get("provenance") or {}
+        tag = variant_tag(variants, section_path=prov.get("section_path", ""), doc_title=prov.get("doc_title", ""),
+                          uri=prov.get("uri", ""))
+        if tag:
+            f["scope_tag"], f["scope_tag_basis"] = tag, "structure"
+        else:
+            f.setdefault("scope_tag_basis", "model")
+
+
 def _verify_raw_items(
     items: list,
     *,
@@ -645,12 +688,17 @@ async def next_fact(
     reset: bool = False,
     max_sections_per_call: int = 5,
     section_prefixes: list[str] | None = None,
+    variants: list[str] | None = None,
+    only_variant: str | None = None,
 ) -> dict:
     """Return the next ``batch`` verified modeling facts from ``scope_name``, mining unread sections
     on demand with ``chat`` and verifying every quote/number deterministically.
 
     ``section_prefixes`` targets the miner: only sections whose path starts with one of the prefixes
-    (e.g. ``"P-series datasheet › Variants"``) are mined, and only their queued facts are returned."""
+    (e.g. ``"P-series datasheet › Variants"``) are mined, and only their queued facts are returned.
+
+    ``variants`` (product names) tags each returned fact with the variant its section, document or folder
+    names (``variant_tag``); ``only_variant`` returns only facts tagged with that variant or ``common``."""
     if batch < 1:
         raise ValueError("batch must be >= 1")
     scope = load_scope(kb.root, scope_name)
@@ -686,9 +734,12 @@ async def next_fact(
         def pop_matching(limit: int) -> list[dict]:
             picked_now: list[dict] = []
             remaining: list[dict] = []
+            if variants:
+                apply_variant_tags(state["queue"], variants)
             for f in state["queue"]:
                 f_path = (f.get("provenance") or {}).get("section_path") or ""
-                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind) and in_target(f_path):
+                v_ok = not only_variant or f.get("scope_tag", "common") in ("common", only_variant)
+                if len(picked_now) < limit and (kind == "all" or f.get("kind") == kind) and in_target(f_path) and v_ok:
                     picked_now.append(f)
                 else:
                     remaining.append(f)
@@ -1011,6 +1062,11 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--section", action="append", default=[], metavar="PATH_PREFIX",
                     help="only mine/return facts from sections whose path starts with this prefix "
                          "(repeatable), e.g. --section \"P-series datasheet › Variants\"")
+    ap.add_argument("--variants", default="", metavar="A,B,...",
+                    help="product variant names: tag each fact with the variant its section, document title or "
+                         "folder names (else the extractor's tag, usually `common`)")
+    ap.add_argument("--variant", default=None, metavar="NAME",
+                    help="return only facts tagged with this variant or `common` (implies it is in --variants)")
     ap.add_argument("--export-kg", type=Path, help="export accumulated verified facts to a KgExport JSON file and exit")
     ap.add_argument("--llm", choices=("api", "local", "gemma-cpu", "gemma-gpu"), help="model preset (defaults to external API if DOCMEM_API_BASE is set, else bundled local gemma4:e2b)")
     ap.add_argument("--api-base", default=None)
@@ -1050,6 +1106,8 @@ def next_fact_main(argv=None) -> None:
             reset=a.reset,
             max_sections_per_call=a.max_sections,
             section_prefixes=a.section,
+            variants=[v.strip() for v in a.variants.split(",") if v.strip()] + ([a.variant] if a.variant else []),
+            only_variant=a.variant,
         )
     )
     if a.json:

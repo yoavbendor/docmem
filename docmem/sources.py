@@ -341,6 +341,17 @@ def _read_span_impl(
         if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
             return data.decode('utf-8', 'replace'), 'changed'
         return data.decode('utf-8', 'replace'), 'ok'
+    if uri.startswith('file://') and extractor:
+        from . import readers
+
+        if readers.get(extractor) is not None:
+            md, status = readers.read_local(uri, doc_sha256, extractor)
+            if status != 'ok':
+                return '', status
+            data = md[offset : offset + length]
+            if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
+                return data.decode('utf-8', 'replace'), 'changed'
+            return data.decode('utf-8', 'replace'), 'ok'
     if uri.startswith('docmem-docx://'):
         from .docx_pdf import read_markdown
 

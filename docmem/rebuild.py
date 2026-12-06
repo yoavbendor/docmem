@@ -41,7 +41,13 @@ def _rebuild(args):
     kind = ''
     if uri.startswith('file://'):
         path = store.uri_path(uri)
-        records = structured.records(path) if path.suffix.lower() in ('.xlsx', '.xlsm', '.arxml', '.csv') else list(scan.scan_file(path, 180, 320))
+        if path.suffix.lower() in ('.xlsx', '.xlsm', '.arxml', '.csv'):
+            records = structured.records(path)
+        else:
+            old_pas = asyncio.run(store.nodes_of(graph, 'DocPassage', [uri]))
+            extractor = next((store.node_props(n).get('extractor') for n in old_pas
+                              if store.node_props(n).get('extractor')), None)
+            records = list(scan.scan_indexed_file(path, extractor))
     elif match := confluence.URI.match(uri):
         page = confluence.page_version(match.group('id'))
         if page is None:

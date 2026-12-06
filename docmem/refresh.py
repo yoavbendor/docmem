@@ -37,7 +37,7 @@ def records(uri: str, f: dict, a):
         if not path.exists():
             log(f"docmem refresh: {uri} is gone; re-scan with --prune to drop it")
             return
-        yield from scan.scan_file(path, a.target_words, a.max_words)
+        yield from scan.scan_indexed_file(path, f.get("_extractor"), a.target_words, a.max_words)
         return
     from . import sources
     from .scan_wiki import emit
@@ -75,6 +75,13 @@ def main(argv=None):
         log(f"docmem refresh: {sum(map(len, gaps.values()))} gap sections in {len(gaps)} documents; "
             f"reading {len(order)}")
         a.gaps = {u: gaps[u] for u in order}
+        for u in order:  # a file indexed through a reader is re-read with that reader
+            if u.startswith("file://"):
+                pas = await store.nodes_of(graph, "DocPassage", [u])
+                ext = next((store.node_props(n).get("extractor") for n in pas
+                            if store.node_props(n).get("extractor")), None)
+                files.setdefault(u, {})
+                files[u] = {**files[u], "_extractor": ext}
 
         def lines():
             yield json.dumps({"type": "scan_start", "protocol": 1})

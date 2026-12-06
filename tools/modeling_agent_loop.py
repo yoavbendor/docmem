@@ -12,6 +12,8 @@ in the product-line modeling experiments:
   4. Captures unified full-verbosity traces (`DOCMEM_TRACE=3`, `RSYSDSL_TRACE=3`,
      `rsysdsl/tools/trace_watch.py`, and `agent_trace.jsonl`) in `--log-dir`.
 
+The pipeline on one page (phases, tools, what each check guarantees): docs/PIPELINE.md.
+
 Supports any OpenAI-compatible gateway (corporate `DOCMEM_API_BASE` + `DOCMEM_AUTH=token-cmd`
 + `DOCMEM_CA_BUNDLE`, Google AI Studio `GEMINI_API_KEY`, local Ollama) as well as native
 Anthropic API (`--provider anthropic` with `ANTHROPIC_API_KEY`).
@@ -20,7 +22,9 @@ Anthropic API (`--provider anthropic` with `ANTHROPIC_API_KEY`).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import shutil
 import os
 from pathlib import Path
 import re
@@ -33,8 +37,11 @@ MINI_SKILL_PATH = REPO_ROOT / "MINI_SKILL.md"
 
 
 def _docmem_bin() -> Path:
-    venv = REPO_ROOT / ".venv" / "bin" / "docmem"
-    return venv if venv.exists() else Path("docmem")
+    """This checkout's venv, else the venv running the loop (a git worktree has no .venv), else PATH."""
+    for cand in (REPO_ROOT / ".venv" / "bin" / "docmem", Path(sys.executable).parent / "docmem"):
+        if cand.exists():
+            return cand
+    return Path(shutil.which("docmem") or "docmem")
 
 
 V2_RULES = (
@@ -80,6 +87,132 @@ V3_RULES = (
     "connect, instances) when unsure of the syntax, instead of guessing.\n"
 )
 
+VARIANT_PLAN_RULES = (
+    "\n\n### Shared parts first (`plan_variants`)\n"
+    "Before the first `write_files`, call `plan_variants` once: name the abstract base and its variants, and for every "
+    "component say per variant whether the sources say it `has` it, say it `lacks` it, or leave it `unstated`, and "
+    "whether the sources describe it as part of the shared platform (the common design all variants are built on). "
+    "Unstated is not absent: a page about one variant usually lists only what is special about it. The loop answers "
+    "with where each component goes; follow it in the skeleton. Shared components are part usages on the abstract "
+    "base, inherited by every variant; a variant redefines the usage only where its count or type differs.\n"
+)
+
+CODE_REVIEW_SYSTEM = (
+    "You are a senior systems-modeling reviewer. You review an `rsysdsl` model (Rust structs with `#[sysml::...]` "
+    "attributes that compile to SysML v2) the way an experienced object-oriented designer reviews code: for reuse "
+    "and for a clear class hierarchy. You do not check facts or values; the sources were checked elsewhere."
+)
+
+CODE_REVIEW_PROMPT = (
+    "Goal of the model: {goal}\n\n"
+    "Review the model below for reuse and hierarchy only:\n"
+    "1. Parts, ports or attributes declared again in several sibling definitions that belong once on their common "
+    "base (`#[sysml::part(abstract)]`), with a redefinition where a variant differs.\n"
+    "2. Variants or instances that should specialize a base but stand beside it, or a base that is missing.\n"
+    "3. Values or parts placed on the wrong level (an instance-specific value on the class, a class-wide value "
+    "repeated on each instance, an assembly property on a component).\n"
+    "4. Copy-pasted structures (the same group of parts in several places) that should be one reusable part "
+    "definition used several times.\n"
+    "5. Hierarchy that is hard to read: one definition owning many unrelated parts with no grouping into "
+    "subsystems, or long chains of single-child wrappers.\n"
+    "6. Names that do not say what an element is.\n\n"
+    "Rules: do not ask for new facts, values or sources; never suggest deleting a sourced value; keep every "
+    "`/// Source:` line with the value it belongs to. Give at most 8 findings, most important first, each one line: "
+    "the file, the element, and the concrete change (what moves where, what specializes what). If the model has "
+    "no such issue, answer exactly `NO ISSUES`.\n\n"
+    "{code}"
+)
+
+
+VARIATION_RULES = (
+    "\n\n### Product line as a SysML variation\n"
+    "Besides the variants that specialize the abstract base, declare the product line as a variation: an enum "
+    "`#[sysml::variation(of = <Base>)]` with one entry per variant, and in the top-level context a usage "
+    "`#[sysml::part(variation = <Enum>)] pub selected: <Base>` beside the instances. See `rsysdsl_reference` "
+    "topic `variation`.\n"
+)
+
+
+def _plan_variants(fn_args: dict) -> tuple[str, dict]:
+    """Classify each component of a product line as base / variant-specific from a has/lacks/unstated table."""
+    base = str(fn_args.get("base") or "the abstract base").strip()
+    variants = [str(v).strip() for v in (fn_args.get("variants") or []) if str(v).strip()]
+    rows = fn_args.get("rows") or []
+    if len(variants) < 2:
+        return ("No product line (fewer than 2 variants): nothing to place. Write the skeleton.",
+                {"base": base, "variants": variants, "placement": {}})
+    on_base, specific, review = [], [], []
+    placement: dict[str, str] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        part = str(r.get("part") or "").strip()
+        if not part:
+            continue
+        per = {str(k).strip(): str(v).strip().lower() for k, v in (r.get("variants") or {}).items()}
+        st = [per.get(v, "unstated") for v in variants]
+        has = [v for v, x in zip(variants, st) if x == "has"]
+        lacks = [v for v, x in zip(variants, st) if x == "lacks"]
+        platform = bool(r.get("platform"))
+        if not lacks and (len(has) == len(variants) or (platform and has) or (platform and not has)):
+            on_base.append(part); placement[part] = "base"
+        elif lacks and len(has) >= 2:
+            specific.append(f"{part}: in {', '.join(has)} (not in {', '.join(lacks)}); if those variants share a "
+                            "parent between the base and them, put it there, else on each of them")
+            placement[part] = "intermediate"
+        elif not lacks and not platform and len(has) < len(variants):
+            review.append(f"{part}: stated for {', '.join(has) or 'no variant'}, unstated for the others. If the sources "
+                          "describe it as common design, put it on the base; if they tie it to these variants only, "
+                          "keep it there")
+            placement[part] = "review"
+        else:
+            specific.append(f"{part}: only in {', '.join(has) or '(none)'}")
+            placement[part] = "variant"
+    out = [f"Placement for `{base}` with variants {', '.join(variants)}:"]
+    if on_base:
+        out.append(f"- On `{base}` (inherited by every variant, declared once): " + ", ".join(on_base))
+    if specific:
+        out.append("- Variant-specific:\n  - " + "\n  - ".join(specific))
+    if review:
+        out.append("- Decide from the sources:\n  - " + "\n  - ".join(review))
+    out.append("Now write the skeleton with this placement. A variant whose count of a shared part differs "
+               "redefines the inherited usage instead of declaring a second one, and the base states the range of "
+               "counts across the variants (`mult = \"2..4\"`), because a redefinition may only narrow it. "
+               "See `rsysdsl_reference` topic `instances`.")
+    return "\n".join(out), {"base": base, "variants": variants, "placement": placement}
+
+
+def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str, dict]:
+    """A single tool-free model call (code review). Returns (text, usage)."""
+    if args.provider == "anthropic":
+        import urllib.request
+        api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
+        base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+        body = {"model": args.review_model or args.model, "max_tokens": max_tokens, "system": system,
+                "messages": [{"role": "user", "content": user}]}
+        for attempt in range(4):
+            req = urllib.request.Request(f"{base}/v1/messages", data=json.dumps(body).encode("utf-8"), headers={
+                "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    data = json.load(r)
+                text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
+                return text.strip(), data.get("usage") or {}
+            except Exception as exc:  # transient overload: back off and retry
+                if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
+                    raise
+                time.sleep(5 * (attempt + 1))
+    from docmem import llm as docmem_llm
+    api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
+    api_key = args.api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    client = docmem_llm.openai_client(api_base, api_key, role="llm", auth=os.environ.get("DOCMEM_AUTH"))
+    resp = client.chat.completions.create(model=args.review_model or args.model, max_tokens=max_tokens,
+                                          messages=[{"role": "system", "content": system},
+                                                    {"role": "user", "content": user}])
+    usage = getattr(resp, "usage", None)
+    return (resp.choices[0].message.content or "").strip(), (usage.model_dump() if usage is not None else {})
+
+
 RUBRIC = (
     "Before finishing, check the model against this rubric and fix what fails (use `edit_file`):\n"
     "1. Every variant and instance named in the goal or the sources is a part that specializes its class; values that differ per "
@@ -92,6 +225,48 @@ RUBRIC = (
     "5. A TBD is used only where the passages you read give no value, and its reason says so.\n"
     "Then call `finish` again, saying in the summary which items you checked and what you changed."
 )
+
+
+def _cargo_cache_dir(rsysdsl_repo: Path, base: str) -> Path | None:
+    """Where a pre-built target directory for model crates of this rsysdsl checkout and compiler is kept.
+    Dependencies (rsysdsl's crates and their crates.io deps) are the same for every model crate, so a new
+    crate that starts from a copy compiles only itself (measured: 47 s cold vs 6 s from the copy)."""
+    if base == "off":
+        return None
+    def out(cmd, cwd=None):
+        try:
+            return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=30).stdout.strip()
+        except Exception:
+            return ""
+    key = hashlib.sha256("|".join([str(rsysdsl_repo.resolve()), out(["git", "rev-parse", "HEAD"], cwd=rsysdsl_repo),
+                                   out(["rustc", "-V"])]).encode()).hexdigest()[:16]
+    root = Path(base) if base != "auto" else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "docmem" / "rsysdsl-target"
+    return root / key
+
+
+def _cargo_cache_restore(cache: Path | None, crate_dir: Path) -> bool:
+    """Copy the cached target dir into a crate that has none. Modification times are kept (copy2):
+    cargo's fingerprints compare them, and a copy with new times rebuilds everything."""
+    target = crate_dir / "target"
+    if cache is None or not (cache / "target").is_dir() or target.exists():
+        return False
+    shutil.copytree(cache / "target", target, symlinks=True, copy_function=shutil.copy2)
+    return True
+
+
+def _cargo_cache_store(cache: Path | None, crate_dir: Path) -> bool:
+    """Keep this crate's built target dir for the next crate (once per key; atomic rename)."""
+    if cache is None or (cache / "target").is_dir() or not (crate_dir / "target" / "debug").is_dir():
+        return False
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f"target.tmp-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(crate_dir / "target", tmp, symlinks=True, copy_function=shutil.copy2)
+    try:
+        tmp.rename(cache / "target")
+    except OSError:  # another run stored it first
+        shutil.rmtree(tmp, ignore_errors=True)
+    return True
 
 
 def _rsysdsl_skill(repo: Path) -> str:
@@ -220,11 +395,22 @@ def _unseen_sections(sections: list[dict], seen_paths: set[str], read_text: str)
     return out
 
 
-def _coverage_batch(unseen: list[dict], max_chars: int) -> tuple[list[dict], str]:
-    """The next sections to show (at least one), as text with the exact Source path and line numbers."""
+def _variant_label(sec: dict, variants) -> str:
+    """`  [variant: X]` when the section's path, document or folder names exactly one variant."""
+    if not variants:
+        return ""
+    from docmem.facts import variant_tag
+    tag = variant_tag(variants, section_path=str(sec.get("path") or ""), doc_title=str(sec.get("doc_title") or sec.get("title") or ""),
+                      uri=str(sec.get("uri") or ""))
+    return f"  [variant: {tag}]" if tag else "  [variant: not named; may be shared]"
+
+
+def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[list[dict], str]:
+    """The next sections to show (at least one), as text with the exact Source path and line numbers. With
+    ``variants`` (from `plan_variants`), each header says which variant the structure ties the section to."""
     shown, parts, used = [], [], 0
     for sec in unseen:
-        block = f"### {sec['path']}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
+        block = f"### {sec['path']}{_variant_label(sec, variants)}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
         if shown and used + len(block) > max_chars:
             break
         shown.append(sec)
@@ -234,7 +420,8 @@ def _coverage_batch(unseen: list[dict], max_chars: int) -> tuple[list[dict], str
 
 
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1,
-                         rsysdsl_repo: Path | None = None) -> str:
+                         rsysdsl_repo: Path | None = None, variant_plan: bool = False,
+                         variation: bool = False) -> str:
     mini_skill = MINI_SKILL_PATH.read_text(encoding="utf-8") if MINI_SKILL_PATH.exists() else ""
     if loop_version >= 3 and rsysdsl_repo is not None:
         # v1/v2 only showed docmem's MINI_SKILL; v3 adds rsysdsl's authoring guide (syntax, lint fixes)
@@ -266,7 +453,9 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
         "on every requirement."
         f"{excl}"
         f"{V2_RULES if loop_version >= 2 else ''}"
-        f"{V3_RULES if loop_version >= 3 else ''}\n\n"
+        f"{V3_RULES if loop_version >= 3 else ''}"
+        f"{VARIANT_PLAN_RULES if loop_version >= 3 and variant_plan else ''}"
+        f"{VARIATION_RULES if loop_version >= 3 and variation else ''}\n\n"
         f"### Goal\n{goal}\n\n"
         + ("Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
            "`edit_file` / `write_files` -> call `finish`."
@@ -331,7 +520,7 @@ TOOLS_OPENAI_V3 = [
         "function": {
             "name": "rsysdsl_reference",
             "description": "Return one topic of the rsysdsl reference (skeleton, override, multiplicity, tbd, source, "
-                           "units, requirement, connect, instances) with a compiling example.",
+                           "units, requirement, connect, instances, variation) with a compiling example.",
             "parameters": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]},
         },
     },
@@ -365,6 +554,32 @@ TOOLS_OPENAI_V3 = [
     TOOLS_OPENAI[2],
 ]
 
+PLAN_VARIANTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "plan_variants",
+        "description": "Before the skeleton: list the product line's components and which variants have each "
+                       "(has / lacks / unstated in the sources), so shared components go on the abstract base.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "base": {"type": "string", "description": "name of the abstract base all variants specialize"},
+                "variants": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "object", "properties": {
+                    "part": {"type": "string"},
+                    "platform": {"type": "boolean",
+                                 "description": "the sources describe it as part of the shared platform / common design"},
+                    "variants": {"type": "object", "description": "variant -> has | lacks | unstated",
+                                 "additionalProperties": {"type": "string", "enum": ["has", "lacks", "unstated"]}},
+                    "source": {"type": "string", "description": "the section(s) this comes from"}},
+                    "required": ["part", "variants"]}},
+            },
+            "required": ["base", "variants", "rows"],
+        },
+    },
+}
+TOOLS_OPENAI_V3_PLAN = TOOLS_OPENAI_V3[:1] + [PLAN_VARIANTS_TOOL] + TOOLS_OPENAI_V3[1:]
+
 
 def _anthropic_tools(tools: list[dict]) -> list[dict]:
     return [{"name": t["function"]["name"], "description": t["function"]["description"],
@@ -373,6 +588,16 @@ def _anthropic_tools(tools: list[dict]) -> list[dict]:
 
 TOOLS_ANTHROPIC = _anthropic_tools(TOOLS_OPENAI)
 TOOLS_ANTHROPIC_V3 = _anthropic_tools(TOOLS_OPENAI_V3)
+TOOLS_ANTHROPIC_V3_PLAN = _anthropic_tools(TOOLS_OPENAI_V3_PLAN)
+
+
+def _tools(args, anthropic: bool) -> list[dict]:
+    if args.loop_version < 3:
+        return TOOLS_ANTHROPIC if anthropic else TOOLS_OPENAI
+    plan = getattr(args, "variant_plan", "off") == "on"
+    if anthropic:
+        return TOOLS_ANTHROPIC_V3_PLAN if plan else TOOLS_ANTHROPIC_V3
+    return TOOLS_OPENAI_V3_PLAN if plan else TOOLS_OPENAI_V3
 
 
 def _structural_review(lib: str) -> list[str]:
@@ -443,7 +668,7 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
             "model": args.model,
             "temperature": 0,
             "max_tokens": args.max_tokens,
-            "tools": TOOLS_OPENAI_V3 if args.loop_version >= 3 else TOOLS_OPENAI,
+            "tools": _tools(args, anthropic=False),
             "messages": messages,
         }
         if args.reasoning_effort:
@@ -518,7 +743,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             "temperature": 0,
             "system": ([{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
                        if getattr(args, "cache", "on") == "on" else system_prompt),
-            "tools": TOOLS_ANTHROPIC_V3 if args.loop_version >= 3 else TOOLS_ANTHROPIC,
+            "tools": _tools(args, anthropic=True),
             "messages": messages,
         }
         if not send_temperature:
@@ -625,7 +850,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--scope", required=True, help="named docmem scope (`docmem scope save`)")
     ap.add_argument("--crate-dir", type=Path, required=True, help="target rsysdsl crate directory (scaffolded if absent)")
     ap.add_argument("--crate-name", required=True, help="snake_case crate name for `rsysdsl new`")
-    ap.add_argument("--rsysdsl-repo", type=Path, default=Path("/home/antigravity/yoavbendor/rsysdsl"), help="path to rsysdsl repository")
+    ap.add_argument("--rsysdsl-repo", type=Path, default=None,
+                    help="path to the rsysdsl repository (default: $RSYSDSL_REPO, else a sibling `rsysdsl` checkout "
+                         "next to this docmem checkout)")
     ap.add_argument("--goal", default=None, help="modeling goal statement (default: GOAL_TEMPLATE with --product)")
     ap.add_argument("--product", default=None, help="product (line) name for the standard goal template, e.g. \"the P-series pumps\"")
     ap.add_argument("--exclude-note", default="", help="optional hard exclusion instruction (e.g. 'Exclude the legacy product family')")
@@ -651,10 +878,30 @@ def main(argv: list[str] | None = None) -> None:
                     help="loop v3: before finishing, show the model every relevant scope section it has not read (default on)")
     ap.add_argument("--coverage-chars", type=int, default=14000, help="max section text per coverage round")
     ap.add_argument("--coverage-rounds", type=int, default=6, help="max coverage rounds before finish is allowed")
+    ap.add_argument("--variant-plan", choices=("on", "off"), default="on",
+                    help="loop v3: before the first skeleton write, the model fills a has/lacks/unstated table per "
+                         "variant (`plan_variants`) and gets told which components go on the abstract base (default on)")
+    ap.add_argument("--variation", choices=("on", "off"), default="off",
+                    help="loop v3 (experiment): also state the product line as a SysML variation enum with a "
+                         "variation usage in the context (default off)")
+    ap.add_argument("--code-review", choices=("on", "off"), default="on",
+                    help="loop v3: at finish, one tool-free model call reviews the package files for reuse and class "
+                         "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
+                         "(default on)")
+    ap.add_argument("--review-model", default=None, help="model for --code-review (default: --model)")
+    ap.add_argument("--cargo-cache", default="auto",
+                    help="pre-built target dir for new model crates: auto (~/.cache/docmem/rsysdsl-target/<rsysdsl "
+                         "commit + rustc>), a directory, or off. The first run stores it, later runs start from a "
+                         "copy and compile only the model crate")
     ap.add_argument("--trace-thinking", action="store_true",
                     help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
+    if a.rsysdsl_repo is None:
+        env_repo = os.environ.get("RSYSDSL_REPO")
+        a.rsysdsl_repo = Path(env_repo) if env_repo else REPO_ROOT.parent / "rsysdsl"
+    if not (a.rsysdsl_repo / "Cargo.toml").exists():
+        ap.error(f"--rsysdsl-repo {a.rsysdsl_repo} is not an rsysdsl checkout (set --rsysdsl-repo or RSYSDSL_REPO)")
     if not a.goal:
         if not a.product:
             ap.error("pass --goal or --product")
@@ -665,7 +912,8 @@ def main(argv: list[str] | None = None) -> None:
     rsysdsl_trace = a.log_dir / "rsysdsl_trace.jsonl"
     agent_trace = a.log_dir / "agent_trace.jsonl"
 
-    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version, a.rsysdsl_repo)
+    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version, a.rsysdsl_repo,
+                                         variant_plan=a.variant_plan == "on", variation=a.variation == "on")
     if a.dry_run:
         print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
         print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
@@ -682,6 +930,10 @@ def main(argv: list[str] | None = None) -> None:
             + (["--split"] if a.loop_version >= 3 else []),
             cwd=str(a.rsysdsl_repo), env=rsys_env, check=True,
         )
+
+    cargo_cache = _cargo_cache_dir(a.rsysdsl_repo, a.cargo_cache)
+    if _cargo_cache_restore(cargo_cache, a.crate_dir):
+        print(f"[setup] started from the cached dependency build {cargo_cache}", flush=True)
 
     # 2. Start `rsysdsl/tools/trace_watch.py` on <crate_dir>/src
     watcher = None
@@ -701,7 +953,7 @@ def main(argv: list[str] | None = None) -> None:
 
     review_state = {"done": False}
     state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False,
-             "coverage_rounds": 0, "relevant": None}
+             "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
     src_dir = a.crate_dir / "src"
 
     def run_checks() -> tuple[bool, str]:
@@ -737,6 +989,9 @@ def main(argv: list[str] | None = None) -> None:
         return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
 
     def after_write(changed: dict[str, str]) -> str:
+        if state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
+            return ("REFUSED: call `plan_variants` first (base, variants, and for each component has / lacks / unstated "
+                    "per variant), then write the skeleton with the placement it returns. Nothing was written.")
         if state["phase"] == "skeleton":
             valued = [f for f, c in changed.items() if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", c)]
             if valued:
@@ -747,6 +1002,8 @@ def main(argv: list[str] | None = None) -> None:
             (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
         ok, text = run_checks()
         if ok and state["phase"] == "skeleton":
+            if _cargo_cache_store(cargo_cache, a.crate_dir):
+                log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
             state["phase"] = "fill"
             log_ev({"event": "skeleton_accepted"})
             text += ("\n\nSKELETON ACCEPTED: the architecture compiles and passes the strict audit and lint. "
@@ -800,6 +1057,14 @@ def main(argv: list[str] | None = None) -> None:
                 shown += (f"\n\n[TRUNCATED at {cap} chars of {len(out)}. Not shown in full: {' '.join(cut) or 'tail of output'}. "
                           "Re-read those handles in a separate call.]")
             return False, shown
+
+        if name == "plan_variants" and a.loop_version >= 3:
+            text, plan = _plan_variants(fn_args)
+            state["plan"] = plan
+            log_ev({"tool": "plan_variants", "input": fn_args, "placement": plan.get("placement")})
+            print(f"  [plan] {sum(1 for v in plan['placement'].values() if v == 'base')} on base, "
+                  f"{len(plan['placement'])} rows", flush=True)
+            return False, text
 
         if name == "rsysdsl_reference":
             out = _rsysdsl_reference(a.rsysdsl_repo, str(fn_args.get("topic", "")))
@@ -872,7 +1137,8 @@ def main(argv: list[str] | None = None) -> None:
                     state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
                 unseen = _unseen_sections(state["relevant"], state["seen_paths"], "\n".join(state["read_text"]))
                 if unseen:
-                    shown, text = _coverage_batch(unseen, a.coverage_chars)
+                    shown, text = _coverage_batch(unseen, a.coverage_chars,
+                                                  (state["plan"] or {}).get("variants") or None)
                     state["coverage_rounds"] += 1
                     for sec in shown:
                         state["seen_paths"].add(sec["path"])
@@ -891,6 +1157,24 @@ def main(argv: list[str] | None = None) -> None:
                         "is off-goal or already modelled. If nothing here belongs in the model, just call `finish` again: "
                         f"that is fine. The coverage check ends after {a.coverage_rounds} rounds.\n\n"
                         + text)
+            if a.code_review == "on" and not state["review_done"]:
+                state["review_done"] = True
+                files = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```"
+                                     for f in PACKAGE_FILES if (src_dir / f).exists())
+                t0 = time.perf_counter()
+                try:
+                    review, usage = _one_shot(a, CODE_REVIEW_SYSTEM, CODE_REVIEW_PROMPT.format(goal=a.goal, code=files))
+                except Exception as exc:  # a failed review must not end the run
+                    review, usage = f"ERROR: {exc}", {}
+                log_ev({"tool": "code_review", "seconds": round(time.perf_counter() - t0, 2), "usage": usage,
+                        "review": review})
+                _transcript(a, {"kind": "code_review", "review": review, "usage": usage})
+                print(f"  [review] code review: {'no issues' if review.strip() == 'NO ISSUES' else 'findings'}", flush=True)
+                if review.strip() and review.strip() != "NO ISSUES" and not review.startswith("ERROR:"):
+                    return False, ("Not finished: a reviewer read the package files for reuse and class hierarchy. "
+                                   "Apply the findings you agree with (`edit_file` / `write_files`, keep the check "
+                                   "passing and keep every `/// Source:` line with its value); skip one only if it "
+                                   "would contradict the sources. Then call `finish` again.\n\n" + review)
             if not state["rubric_done"]:
                 state["rubric_done"] = True
                 log_ev({"tool": "rubric"})
