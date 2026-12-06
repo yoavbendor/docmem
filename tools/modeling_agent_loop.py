@@ -498,12 +498,17 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             "model": args.model,
             "max_tokens": args.max_tokens,
             "temperature": 0,
-            "system": system_prompt,
+            "system": ([{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+                       if getattr(args, "cache", "on") == "on" else system_prompt),
             "tools": TOOLS_ANTHROPIC_V3 if args.loop_version >= 3 else TOOLS_ANTHROPIC,
             "messages": messages,
         }
         if not send_temperature:
             body.pop("temperature")
+        if getattr(args, "cache", "on") == "on":
+            # automatic caching moves the breakpoint to the end of the growing conversation each step,
+            # so earlier turns are read from cache (~0.1x input price) instead of resent at full price
+            body["cache_control"] = {"type": "ephemeral"}
         if getattr(args, "trace_thinking", False):
             # ask adaptive-thinking models to return summarized reasoning so transcript.jsonl shows *why* each call was made
             body.pop("temperature", None)
@@ -621,6 +626,8 @@ def main(argv: list[str] | None = None) -> None:
                          "(`rsysdsl new --split`), skeleton phase (compiled architecture with TBD values) before the "
                          "fill phase, `edit_file` patches, `rsysdsl_reference` topics, source/quote check against the "
                          "passages read, and a rubric self-review before finish")
+    ap.add_argument("--cache", choices=("on", "off"), default="on",
+                    help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
     ap.add_argument("--coverage", choices=("on", "off"), default="on",
                     help="loop v3: before finishing, show the model every relevant scope section it has not read (default on)")
     ap.add_argument("--coverage-chars", type=int, default=14000, help="max section text per coverage round")

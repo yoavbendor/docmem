@@ -181,6 +181,13 @@ Full write-up: [`haiku55_end_to_end/FINDINGS.md`](haiku55_end_to_end/FINDINGS.md
 - U-boat coverage fell to about half of C (25 vs 49-50 sourced facts); Apollo held. Cost $0.08-0.44.
 - Details: `haiku55_end_to_end/FINDINGS.md` § Runs D.
 
+### Follow-up: coverage step + prompt caching (runs E, F, 2026-12-06)
+- Coverage step: before finish, the loop shows the model every relevant scope section it never read,
+  ranked by goal relevance (up to 6 rounds). Prompt caching on the system prompt and conversation.
+- F (both on): mean 46.8 sourced facts vs 43.3 (C) and 32.8 (D); U-boat 33-44 vs 25 in D; Apollo up to 67.
+  Mean cost $0.28 per run (E without caching: $1.22). Output tokens per fact flat at about 1,600.
+- Details: `haiku55_end_to_end/FINDINGS.md` § Runs E and F.
+
 ## Recommendations
 1. Use grammar/JSON-schema-constrained output (llama.cpp `response_format`/grammar) for local Gemma.
 2. Prefix each window with the leaf section heading and penalise subject == doc title when the section is deeper.

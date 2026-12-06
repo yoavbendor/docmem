@@ -285,3 +285,57 @@ What it shows:
 Verdict: architecture first gives sound, fully sourced, earlier-failing models with 0 duplicates and 0
 count attributes. The next gap is coverage: add a fill-phase step that walks the KB sections with
 `docmem next-fact --section` and asks for each section's facts before finish is allowed.
+
+## Runs E and F: coverage step, then coverage + prompt caching (2026-12-06)
+
+Runs D lost U-boat coverage: Haiku stopped once the checks passed, with about half the sourced facts of
+runs C. Two changes on top of loop v3:
+
+- **Coverage step** (`--coverage on`, default). At `finish`, the loop lists every scope section that states
+  a number, is not excluded, and that the model never read (`docmem scope sections`). It ranks them by
+  goal relevance and shows their text, with exact source paths and line numbers, in up to 6 rounds of about
+  14k characters. "Nothing to add" is accepted. Runs E.
+- **Prompt caching** (`--cache on`, default). An explicit breakpoint on the system prompt, plus automatic
+  caching of the growing conversation. Runs F = coverage + caching.
+
+Sourced facts = quotes checked against the KB (all runs: 0 real misses). Cost at Haiku 5.5 list prices.
+
+| | C1 | C2 | D1 | D2 | E1 | E2 | **F1** | **F2** |
+|---|---|---|---|---|---|---|---|---|
+| Apollo sourced facts | 43 | 31 | 38 | 43 | 52 | 33 | **67** | **43** |
+| U-boat sourced facts | 49 | 50 | 25 | 25 | 41 | 38 | **33** | **44** |
+| Apollo cost | $0.07 | $0.21 | $0.22 | $0.11 | $1.75 | $0.99 | $0.40 | $0.45 |
+| U-boat cost | $0.12 | $0.27 | $0.44 | $0.08 | $1.05 | $1.08 | $0.13 | $0.14 |
+| Apollo / U-boat output tokens | 58k / 59k | 67k / 83k | 65k / 52k | 47k / 46k | 75k / 66k | 57k / 73k | 83k / 60k | 96k / 61k |
+| Apollo / U-boat check cycles (failed) | 2(1) / 2(1) | 4(3) / 4(2) | 8(4) / 14(4) | 9(2) / 6(0) | 27(0) / 20(4) | 17(3) / 21(6) | 21(2) / 10(0) | 25(3) / 13(0) |
+| Apollo / U-boat redefines | 16 / 26 | 0 / 30 | 12 / 10 | 9 / 12 | 20 / 20 | 0 / 22 | 6 / 17 | 14 / 24 |
+| `*_count` attrs, duplicates | 2, 0 | | 0, 0 | | 0, 0 | | 0, 0 | |
+| wrong unit conversions | 0 | 0 | 0 | 0 | 1 (10 in = 3.9 m) | 0 | 0 | 0 |
+
+Means per run:
+
+| round | sourced facts | cost | cost per fact | output tokens | output tokens per fact |
+|---|---|---|---|---|---|
+| C (lint only) | 43.3 | $0.166 | $0.0038 | 67k | 1,550 |
+| D (architecture first) | 32.8 | $0.212 | $0.0065 | 53k | 1,620 |
+| E (+ coverage) | 41.0 | $1.219 | $0.0297 | 68k | 1,650 |
+| **F (+ coverage + caching)** | **46.8** | **$0.279** | **$0.0060** | 75k | **1,610** |
+
+What it shows:
+- **Coverage brings the facts back.** U-boat went from 25 (D) to 33-44 (E/F), about 80% of C. Apollo F1
+  is the richest model of any run (67 sourced facts, 3 requirements).
+- **Without caching, coverage is too expensive.** Each coverage round resends a context above 100k tokens
+  at the higher price tier: E cost 6x D. Caching cut the same work by 4.4x (F vs E). F reads 90-96% of
+  its input from cache.
+- **Soundness holds.** F: all checks pass, 0 duplicates, 0 `*_count`, 0 quote misses, 0 wrong conversions.
+- **Output tokens per fact are flat across all rounds (about 1,600).** The changes change what the
+  model writes, not how efficiently it writes it.
+- **More cycles, but cheap ones.** F runs 10-25 check cycles, almost all small `edit_file` patches that
+  pass first time (U-boat F: 0 failed).
+- Apollo coverage is still partial: after 6 rounds, 62-85 of 164 numeric sections remain unread. The
+  U-boat scope (70 sections) is fully covered in 4-5 rounds.
+
+Verdict: loop v3 + coverage + caching (runs F) is the best configuration so far. It beats C on facts
+(46.8 vs 43.3 mean), with stricter structure and zero grounding errors, at about 1.6x C's cost per fact.
+U-boat is still below C (38.5 vs 49.5 mean). Two runs per configuration is a small sample: treat
+differences of a few facts as noise.
