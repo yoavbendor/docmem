@@ -101,6 +101,27 @@ def test_html_reader_keeps_structure_and_drops_chrome(tmp_path):
     assert "var x" not in md and "Home | About" not in md and "(c) 2026" not in md
 
 
+def test_html_reader_preserves_header_headings(tmp_path):
+    r = readers.get("html")
+    raw = (
+        b"<html><body><header><nav>Top Nav</nav><h1>Pump P40 Spec</h1></header>"
+        b"<main><p>Rated flow 40 m3/h.</p></main><footer>(c) 2026</footer></body></html>"
+    )
+    f = tmp_path / "spec.html"
+    f.write_bytes(raw)
+    md = r.render(raw, f)
+    assert "# Pump P40 Spec" in md
+    assert "Rated flow 40 m3/h." in md
+    assert "Top Nav" not in md and "(c) 2026" not in md
+    recs = list(scan.scan_file(f, 40, 80, reader=r))
+    doc_sha = recs[0]["sha256"]
+    for p in (x for x in recs if x["type"] == "passage"):
+        text, status = sources.read_span(
+            p["uri"], p["offset"], p["length"], p["sha256"], extractor=r.name, doc_sha256=doc_sha
+        )
+        assert status == "ok" and text == p["text"]
+
+
 def test_rst_headings_take_levels_in_order_of_use(tmp_path):
     r = readers.get("rst")
     name, raw = r.sample()

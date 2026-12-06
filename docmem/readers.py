@@ -132,9 +132,9 @@ def read_local(uri: str, doc_sha256: str | None, extractor: str):
 
 class _HtmlToMarkdown(HTMLParser):
     """A small, dependency-free HTML to markdown converter: headings, paragraphs, line breaks, lists,
-    tables (pipe tables), links and emphasis. Scripts, styles, navigation, headers and footers are skipped."""
-    SKIP = {"script", "style", "noscript", "nav", "footer", "header", "svg", "template", "form", "button"}
-    BLOCK = {"p", "div", "section", "article", "main", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd",
+    tables (pipe tables), links and emphasis. Scripts, styles, navigation and footers are skipped."""
+    SKIP = {"script", "style", "noscript", "nav", "footer", "svg", "template", "form", "button"}
+    BLOCK = {"p", "div", "section", "article", "main", "header", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd",
              "address", "details", "summary"}
 
     def __init__(self):
