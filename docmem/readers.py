@@ -395,8 +395,21 @@ def _csv_sample():
     return "cards.csv", b"name,processor,count\nbattery,none,2\nsolar,MSP430,4\n"
 
 
+def _reqif_render(raw: bytes, path: Path) -> str:
+    from .reqif import reqif_markdown
+    return reqif_markdown(raw, path)
+
+
+def _reqif_sample():
+    from .reqif import reqif_sample
+    return reqif_sample()
+
+
 def _builtins():
     from . import structured
+    register(Reader("reqif-md/1", "reqif", (".reqif", ".reqifz"), _reqif_render,
+                    "ReqIF 1.2 requirements (Polarion, DOORS): one section per requirement, headed by its ID",
+                    sample=_reqif_sample))
     register(Reader("html-md/1", "html", (".html", ".htm", ".xhtml"), html_markdown,
                     "HTML pages: headings, paragraphs, lists, tables and links (no scripts, navigation or footers)",
                     sample=_html_sample))
