@@ -20,6 +20,7 @@ TITLE_NAMES = ("ReqIF.ChapterName", "Object Heading", "ReqIF.Name", "Title")
 BODY_NAMES = ("ReqIF.Text", "Object Text", "Description", "ReqIF.Description")
 
 XHTML, ENUM = "XHTML", "ENUMERATION"
+MAX_UNZIPPED = 256 * 1024 * 1024  # a .reqifz whose documents unpack to more is refused (zip bomb)
 _DEF, _VAL = "ATTRIBUTE-DEFINITION-", "ATTRIBUTE-VALUE-"
 _BLOCK = {"p", "div", "blockquote", "pre", "section", "article", "header", "footer", "figure", "figcaption",
           "dl", "dt", "dd", "address"}
@@ -455,6 +456,10 @@ def reqif_markdown(raw: bytes, path: Path) -> str:
                 members = sorted(n for n in z.namelist() if n.lower().endswith(".reqif") and not n.endswith("/"))
                 if not members:
                     raise ValueError(f"{name}: the archive holds no .reqif document")
+                total = sum(z.getinfo(n).file_size for n in members)
+                if total > MAX_UNZIPPED:
+                    raise ValueError(f"{name}: the archive's .reqif documents unpack to {total} bytes "
+                                     f"(limit {MAX_UNZIPPED})")
                 docs = [(PurePosixPath(n).name, z.read(n)) for n in members]
         except (zipfile.BadZipFile, zipfile.LargeZipFile, KeyError, RuntimeError, zlib.error) as exc:
             raise ValueError(f"{name}: not a valid ReqIF archive ({exc})") from exc

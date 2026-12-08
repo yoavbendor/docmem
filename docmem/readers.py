@@ -8,7 +8,8 @@ registered reader by ``tests/test_reader_contract.py``.
 
 Built-in readers: ``html`` (headings, paragraphs, lists, tables, links), ``rst`` (underlined
 headings), ``pdf`` (page text with headings from font size, PyMuPDF) and ``csv``, ``excel`` and
-``arxml`` (the row renderers of ``docmem.structured``).
+``arxml`` (the row renderers of ``docmem.structured``), and ``reqif`` (ReqIF 1.2 ``.reqif``/``.reqifz`` from
+Polarion or DOORS: one section per requirement, headed by its ID; ``docmem.reqif``).
 
 Adding a format without touching docmem: publish a ``Reader`` under the ``docmem.readers`` entry
 point group, for example in your package's ``pyproject.toml``::
