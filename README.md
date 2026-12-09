@@ -642,6 +642,16 @@ One process reads every indexed section once, with the same verified read-back a
 
 On a 200-document local corpus (1,200 sections, 1,000 links), `docmem export` took 0.8 s and the two scripts below took 149 s for the same sections and links; with remote sources, read-back time dominates both.
 
+### Obsidian vault from an export
+
+```bash
+docmem export --db "$DB" my-scope my-scope-export
+docmem vault my-scope-export ~/vaults/projects     # writes ~/vaults/projects/my-scope/
+docmem vault --check ~/vaults/projects             # exit 1 on a broken link, heading or front matter
+```
+
+One note per document, named after its title (characters Obsidian cannot use in names become `-`; equal titles get ` (2)`). Each note has YAML front matter (`source` = the original URL, `indexed_uri`, `source_type`, `status`, `sections`, `doc_sha256`, tags `docmem/status/...` and `docmem/source/...`), an "Open original" link, every indexed section in source order, and a folded `Outgoing links` callout. Links become `[[scope/Note#Heading|text]]` when the destination is in the export (a heading that occurs twice gets its parent: `#Electrical#Wiring`), `[text](url)` when the link has a `target_url`, and stay plain text otherwise. The index stores each link's anchor text, not its position, so a link is placed on the section's own markdown link with that text, else on the first free occurrence of the text; links that cannot be placed are still in the callout. A section whose text could not be read is a warning callout with its status. The scope also gets `<scope> index.md` (documents by source type, with status and original) and `<scope> coverage.md`. `docmem vault` runs the check after writing.
+
 ### Export a saved scope one document at a time
 
 ```bash

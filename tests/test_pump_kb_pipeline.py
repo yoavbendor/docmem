@@ -646,3 +646,16 @@ def test_export_target_url_points_links_at_their_original_page():
     assert export.target_url(link("url", "https://example.test/x", "file:///a.md")) == "https://example.test/x"
     assert export.target_url(link("wiki", "Other", "file:///a.md")) is None
     assert export.target_url(link("id", "CAB-123", wp)) is None
+
+
+def test_export_then_vault_passes_the_vault_check(pump_kb, tmp_path, capsys):
+    from docmem import vault
+    db, kb, _ = pump_kb
+    _save_scope(db, kb, "line", titles=["pump"])
+    assert _export(db, "line", tmp_path / "export") == 0
+    result = vault.write_vault(tmp_path / "export", tmp_path / "vault")
+    assert result["notes"] == 3
+    note = (tmp_path / "vault" / "line" / "P40 Pump.md").read_text()
+    assert "## Hydraulics" in note and "40 m3/h" in note and "source: file://" in note
+    check = vault.check_vault(tmp_path / "vault")
+    assert check["ok"] and check["front_matter_ok"] == 3

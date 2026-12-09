@@ -83,3 +83,23 @@ Docmem is a separate nanolance application; cognee session feedback and `improve
 7. Optionally add document and table orientation summaries for navigation; summaries and other generated descriptions are not evidence. Measure retrieval coverage and performance on representative questions before enabling scoring or prompt changes.
 
 Implemented initial candidate assertion, evidence, feedback and bidirectional traversal commands. Counts deduplicate contributor labels and source identities, and `ask --agent-links` exposes candidates as navigation hints only. Identity is currently caller-supplied and automatic fact promotion is not implemented. `docmem topology` exposes native Visio shapes, explicit and inferred edges, and geometry from the original; it does not yet index topology as graph nodes and its locally computed original hash is not independently verified against a publication digest. `docmem units --sheet` selects one explicit worksheet without inferring variant membership. Remaining work includes graph-indexed Visio topology, full variant/shared-sheet scoping, authenticating contributors where appropriate, evidence-directed retrieval, and evaluating ranking against curated questions.
+
+## Markdown wiki (Obsidian) export
+
+Done: A `docmem export` (one pass, coverage report, `target_url`), B `docmem vault` + `--check`.
+Next: C assets in notes (Visio preview and original, Word/PDF images from `rendered/`), D index pages
+(identifiers, concepts, learned aliases, chosen phrases -> every note and section), incremental re-export.
+
+Found by exporting the Apollo Wikipedia corpus (15 articles, 344 sections, 2,943 links; all read ok):
+
+- `wikiplain` drops a heading followed by an HTML comment (`==Service module (SM)==<!-- ... -->`):
+  2 of 31 headings of "Apollo command and service module"; its subsections land under the previous
+  heading, and a link to `#Command module (CM)` cannot resolve. The fix changes extracted text, so it
+  needs a new extractor version and a re-index.
+- Link edges keep the anchor text but not the byte offset the extractor computed; storing `offset` /
+  `length` on `links_to` would let the vault place every link exactly (now 87 of 2,943 are only in the
+  callout).
+- `wikiplain` drops `<ref>` content, so citation URLs are not indexed and a note has no references.
+- Wiki links to redirect titles (e.g. a link to a redirect of an indexed page) count as outside the
+  corpus; resolving redirects at scan time would make them internal.
+

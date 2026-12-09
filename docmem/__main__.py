@@ -16,6 +16,7 @@ USAGE = """usage: docmem <command> ...
   get-next-document  export one document from a saved scope using a caller-owned cursor
   get-next-section   read one indexed section using a caller-owned cursor
   export    export a saved scope in one pass: sections, assets, links and a coverage report
+  vault     write an export as an Obsidian vault, or --check a vault's links and headings
   linked-documents  traverse indexed document links with source provenance
   units  traverse verified paragraphs, rows, XML elements and figures in one document
   relationships  propose, review and query evidence-backed agent connections
@@ -78,7 +79,7 @@ _COMMAND_HINTS = {
 
 _ALL_COMMANDS = (
     "find", "read", "outline", "trace", "note", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
-    "kwsearch", "documents", "get-next-document", "get-next-section", "export", "units", "relationships", "media", "topology",
+    "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "topology",
     "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
@@ -124,6 +125,8 @@ def main():
         from .section_cursor import main as m
     elif cmd == "export":
         from .export import main as m
+    elif cmd == "vault":
+        from .vault import main as m
     elif cmd == "scan":
         from .scan import main as m
     elif cmd == "scan-structured":
