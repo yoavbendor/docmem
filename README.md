@@ -618,6 +618,36 @@ A derived URI begins with `docmem-docx://`. Read passages with `docmem documents
 
 Read-back checks the current SharePoint file identity and eTag. A changed file is reported as changed; an artifact evicted from the bounded MRU is reported missing and needs reprocessing. LLM-generated descriptions cannot be reconstructed byte-for-byte after eviction. The extracted Markdown includes links to images relative to the materialized output directory. The original bridge text remains separately indexed.
 
+### Export a saved scope one document at a time
+
+```bash
+docmem get-next-document --db "$DB" my-export my-scope
+# Pass the returned next_cursor as the final argument on the following call.
+tools/export-project.sh "$DB" my-scope my-scope.jsonl
+```
+
+Omit the cursor or pass an empty string or `0` to start. Each traversal pins the scope's ordered revision list in a private manifest under `DB/.sessions`. The order is Visio, SharePoint DOCX, Excel, PDF, other SharePoint, Polarion, Confluence, then other sources. Reusing a continuation cursor reads the same indexed revision without advancing another caller. Live read-back may report a change or an unavailable revision.
+
+Exit 0 returns a document and its next cursor as JSON, including a read status for missing or unavailable content. The call after the last document exits 1 with `{"document":null,"next_cursor":null,"done":true}`. Command errors use exit 2 or higher. Pass `--metadata-only` to skip text read-back and attachment discovery.
+
+`tools/export-project.sh PROJECT` uses the database in `DOCMEM_DB` and writes `PROJECT.jsonl` in the current directory. Use `tools/export-project.sh DB PROJECT [OUTPUT.jsonl]` to specify a database and output. The script uses a matching saved scope when available. Otherwise, it saves a new scope from indexed title and keyword matches for the supplied project or customer name. These matches are a candidate set. Pass a curated scope for exact membership.
+
+The exporter requires `jq` and `curl`, supports `DOCMEM_BIN`, and creates an `OUTPUT.jsonl.assets` directory beside its JSONL. It saves verified passages as Markdown, downloads available Visio originals and previews from the bridge, and materializes available cached Word/PDF extractions. Visio passages also go into `shapes.txt`, `connectors.txt`, and `vision.txt` when verified text exists for those sections. Their paths are recorded in `visio_text_paths`. JSON records also include local paths and asset download status. Other source types export their verified text.
+
+Export details directly by project or use a completed JSONL for exactly the revisions it contains:
+
+```bash
+tools/export-project-details.sh my-scope            # with DOCMEM_DB set
+tools/export-project-details.sh "$DB" my-scope my-scope-details
+tools/export-project-details.sh "$DB" my-scope.jsonl my-scope-details
+docmem get-next-section --db "$DB" my-reader "$INDEXED_REVISION_URI"
+docmem get-next-section --db "$DB" --all my-reader "$INDEXED_REVISION_URI"
+```
+
+Both project exporters use an existing `DOCMEM_CONFLUENCE_TOKEN` first. Otherwise, set `DOCMEM_CONFLUENCE_TOKEN_CMD` to an executable that prints a current token, and set `DOCMEM_CONFLUENCE_URL` to its Confluence site.
+
+The second pass writes `links.json` with direct recorded source links, source section IDs, and destination fragments, plus a flat `links.tsv` for browsing or filtering. It resolves a fragment when it matches a unique indexed heading and records unresolved or ambiguous cases. Destinations outside the export remain visible. `sections.jsonl` records all indexed sections by document, in source order, with a read-back status for each, including headings without passages. Both commands use the index and existing source read-back, with no LLM call. Pass the returned cursor to `get-next-section` to continue or use `--all` to read a document in one call. The default reads the full indexed section. Use `--max-bytes 6000` for the default `docmem read` section limit.
+
 ### Structured Excel and ARXML
 
 List indexed sources or inspect the crawl frontier:

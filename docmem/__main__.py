@@ -13,6 +13,8 @@ USAGE = """usage: docmem <command> ...
   topology  expose Visio shapes, connections and geometry
   identifiers  find passages linked to an exact engineering identifier
   documents  enumerate indexed Visio or DOCX files, or read verified passages of one document
+  get-next-document  export one document from a saved scope using a caller-owned cursor
+  get-next-section   read one indexed section using a caller-owned cursor
   linked-documents  traverse indexed document links with source provenance
   units  traverse verified paragraphs, rows, XML elements and figures in one document
   relationships  propose, review and query evidence-backed agent connections
@@ -75,7 +77,8 @@ _COMMAND_HINTS = {
 
 _ALL_COMMANDS = (
     "find", "read", "outline", "trace", "note", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
-    "kwsearch", "documents", "units", "relationships", "media", "topology", "linked-documents", "stats",
+    "kwsearch", "documents", "get-next-document", "get-next-section", "units", "relationships", "media", "topology",
+    "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
     "upgrade-hierarchy", "upgrade-enrichment", "ontology", "classify", "concepts",
@@ -114,6 +117,10 @@ def main():
         from .facts import scope_main as m
     elif cmd == "next-fact":
         from .facts import next_fact_main as m
+    elif cmd == "get-next-document":
+        from .document_cursor import main as m
+    elif cmd == "get-next-section":
+        from .section_cursor import main as m
     elif cmd == "scan":
         from .scan import main as m
     elif cmd == "scan-structured":

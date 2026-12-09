@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("nanolance")
 
-from docmem import facts, identifiers, index, kb as kb_mod, scan, sources, store, trace_log
+from docmem import document_cursor, facts, identifiers, index, kb as kb_mod, scan, section_cursor, sources, store, surf, trace_log
 
 CORPUS = {
     "datasheets/P40_Pump.md": (
@@ -147,6 +147,109 @@ def _drain(kb, scope, chat, *, until_empty=False, **kw):
         if res["done"] or (until_empty and not res["facts"]):
             return out, res
     raise AssertionError("next_fact never finished")
+
+
+def test_document_cursor_is_independent_and_pins_scope(pump_kb):
+    db, kb, _ = pump_kb
+    _save_scope(db, kb, "line", titles=["pump"])
+
+    def get(caller, cursor=""):
+        return _run(document_cursor.next_document(kb, db, caller, "line", cursor))
+
+    alice = get("alice")
+    bob = get("bob", "0")
+    assert alice["document"] == bob["document"]
+    assert alice["document"]["status"] == "ok"
+    assert "40 m3/h" in alice["document"]["passages"][0]["text"]
+    assert alice["next_cursor"] != bob["next_cursor"]
+    with pytest.raises(ValueError, match="different caller"):
+        get("bob", alice["next_cursor"])
+
+    _save_scope(db, kb, "line", titles=["log"])
+    second = get("alice", alice["next_cursor"])
+    assert second == get("alice", alice["next_cursor"])
+    assert second["document"] == get("bob", bob["next_cursor"])["document"]
+    assert second["document"]["title"] == "P60 Pump"
+    third = get("alice", second["next_cursor"])
+    assert third["document"]["title"] == "Pump Line Overview"
+    assert get("alice", third["next_cursor"]) == {"document": None, "next_cursor": None, "done": True}
+    assert get("alice")["document"]["title"] == "Service Log"
+
+
+def test_document_cursor_order_and_missing_documents(pump_kb):
+    db, kb, _ = pump_kb
+    entries = [
+        ("other", "file:///other.txt"),
+        ("confluence", "https://confluence.example/spaces/PRJ/pages/12?version=3"),
+        ("PolarionItem/PRJ/PRJ-9", "http://127.0.0.1:8000/w/index.php?oldid=6"),
+        ("SharePoint/site.sharepoint.com/docs/test.pptx", "http://127.0.0.1:8000/w/index.php?oldid=5"),
+        ("manual.pdf", "https://example.test/manual.pdf"),
+        ("SharePoint/site.sharepoint.com/docs/test%2Exlsx", "http://127.0.0.1:8000/w/index.php?oldid=3"),
+        ("SharePoint/site.sharepoint.com/docs/test.docx", "http://127.0.0.1:8000/w/index.php?oldid=2"),
+        ("File:a drawing.vsdx", "http://127.0.0.1:8000/w/index.php?oldid=1"),
+    ]
+    facts._write_private_json(facts.scope_path(db, "line"), {
+        "documents": [{"doc_id": str(i), "title": title, "uri": uri} for i, (title, uri) in enumerate(entries)],
+    })
+    cursor = ""
+    ordered = []
+    for _ in entries:
+        page = _run(document_cursor.next_document(kb, db, "caller", "line", cursor))
+        ordered.append(page["document"]["source_type"])
+        assert page["document"]["status"] == "missing"
+        cursor = page["next_cursor"]
+    assert ordered == ["visio", "sharepoint-docx", "excel", "pdf", "sharepoint", "polarion", "confluence", "other"]
+
+
+def test_document_cursor_cli_keeps_duplicate_titles_and_signals_end(pump_kb, capsys):
+    db, _, _ = pump_kb
+    facts._write_private_json(facts.scope_path(db, "duplicates"), {
+        "documents": [
+            {"doc_id": uri, "title": "Same name", "uri": uri}
+            for uri in ("file:///b.md", "file:///a.md")
+        ],
+    })
+    args = ["--db", str(db), "--metadata-only", "reader", "duplicates"]
+    document_cursor.main(args)
+    first = json.loads(capsys.readouterr().out)
+    assert first["document"]["uri"] == "file:///a.md"
+    assert first["document"]["status"] == "metadata_only"
+    document_cursor.main([*args, first["next_cursor"]])
+    second = json.loads(capsys.readouterr().out)
+    assert second["document"]["uri"] == "file:///b.md"
+    with pytest.raises(SystemExit) as end:
+        document_cursor.main([*args, second["next_cursor"]])
+    assert end.value.code == 1
+    assert json.loads(capsys.readouterr().out)["document"] is None
+    with pytest.raises(SystemExit) as error:
+        document_cursor.main([*args, "bad-cursor"])
+    assert error.value.code == 2
+    assert not capsys.readouterr().out
+
+
+def test_section_cursor_matches_agent_read_and_visits_every_heading(pump_kb):
+    db, kb, corpus = pump_kb
+    uri = (corpus / "datasheets/P40_Pump.md").as_uri()
+    outline = _run(surf.outline_target(kb, uri, session="outline"))
+    bulk = _run(section_cursor.all_sections(kb, uri, 6000))["sections"]
+    cursor = ""
+    actual = []
+    while True:
+        page = _run(section_cursor.next_section(kb, db, "reader", uri, cursor, max_bytes=6000))
+        if page["done"]:
+            assert page["section"] is None
+            break
+        actual.append(page["section"])
+        cursor = page["next_cursor"]
+    assert actual == bulk
+    assert [s["path"] for s in actual] == [s["path"] for s in outline["sections"]]
+    for section, item in zip(actual, outline["sections"]):
+        if not item["handle"]:
+            assert section["status"] == "no_passages"
+            continue
+        read = _run(surf.read_target(kb, item["handle"], session="outline", no_learn=True))
+        assert (section["status"], section["text"]) == (read["status"], read["text"])
+    assert _run(section_cursor.all_sections(kb, "file:///nonexistent", 0))["document_status"] == "missing"
 
 
 # ---------------------------------------------------------------- scan
