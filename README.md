@@ -380,6 +380,12 @@ docmem scan-mediawiki --api https://en.wikipedia.org/w/api.php \
 - **Politeness:** one request at a time, up to 50 pages each, with `maxlag`; HTTP 429 and "server busy" answers
   wait and are retried. Wikimedia asks for a contact in the User-Agent: set `DOCMEM_USER_AGENT`.
 - **Self-check:** the first page's first passage is read back before anything is written, as for Confluence.
+- **When the Action API refuses you** (Wikipedia answers HTTP 429 to some cloud addresses): `--transport rest` reads pages
+  through `rest.php/v1/page` and revisions through `index.php?oldid=N&action=raw`; `--transport web` reads the
+  article page (`/wiki/<title>`, whose page config names the revision and resolves redirects) and the raw revision,
+  for when `rest.php` is throttled too. Both take `--title`/`--titles`/`--links-of` (links parsed from the
+  wikitext, so links made by templates are not followed) but not `--category`. `DOCMEM_MEDIAWIKI_DELAY`
+  (seconds, default 0.5) spaces their requests.
 - **--prune:** the root is the whole wiki, as with scan-wiki: pages of that wiki not in this scan leave the index.
 - **Egress policy:** list the wiki's host for `runtime` (`ask` reads revisions from it).
 

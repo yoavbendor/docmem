@@ -15,6 +15,7 @@ and are retried.
 """
 
 import http.cookiejar
+import sys
 import json
 import os
 import re
@@ -244,3 +245,137 @@ class Site:
                 if "content" in (rev.get("slots") or {}).get("main", {}):
                     return rev["slots"]["main"]["content"]
         return None
+
+
+WIKILINK = re.compile(r"\[\[\s*([^\]\|#\n]+)")
+
+
+def wikitext_links(wikitext: str) -> list[str]:
+    """The article titles (namespace 0) a page's wikitext links to, in order, without duplicates:
+    ``[[Target|label]]`` and ``[[Target#Section]]`` give ``Target``; links with a namespace or an
+    interwiki prefix (``File:``, ``Category:``, ``de:``) are left out. Links made by templates
+    (navboxes, infobox fields) are not seen, unlike the Action API's ``prop=links``."""
+    out = []
+    for m in WIKILINK.finditer(wikitext):
+        t = m.group(1).strip().replace("_", " ")
+        if not t or ":" in t:
+            continue
+        t = t[0].upper() + t[1:]
+        if t not in out:
+            out.append(t)
+    return out
+
+
+class RestSite(Site):
+    """The same reads through the REST API (``rest.php/v1``) and ``index.php?action=raw``, for a wiki whose
+    Action API refuses this client (Wikipedia answers 429 to some cloud addresses while serving REST and raw
+    revisions). Pages come by title, or as the links of a page parsed from its wikitext; categories need the
+    Action API. ``DOCMEM_MEDIAWIKI_DELAY`` (seconds, default 0.5) spaces requests."""
+
+    def __init__(self, api: str):
+        if not api.endswith("/api.php"):
+            raise SystemExit(f"docmem: --api must name api.php, not {api!r}")
+        self.api = api
+        self.script = api[: -len("/api.php")]
+        self.opener = None
+        self._info = None
+        self.delay = float(os.environ.get("DOCMEM_MEDIAWIKI_DELAY", "0.5"))
+        self.missing = []
+
+    def _get(self, url: str) -> bytes | None:
+        time.sleep(self.delay)
+        return sources.fetch(url)
+
+    def info(self) -> dict:
+        if self._info is None:
+            parts = urllib.parse.urlsplit(self.script)
+            server = f"{parts.scheme}://{parts.netloc}"
+            # Wikimedia wikis serve articles under /wiki/ beside the /w/ script path.
+            articlepath = "/wiki/$1" if parts.path.endswith("/w") else parts.path + "/index.php?title=$1"
+            self._info = {"server": server, "articlepath": articlepath, "index": self.script + "/index.php"}
+        return self._info
+
+    def _page(self, title: str) -> dict | None:
+        key = urllib.parse.quote(title.replace(" ", "_"), safe="")
+        raw = self._get(f"{self.script}/rest.php/v1/page/{key}")
+        return json.loads(raw) if raw is not None else None
+
+    def category_pages(self, category: str, depth: int) -> list[str]:
+        raise SystemExit("docmem: --transport rest cannot list categories (that needs the Action API)")
+
+    def links_of(self, title: str) -> list[str]:
+        page = self._page(title)
+        if page is None:
+            raise SystemExit(f"docmem: no page {title!r} on {self.script}")
+        return wikitext_links(page.get("source") or "")
+
+    def latest(self, titles: list[str]) -> list[dict]:
+        pages, self.missing = {}, []
+        for n, title in enumerate(titles, 1):
+            if n % 25 == 0:
+                print(f"docmem: {n}/{len(titles)} pages read", file=sys.stderr, flush=True)
+            page = self._page(title)
+            hops = 0
+            # a redirect page: follow its target (at most twice)
+            while page is not None and hops < 2:
+                m = re.match(r"\s*#REDIRECT\s*\[\[([^\]\|#]+)", page.get("source") or "", re.I)
+                if not m:
+                    break
+                page, hops = self._page(m.group(1).strip()), hops + 1
+            if page is None or page.get("content_model") != "wikitext" or not page.get("latest"):
+                self.missing.append(title)
+                continue
+            rev = page["latest"]
+            pages[page["id"]] = {
+                "page_id": page["id"],
+                "title": page["title"],
+                "ns": 0,
+                "revid": rev["id"],
+                "mtime": datetime.fromisoformat(rev["timestamp"].replace("Z", "+00:00")).timestamp(),
+                "wikitext": page["source"],
+            }
+        return list(pages.values())
+
+    def revision_text(self, revid: int) -> str | None:
+        raw = self._get(f"{self.script}/index.php?oldid={revid}&action=raw")
+        return raw.decode("utf-8") if raw is not None else None
+
+
+CONFIG = re.compile(r'"(wgArticleId|wgRevisionId|wgPageName|wgPageContentModel|wgNamespaceNumber|dateModified)":("[^"]*"|\d+)')
+
+
+class WebSite(RestSite):
+    """The same reads through the article pages (``/wiki/<title>``, whose page config names the revision and
+    follows redirects) and ``index.php?oldid=N&action=raw``, for a wiki that throttles both its Action and
+    REST APIs for this client but serves its articles. Two requests per page."""
+
+    def _page(self, title: str) -> dict | None:
+        html = self._get(self.page_url(title))
+        if html is None:
+            return None
+        cfg = {k: json.loads(v) for k, v in CONFIG.findall(html.decode("utf-8", "replace")[:400_000])}
+        if cfg.get("wgNamespaceNumber") != 0 or not cfg.get("wgRevisionId"):
+            return None
+        revid = cfg["wgRevisionId"]
+        source = self.revision_text(revid)
+        if source is None:
+            return None
+        stamp = cfg.get("dateModified") or "1970-01-01T00:00:00Z"
+        return {
+            "id": cfg["wgArticleId"],
+            "title": cfg["wgPageName"].replace("_", " "),
+            "content_model": cfg.get("wgPageContentModel", "wikitext"),
+            "latest": {"id": revid, "timestamp": stamp},
+            "source": source,
+        }
+
+
+def site(api: str, transport: str = "") -> Site:
+    """The site for api.php: the Action API, the REST API (``transport`` or ``DOCMEM_MEDIAWIKI_TRANSPORT``
+    ``rest``) or the article pages (``web``)."""
+    transport = transport or os.environ.get("DOCMEM_MEDIAWIKI_TRANSPORT", "action")
+    if transport == "rest":
+        return RestSite(api)
+    if transport == "web":
+        return WebSite(api)
+    return Site(api)

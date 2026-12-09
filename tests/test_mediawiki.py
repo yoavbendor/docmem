@@ -321,3 +321,78 @@ def test_credentials_go_only_to_the_configured_wiki(wiki, monkeypatch):
     monkeypatch.setenv("DOCMEM_MEDIAWIKI_PASSWORD", "secret")
     scan("--api", wiki.api, "--title", "Apollo 12")
     assert not any(q.get("action") == "login" or "lgpassword" in q for q, _ in wiki.requests)
+
+
+def test_wikitext_links_keep_articles_only():
+    text = "[[Saturn V]] and [[Apollo Lunar Module|the LM]], [[saturn IB#Design]], [[File:x.jpg]], " \
+           "[[Category:NASA programs]], [[de:Apollo-Programm]], [[Saturn_V]]"
+    assert mediawiki.wikitext_links(text) == ["Saturn V", "Apollo Lunar Module", "Saturn IB"]
+
+
+def test_rest_transport_reads_pages_redirects_and_revisions(monkeypatch):
+    """Without the Action API: pages by title through rest.php (redirects followed), links parsed from the
+    wikitext, revisions through index.php?action=raw, and the URIs English Wikipedia read-back expects."""
+    pages = {
+        "Apollo_program": {"id": 1, "title": "Apollo program", "content_model": "wikitext",
+                           "latest": {"id": 11, "timestamp": "2026-12-03T02:33:40Z"},
+                           "source": "The [[Saturn V]] and the [[LM]]."},
+        "Saturn_V": {"id": 2, "title": "Saturn V", "content_model": "wikitext",
+                     "latest": {"id": 22, "timestamp": "2026-12-01T00:00:00Z"}, "source": "Three stages."},
+        "LM": {"id": 3, "title": "LM", "content_model": "wikitext",
+               "latest": {"id": 33, "timestamp": "2026-12-01T00:00:00Z"}, "source": "#REDIRECT [[Apollo Lunar Module]]"},
+        "Apollo_Lunar_Module": {"id": 4, "title": "Apollo Lunar Module", "content_model": "wikitext",
+                                "latest": {"id": 44, "timestamp": "2026-12-01T00:00:00Z"}, "source": "Two stages."},
+    }
+    seen = []
+
+    def fetch(url, *a, **k):
+        seen.append(url)
+        assert "api.php" not in url
+        if "/rest.php/v1/page/" in url:
+            key = urllib.parse.unquote(url.rsplit("/", 1)[1])
+            return json.dumps(pages[key]).encode() if key in pages else None
+        if url.endswith("oldid=22&action=raw"):
+            return b"Three stages."
+        return None
+
+    monkeypatch.setattr(sources, "fetch", fetch)
+    monkeypatch.setattr(mediawiki.time, "sleep", lambda s: None)
+    site = mediawiki.site("https://en.wikipedia.org/w/api.php", "rest")
+    titles = ["Apollo program"] + site.links_of("Apollo program") + ["Nope"]
+    got = site.latest(titles)
+    assert [p["title"] for p in got] == ["Apollo program", "Saturn V", "Apollo Lunar Module"]
+    assert site.missing == ["Nope"]
+    assert site.revision_uri(22) == "https://en.wikipedia.org/w/index.php?oldid=22"
+    assert site.page_url("Saturn V") == "https://en.wikipedia.org/wiki/Saturn_V"
+    assert site.revision_text(22) == "Three stages."
+    with pytest.raises(SystemExit):
+        site.category_pages("NASA programs", 0)
+
+
+def test_web_transport_reads_article_pages_and_raw_revisions(monkeypatch):
+    """When rest.php is throttled too: the article page's config names the revision (redirects resolved), the
+    text comes from index.php?oldid=N&action=raw."""
+    html = {
+        "/wiki/Lunar_Module": '<script>"wgNamespaceNumber":0,"wgPageName":"Apollo_Lunar_Module",'
+                              '"wgRevisionId":44,"wgArticleId":4,"wgPageContentModel":"wikitext"</script>'
+                              '{"dateModified":"2026-12-01T00:00:00Z"}',
+        "/wiki/Category:NASA": '"wgNamespaceNumber":14,"wgRevisionId":5,"wgArticleId":5',
+    }
+
+    def fetch(url, *a, **k):
+        assert "api.php" not in url and "rest.php" not in url
+        path = urllib.parse.urlsplit(url).path
+        if path in html:
+            return html[path].encode()
+        if url.endswith("oldid=44&action=raw"):
+            return b"Two stages."
+        return None
+
+    monkeypatch.setattr(sources, "fetch", fetch)
+    monkeypatch.setattr(mediawiki.time, "sleep", lambda s: None)
+    site = mediawiki.site("https://en.wikipedia.org/w/api.php", "web")
+    got = site.latest(["Lunar Module", "Category:NASA", "Gone"])
+    assert [(p["title"], p["revid"], p["page_id"], p["wikitext"]) for p in got] == [
+        ("Apollo Lunar Module", 44, 4, "Two stages.")
+    ]
+    assert site.missing == ["Category:NASA", "Gone"]
