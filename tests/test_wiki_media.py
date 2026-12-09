@@ -142,3 +142,47 @@ def test_vault_places_images_tables_and_infobox(tmp_path, monkeypatch):
     assert note.index("Gallery_one.jpg") > note.index("They trained.")
     check = vault.check_vault(tmp_path / "v")
     assert check["ok"], check["problems"]
+
+
+def test_fetch_caps_retry_after_and_takes_a_number_of_tries(monkeypatch):
+    import email.message
+    import urllib.error
+
+    from docmem import sources
+    calls, slept = [], []
+
+    def refuse(req, timeout=None, context=None):
+        calls.append(req.full_url)
+        headers = email.message.Message()
+        headers["Retry-After"] = "3600"
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", headers, None)
+    monkeypatch.setattr(sources.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(sources.time, "sleep", slept.append)
+    try:
+        sources.fetch("https://w.test/x", tries=2)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 429
+    assert len(calls) == 2 and slept == [sources.MAX_RETRY_AFTER]
+
+
+def test_export_media_skips_large_thumbnails_and_gives_up_on_refusals(tmp_path, monkeypatch):
+    uri = "https://en.wikipedia.org/w/index.php?oldid=5"
+    many = "\n".join(f"[[File:Pic {i}.jpg|thumb|Picture {i}]]" for i in range(10))
+    monkeypatch.setattr(export.sources, "revision_wikitext", lambda u, sha: (many, "ok"))
+    fetched = []
+
+    def fetch(url, *a, tries=None, **kw):
+        fetched.append(tries)
+        if "Pic_0." in url:
+            return b"GIF8" + b"x" * export.MEDIA_MAX_BYTES  # an animation: too large to keep
+        return None  # refused (or gone)
+    monkeypatch.setattr(export.sources, "fetch", fetch)
+    record = {"title": "Pics", "uri": uri, "source_type": "other"}
+    sections = [{"path": "Pics", "status": "ok", "text": "x", "extractor": "wikiplain/2", "doc_sha256": "abc"}]
+    export.write_assets(record, sections, tmp_path / "a", media_width=320)
+    found = json.loads((tmp_path / "a" / "media.json").read_text())
+    assert "over 3072 KB" in found["media"][0]["error"] and not (tmp_path / "a" / "media").exists()
+    # five refusals in a row, then the rest of the document is not asked for
+    assert fetched == [export.MEDIA_TRIES] * (1 + export.MEDIA_GIVE_UP)
+    assert found["media"][-1]["error"].startswith("skipped")
+    assert record["wiki_media"]["thumbnails_saved"] == 0 and record["wiki_media"]["thumbnails_failed"] == 10

@@ -127,12 +127,18 @@ def user_agent() -> str:
     return os.environ.get("DOCMEM_USER_AGENT") or USER_AGENT
 
 
-def fetch(url: str, headers: dict | None = None, data: bytes | None = None, opener=None) -> bytes | None:
-    """The body of url (a POST of ``data`` when given), or None on 404. 429 and 503 wait Retry-After (or 1, 2,
-    4, 8 s), up to TRIES attempts; loopback bridge 502s and connection errors are retried the same way. ``opener`` (an
-    urllib OpenerDirector, for a session's cookies) replaces the default one."""
+MAX_RETRY_AFTER = 60  # seconds: a longer Retry-After is waited for this long, then tried again
+
+
+def fetch(url: str, headers: dict | None = None, data: bytes | None = None, opener=None,
+          tries: int | None = None) -> bytes | None:
+    """The body of url (a POST of ``data`` when given), or None on 404. 429 and 503 wait Retry-After (at most
+    MAX_RETRY_AFTER s; or 1, 2, 4, 8 s), up to ``tries`` (default TRIES) attempts; loopback bridge 502s and
+    connection errors are retried the same way. ``opener`` (an urllib OpenerDirector, for a session's cookies)
+    replaces the default one."""
     context = tls_context()
-    for attempt in range(TRIES):
+    attempts = tries or TRIES
+    for attempt in range(attempts):
         req = urllib.request.Request(url, data=data, headers={"User-Agent": user_agent(), **(headers or {})})
         try:
             with (opener.open(req, timeout=120) if opener else
@@ -142,12 +148,12 @@ def fetch(url: str, headers: dict | None = None, data: bytes | None = None, open
             if e.code == 404:
                 return None
             bridge_502 = e.code == 502 and urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
-            if (e.code not in (429, 503) and not bridge_502) or attempt == TRIES - 1:
+            if (e.code not in (429, 503) and not bridge_502) or attempt == attempts - 1:
                 raise
             retry_after = e.headers.get("Retry-After", "")
-            delay = float(retry_after) if retry_after.isdigit() else 2**attempt
+            delay = min(float(retry_after), MAX_RETRY_AFTER) if retry_after.isdigit() else 2**attempt
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == TRIES - 1:
+            if attempt == attempts - 1:
                 raise
             delay = 2**attempt
         time.sleep(delay)

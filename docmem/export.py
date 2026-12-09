@@ -119,6 +119,9 @@ def write_assets(record, sections, directory, media_width=0):
         write_wiki_media(record, sections, directory, media_width)
 
 
+MEDIA_TRIES = 2  # a thumbnail is optional: the vault links the wiki's own when none was saved
+MEDIA_GIVE_UP = 5  # downloads refused in a row before the rest of a document's thumbnails are skipped
+MEDIA_MAX_BYTES = 3 * 1024 * 1024
 IMAGE_MAGIC = ((b"\x89PNG", "png"), (b"\xff\xd8", "jpg"), (b"GIF8", "gif"))
 
 
@@ -148,18 +151,25 @@ def write_wiki_media(record, sections, directory, width=0):
         record["wiki_media"] = {"status": status if status != "ok" else "unsupported"}
         return
     found = wiki_media.extract(record["title"], text)
-    saved, failed, local = 0, 0, {}
+    saved, failed, local, failures_in_a_row = 0, 0, {}, 0
     for item in found["media"]:
         name = item["file"]
         item["file_url"] = wiki_media.file_url(index, name)
         item["page_url"] = wiki_media.page_url(index, name)
-        if width and name not in local:
+        if width and name not in local and failures_in_a_row >= MEDIA_GIVE_UP:
+            local[name] = None
+            item["error"] = "skipped: the wiki refused the previous downloads"
+            failed += 1
+        elif width and name not in local:
             local[name] = None
             try:
-                data = sources.fetch(wiki_media.file_url(index, name, width))
+                data = sources.fetch(wiki_media.file_url(index, name, width), tries=MEDIA_TRIES)
             except Exception as exc:  # network errors of any kind are reported, not raised
                 data, item["error"] = None, f"{type(exc).__name__}: {exc}"[:200]
             ext = _image_ext(data or b"")
+            if ext and len(data) > MEDIA_MAX_BYTES:  # an animated GIF's thumbnail is the whole animation
+                ext, item["error"] = None, f"thumbnail is {len(data) // 1024} KB, over {MEDIA_MAX_BYTES // 1024} KB"
+            failures_in_a_row = 0 if ext or (data and "error" in item) else failures_in_a_row + 1
             if ext:
                 stem = re.sub(r"[^\w.-]+", "_", name.rsplit(".", 1)[0])[:80].strip("_") or "file"
                 path = directory / "media" / f"{len(local):03d}-{stem}.{ext}"
