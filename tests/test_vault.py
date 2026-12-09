@@ -65,7 +65,7 @@ def test_vault_notes_links_headings_and_check(export_dir, tmp_path):
     result = vault.write_vault(export_dir, tmp_path / "v")
     root = tmp_path / "v" / "Pumps-line"
     assert sorted(p.name for p in root.iterdir()) == [
-        "Line.md", "Pump- P40 (2).md", "Pump- P40.md", "Pumps-line coverage.md", "Pumps-line index.md"]
+        "Line.md", "Pump- P40 (2).md", "Pump- P40.md", "Pumps-line coverage.md", "Pumps-line index.md", "_index"]
     a = (root / "Pump- P40.md").read_text()
     meta = yaml.safe_load(a.split("---\n")[1])
     assert meta["title"] == "Pump: P40" and meta["source"] == "https://wiki.example/P40" and meta["status"] == "partial"
@@ -87,7 +87,7 @@ def test_vault_notes_links_headings_and_check(export_dir, tmp_path):
     assert "[[Pumps-line/Pump- P40 (2)\\|Pump: P40]]" in index and "## pdf" in index
     check = vault.check_vault(tmp_path / "v")
     assert check["ok"], check["problems"]
-    assert check["front_matter_ok"] == 3
+    assert check["front_matter_ok"] == 4  # 3 notes and the topics index
 
 
 def test_vault_check_reports_missing_targets_headings_and_bad_front_matter(export_dir, tmp_path):
@@ -171,3 +171,94 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     assert check["embeds"] == 2
     (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").unlink()
     assert [p["problem"] for p in vault.check_vault(tmp_path / "v")["problems"]] == ["missing target"]
+
+
+def test_vault_index_pages_list_every_section_a_term_occurs_in(export_dir, tmp_path):
+    extra = _section(C, "c1", "Line › Reqs", "## Reqs\n\nMeets REQ-12 and req 12? No: REQ 12. "
+                     "See [spec](http://x.test/REQ-99) for the hydraulic\nline.\n")
+    with (export_dir / "sections.jsonl").open("a") as f:
+        f.write(json.dumps(extra) + "\n")
+    (export_dir / "terms.json").write_text(json.dumps({
+        "id_prefixes": ["REQ"], "learned": ["red"],
+        "concepts": [{"name": "Pump", "kind": "device", "aliases": ["pumps", "P"]}],
+        "ontology": [{"name": "Hydraulics", "scheme": "eng", "definition": "Fluid power.",
+                      "items": [{"uri": A, "score": 0.7}, {"section_id": "a1", "score": 0.61},
+                                {"section_id": "not-exported", "score": 0.9}]}]}))
+    phrases = vault.vault_index.read_terms_file(_write(tmp_path / "terms.txt",
+                                                       "# chosen\nHydraulic line = line; the Line\n\n"))
+    assert phrases == [{"name": "Hydraulic line", "aliases": ["line", "the Line"]}]
+    result = vault.write_vault(export_dir, tmp_path / "v", phrases=phrases, max_refs=2)
+    idx = tmp_path / "v" / "Pumps-line" / "_index"
+    assert result["index_identifiers"] == 1 and result["index_phrases"] == 1
+    ids = (idx / "Pumps-line identifiers.md").read_text()
+    # REQ-12 and REQ 12 are one identifier; "req 12" is not (IDs are case-sensitive); a URL is not text
+    assert "### REQ12\n\n2 mentions in 1 sections of 1 notes" in ids and "REQ99" not in ids
+    assert "- [[Pumps-line/Line#Reqs|Line › Reqs]] ×2" in ids
+    concepts = (idx / "Pumps-line concepts.md").read_text()
+    # "Pump" and "pump" of the second note; the first note's title section has no text; "P" is too short
+    assert "### Pump\n\nalso: pumps, P · 2 mentions in 1 sections of 1 notes" in concepts
+    assert "- [[Pumps-line/Pump- P40 (2)|Pump: P40]] ×2" in concepts
+    learned = (idx / "Pumps-line learned terms.md").read_text()
+    assert "### red\n\n2 mentions in 1 sections of 1 notes" in learned
+    phrase = (idx / "Pumps-line phrases.md").read_text()
+    # every spelling counts for the phrase; the longest variant wins; the list is cut at --max-refs
+    assert "### Hydraulic line\n\nalso: line, the Line · 4 mentions in 3 sections of 2 notes" in phrase
+    # export order: the first note's section, then Line; the third section is cut by --max-refs
+    assert "- [[Pumps-line/Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] ×2\n- [[Pumps-line/Line|Line]]\n" \
+           "- … and 1 more sections" in phrase
+    topics = (idx / "Pumps-line topics.md").read_text()
+    assert "### Line\n\n[[Pumps-line/Line|note]] · 1 mentions" in topics
+    assert "### Vendor\n\n[original ↗](https://vendor.example/docs) · 1 mentions" in topics
+    assert "[[#B]] · [[#G]] · [[#L]] · [[#V]] · [[#W]]" in topics and "## G\n\n### Ghost" in topics
+    onto = (idx / "Pumps-line ontology.md").read_text()
+    # a document-level classification links to the note (its first section); unknown items are dropped
+    assert "### Hydraulics\n\nscheme `eng` · Fluid power. · 2 sections of 1 notes\n\n" \
+           "- [[Pumps-line/Pump- P40|Pump: P40]] (score 0.70)\n" \
+           "- [[Pumps-line/Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] (score 0.61)\n" in onto
+    hub = (idx / "Pumps-line indexes.md").read_text()
+    assert "[[Pumps-line/_index/Pumps-line topics|Topics]]" in hub
+    assert "[[Pumps-line/_index/Pumps-line indexes|indexes]]" in (tmp_path / "v" / "Pumps-line" / "Pumps-line index.md").read_text()
+    check = vault.check_vault(tmp_path / "v")
+    assert check["ok"], check["problems"]
+
+
+def test_vault_without_index_pages(export_dir, tmp_path):
+    result = vault.write_vault(export_dir, tmp_path / "v", indexes=False)
+    assert not (tmp_path / "v" / "Pumps-line" / "_index").exists() and "index_topics" not in result
+
+
+def _write(path, text):
+    path.write_text(text)
+    return path
+
+
+def test_own_text_keeps_each_section_once_and_links_stay_off_headings(export_dir, tmp_path):
+    # the indexer's sections span their subtree: "Recovery" (offset 10) holds "Redesign" (offset 40)
+    parent_text = "## Recovery\n\nKranz met staff.\n### Redesign\n\nThe Pump changed.\n"
+    child_text = "### Redesign\n\nThe Pump changed.\n"
+    assert len(parent_text.encode()) == 40 - 10 + len(child_text.encode())
+    sections = [
+        {"section_id": "p", "path": "D › Recovery", "offset": 10, "length": len(parent_text.encode()),
+         "status": "ok", "text": parent_text},
+        {"section_id": "c", "path": "D › Recovery › Redesign", "offset": 40, "length": len(child_text.encode()),
+         "status": "ok", "text": child_text},
+        {"section_id": "n", "path": "D › Notes", "offset": 99, "length": 0, "status": "no_passages", "text": ""},
+    ]
+    with (export_dir / "sections.jsonl").open("a") as f:
+        for x in sections[:2]:
+            f.write(json.dumps({**x, "uri": C, "section_id": "x" + x["section_id"],
+                                "path": x["path"].replace("D ›", "Line ›")}) + "\n")
+    vault.write_vault(export_dir, tmp_path / "v")
+    line = (tmp_path / "v" / "Pumps-line" / "Line.md").read_text()
+    assert line.count("Kranz met staff.") == 1 and line.count("The Pump changed.") == 1
+    vault.own_text(sections)
+    assert sections[0]["text"] == "## Recovery\n\nKranz met staff.\n" and sections[1]["text"] == child_text
+    stats = __import__("collections").Counter()
+    link = _link(A, "c", "Redesign", "Redesign", url="https://example.test/r")
+    assert vault.place_links("### Redesign\n\nSee Redesign.\n", [link], None or _Linker(), stats) == \
+        "### Redesign\n\nSee [Redesign](https://example.test/r).\n"
+
+
+class _Linker:
+    def render(self, link, text):
+        return f"[{text}]({link['target_url']})", "external"

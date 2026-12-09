@@ -12,7 +12,8 @@ URL, and stay plain text otherwise. The scope gets an index note and the coverag
 
 Assets the export saved are copied to <scope>/_attachments/<Note>/: a Visio preview is embedded under the
 source callout with a link to the .vsdx, and the figures of a rendered Word/PDF extraction are embedded
-where its text references them (with a link to the PDF).
+where its text references them (with a link to the PDF). Index pages (identifiers, concepts, ontology,
+learned terms, your --terms phrases, link topics) go under <scope>/_index/: see docmem.vault_index.
 """
 
 import argparse
@@ -25,6 +26,8 @@ from pathlib import Path
 
 import yaml
 
+from . import vault_index
+
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 LINK_UNSAFE = re.compile(r"[#|^\[\]]")
 MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
@@ -34,6 +37,7 @@ ATTACHMENTS = "_attachments"
 RENDERED_FILES = ("document.pdf",)
 RENDERED_DIRS = ("document_figures",)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+HEADING_LINE = re.compile(r"^#{1,6}\s.*$", re.MULTILINE)
 SEP = " › "
 
 
@@ -54,7 +58,28 @@ def load_export(export_dir):
     coverage = json.loads((export_dir / "coverage.json").read_text(encoding="utf-8"))
     if coverage.get("check_only"):
         raise SystemExit("docmem vault: the export was made with --check-only and has no text")
+    for ss in sections.values():
+        own_text(ss)
     return plan["scope"], sorted(docs, key=lambda d: d["number"]), sections, links, coverage
+
+
+def own_text(sections):
+    """Cut each section's text where its first subsection starts, in place.
+
+    An indexed section spans its whole subtree (offset and length are bytes of the extracted text), so
+    the read-back text of "Program recovery" also holds "Command module redesign". The note writes
+    every section, so each keeps only the part before the next section that starts inside it."""
+    spans = sorted((s for s in sections if isinstance(s.get("offset"), int) and s.get("length")),
+                   key=lambda s: s["offset"])
+    for i, s in enumerate(spans):
+        nxt = spans[i + 1]["offset"] if i + 1 < len(spans) else None
+        if not s.get("text") or nxt is None or not s["offset"] < nxt < s["offset"] + s["length"]:
+            continue
+        data = s["text"].encode("utf-8")
+        cut = nxt - s["offset"]
+        if cut < len(data):
+            s["text"] = data[:cut].decode("utf-8", errors="ignore").rstrip() + "\n"
+    return sections
 
 
 def note_names(docs):
@@ -120,7 +145,9 @@ class Linker:
 def place_links(text, links, linker, stats):
     """Rewrite the links of one section in its text; returns the new text."""
     # never place a link inside an image reference or an existing wikilink
-    taken = [m.span() for m in MD_IMAGE.finditer(text)] + [m.span() for m in WIKI_SPAN.finditer(text)]
+    # nor on a heading line: a heading that becomes a link no longer matches links to it
+    taken = [m.span() for m in MD_IMAGE.finditer(text)] + [m.span() for m in WIKI_SPAN.finditer(text)] + \
+            [m.span() for m in HEADING_LINE.finditer(text)]
 
     def free(a, b):
         return all(b <= x or a >= y for x, y in taken)
@@ -249,7 +276,7 @@ def front_matter(doc, sections, exported):
     return "---\n" + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000) + "---"
 
 
-def write_vault(export_dir, vault_dir):
+def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200):
     scope, docs, sections, links, coverage = load_export(export_dir)
     scope_dir = safe_name(scope)
     root = Path(vault_dir) / scope_dir
@@ -285,8 +312,16 @@ def write_vault(export_dir, vault_dir):
             blocks.append(callout)
         (root / f"{names[doc['uri']]}.md").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
         stats["notes"] += 1
+    index_counts = {}
+    if indexes:
+        terms_path = Path(export_dir) / "terms.json"
+        terms = json.loads(terms_path.read_text(encoding="utf-8")) if terms_path.exists() else {}
+        index_counts = vault_index.write_indexes(root, scope_dir, names, sections, links, linker, heading_subpath,
+                                                 terms, list(phrases), max_refs)
+        stats.update({f"index_{k.lower().replace(' ', '_')}": v for k, v in index_counts.items()})
     index = [f"# {scope}", "", f"Exported {coverage['generated_at']} · {len(docs)} documents · "
-             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]", ""]
+             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]"
+             + (f" · [[{scope_dir}/_index/{scope_dir} indexes|indexes]]" if index_counts else ""), ""]
     for kind in sorted({d["source_type"] for d in docs}):
         index += [f"## {kind}", "", "| Document | Status | Sections | Original |", "|---|---|---|---|"]
         for d in docs:
@@ -343,6 +378,7 @@ def check_vault(vault_dir):
         for m in WIKILINK.finditer(text):
             embed, raw = m.group(1) == "!", m.group(2).replace("\\", "")
             target, _, sub = raw.partition("#")
+            target = target or key  # [[#Heading]] is a heading of the same note
             counts["embeds" if embed else "links"] += 1
             if target in files and not target.endswith(".md"):
                 continue
@@ -367,6 +403,9 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="check the vault in the only argument")
     parser.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    parser.add_argument("--terms", type=Path, help="phrases to index: one per line, `Term = other; other`")
+    parser.add_argument("--no-index", action="store_true", help="write no index pages")
+    parser.add_argument("--max-refs", type=int, default=200, help="sections listed per index entry (default 200)")
     args = parser.parse_args(argv)
     if args.check:
         if len(args.paths) != 1:
@@ -379,7 +418,8 @@ def main(argv=None):
     if len(args.paths) != 2:
         parser.error("give EXPORT_DIR and VAULT_DIR")
     try:
-        result = write_vault(*args.paths)
+        phrases = vault_index.read_terms_file(args.terms) if args.terms else []
+        result = write_vault(*args.paths, phrases=phrases, indexes=not args.no_index, max_refs=args.max_refs)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(f"{type(exc).__name__}: {exc}")
     except SystemExit as exc:

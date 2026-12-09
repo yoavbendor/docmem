@@ -10,6 +10,8 @@ OUT_DIR receives:
     sections.jsonl    one record per indexed section, with its verified text and read status
     links.json        direct source links, with fragment-to-heading resolution (links.tsv: flat view)
     coverage.json     counts of documents, sections, links and assets by status (coverage.md: readable)
+    terms.json        the database's index terms: ID prefixes, learned aliases, merged concepts (docmem vault
+                      matches them in the exported text) and ontology classifications of the exported items
     assets/NNNNNN/    text.md, Visio shapes/connectors/vision text, original.vsdx, preview.png,
                       rendered/ (cached Word/PDF extraction with its images)
 
@@ -26,7 +28,7 @@ import re
 import shutil
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,7 +85,8 @@ def _download(url, path, size):
 def write_assets(record, sections, directory):
     """Text, Visio section text, Visio files and the rendered Word/PDF extraction of one document."""
     directory.mkdir(parents=True, mode=0o700)
-    texts = [s["text"] for s in sections if s["status"] == "ok" and s.get("text")]
+    from .vault import own_text  # a section's text holds its subsections: write each part once
+    texts = [s["text"] for s in own_text([dict(s) for s in sections]) if s["status"] == "ok" and s.get("text")]
     if texts:
         path = directory / "text.md"
         path.write_text("\n\n".join(t.rstrip() for t in texts) + "\n", encoding="utf-8")
@@ -332,11 +335,58 @@ def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=Fals
         link["target_url"] = target_url(link)
     (out / "links.json").write_text(json.dumps(links, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "links.tsv").write_text(links_tsv(links["links"]), encoding="utf-8")
+    items = {str(r["doc_id"]): {"uri": r["uri"]} for r in rows if r.get("doc_id")}
+    for line in sections_path.read_text(encoding="utf-8").splitlines():
+        sid = json.loads(line).get("section_id")
+        if sid:
+            items[str(sid)] = {"section_id": sid}
+    (out / "terms.json").write_text(json.dumps(asyncio.run(index_terms(graph, items)), ensure_ascii=False,
+                                               indent=1) + "\n", encoding="utf-8")
     cov = coverage(scope_name, done, links["links"], check_only)
     cov["seconds"] = round(time.perf_counter() - started, 3)
     (out / "coverage.json").write_text(json.dumps(cov, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "coverage.md").write_text(coverage_markdown(cov), encoding="utf-8")
     return cov
+
+
+async def index_terms(graph, items=None):
+    """The terms the database already indexes by: controlled-ID prefixes, learned aliases (catalog),
+    concepts that `docmem improve` merged across documents (with their other names) and the ontology
+    concepts `docmem classify` linked the exported documents and sections to (with the scores).
+
+    items: {node id: {"uri": ...} or {"section_id": ...}} of the exported documents and sections."""
+    from . import catalog, improve, ontology
+    try:
+        learned = sorted(catalog.active_terms(graph.root, graph).values(), key=str.casefold)
+    except (AttributeError, OSError):  # a graph without a catalog
+        learned = []
+    try:
+        rows = await improve.load(graph, "DocConcept")
+    except Exception:  # no concept nodes at all
+        rows = []
+    concepts, by_id = [], {}
+    for r in rows:
+        if ontology._is_skos_concept(r):
+            by_id[str(r.get("id"))] = r
+            continue
+        try:
+            aliases = json.loads(r.get("aliases") or "[]")
+        except ValueError:
+            aliases = []
+        if r.get("name"):
+            concepts.append({"name": r["name"], "kind": r.get("kind", ""), "aliases": aliases,
+                             "n_docs": r.get("n_docs", 0)})
+    concepts.sort(key=lambda c: c["name"].casefold())
+    classified = defaultdict(list)
+    if items and by_id:
+        for src, dst, _, props in graph.edges(rels=[ontology.ABOUT], src=list(items)):
+            if str(dst) in by_id and str(src) in items:
+                classified[str(dst)].append({**items[str(src)], "score": props.get("score")})
+    onto = [{"name": by_id[c]["name"], "scheme": by_id[c].get("scheme", ""), "level": by_id[c].get("level"),
+             "definition": by_id[c].get("definition", ""), "items": its}
+            for c, its in classified.items()]
+    onto.sort(key=lambda c: (c["scheme"], c["name"].casefold()))
+    return {"id_prefixes": store.id_prefixes(), "learned": learned, "concepts": concepts, "ontology": onto}
 
 
 def main(argv=None):

@@ -654,6 +654,19 @@ One note per document, named after its title (characters Obsidian cannot use in 
 
 Assets the export saved are copied to `<scope>/_attachments/<Note>/`. A Visio note embeds its preview under the source callout and links the `.vsdx`. A rendered Word/PDF note links the PDF and embeds each figure where the extracted text references it (`![alt](document_figures/x.png)` becomes `![[scope/_attachments/Note/rendered/document_figures/x.png|alt]]`). A figure that was not exported stays as it was. The check also verifies every embed and every link to an attachment.
 
+Index pages go under `<scope>/_index/`, one page per kind of term, grouped by first letter. Each entry lists every section it occurs in, in export order, with the number of mentions (`--max-refs N` caps the list, default 200):
+
+| Page | Entries | Found by |
+|---|---|---|
+| Identifiers | controlled IDs (`REQ-12` and `REQ 12` are one entry) | the database's `id_prefixes` (saved in the export's `terms.json`) |
+| Concepts | concepts `docmem improve` merged across documents | name and other names, whole words, any case |
+| Ontology | SKOS concepts `docmem classify` linked documents and sections to | the stored classification, with its score (by meaning, not by the words) |
+| Learned terms | the catalog's learned aliases | whole words, any case |
+| Phrases | your own list: `docmem vault --terms FILE`, one per line, `Term = other name; other name` | whole words, any case |
+| Topics | every page the sections link to | the export's links; links to the target's note and its original |
+
+Terms are matched in the verified section text; link URLs and image paths are not searched. `<scope>/_index/<scope> indexes.md` lists the pages, and the scope's index note links to it. `--no-index` writes none.
+
 ### Export a saved scope one document at a time
 
 ```bash
