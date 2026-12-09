@@ -618,6 +618,70 @@ A derived URI begins with `docmem-docx://`. Read passages with `docmem documents
 
 Read-back checks the current SharePoint file identity and eTag. A changed file is reported as changed; an artifact evicted from the bounded MRU is reported missing and needs reprocessing. LLM-generated descriptions cannot be reconstructed byte-for-byte after eviction. The extracted Markdown includes links to images relative to the materialized output directory. The original bridge text remains separately indexed.
 
+### Export a scope in one pass
+
+```bash
+docmem export --db "$DB" my-scope my-scope-export                 # sections, assets, links, coverage
+docmem export --db "$DB" my-scope check --check-only --min-sections-ok 99
+docmem export --db "$DB" CH-project out --match "CH-project"      # save the scope from matches first
+docmem export --db "$DB" my-scope my-scope-export --resume        # continue an interrupted export
+```
+
+One process reads every indexed section once, with the same verified read-back as `docmem read`, and writes:
+
+| File | Contents |
+|---|---|
+| `plan.json` | the scope's documents in export order (Visio, SharePoint DOCX, Excel, PDF, other SharePoint, Polarion, Confluence, others), pinned when the export starts; `--resume` uses it |
+| `documents.jsonl` | one record per document: source type, `original_uri`, read status, section counts, `text_path`, Visio text and file paths, rendered Word/PDF assets |
+| `sections.jsonl` | one record per indexed section, in source order, with its text and status (`ok`, `changed`, `missing`, `unavailable`, `no_passages`) |
+| `links.json`, `links.tsv` | direct source links with their source section, and `#fragment` matched to a unique heading of the destination |
+| `coverage.json`, `coverage.md` | documents, sections, links and assets counted by status and source type, and every document that is not fully ok |
+| `assets/NNNNNN/` | `text.md`; for Visio `shapes.txt`, `connectors.txt`, `vision.txt`, `original.vsdx`, `preview.png`; `rendered/` for cached Word/PDF extractions with their images |
+
+`--workers N` (default 4) reads N documents in parallel; each source is fetched once per document and every section is a slice of it, checked against its indexed hash. Output does not depend on the worker count. `--check-only` reads and verifies everything but writes no text or assets: use it to test that a corpus is fully readable. `--min-documents-ok` and `--min-sections-ok` exit 3 below a percentage. Confluence sources use `DOCMEM_CONFLUENCE_TOKEN`.
+
+On a 200-document local corpus (1,200 sections, 1,000 links), `docmem export` took 0.8 s and the two scripts below took 149 s for the same sections and links; with remote sources, read-back time dominates both.
+
+### Obsidian vault from an export
+
+```bash
+docmem export --db "$DB" my-scope my-scope-export
+docmem vault my-scope-export ~/vaults/projects     # writes ~/vaults/projects/my-scope/
+docmem vault --check ~/vaults/projects             # exit 1 on a broken link, heading or front matter
+```
+
+One note per document, named after its title (characters Obsidian cannot use in names become `-`; equal titles get ` (2)`). Each note has YAML front matter (`source` = the original URL, `indexed_uri`, `source_type`, `status`, `sections`, `doc_sha256`, tags `docmem/status/...` and `docmem/source/...`), an "Open original" link, every indexed section in source order, and a folded `Outgoing links` callout. Links become `[[scope/Note#Heading|text]]` when the destination is in the export (a heading that occurs twice gets its parent: `#Electrical#Wiring`), `[text](url)` when the link has a `target_url`, and stay plain text otherwise. The index stores each link's anchor text, not its position, so a link is placed on the section's own markdown link with that text, else on the first free occurrence of the text; links that cannot be placed are still in the callout. A section whose text could not be read is a warning callout with its status. The scope also gets `<scope> index.md` (documents by source type, with status and original) and `<scope> coverage.md`. `docmem vault` runs the check after writing.
+
+### Export a saved scope one document at a time
+
+```bash
+docmem get-next-document --db "$DB" my-export my-scope
+# Pass the returned next_cursor as the final argument on the following call.
+tools/export-project.sh "$DB" my-scope my-scope.jsonl
+```
+
+Omit the cursor or pass an empty string or `0` to start. Each traversal pins the scope's ordered revision list in a private manifest under `DB/.sessions`. The order is Visio, SharePoint DOCX, Excel, PDF, other SharePoint, Polarion, Confluence, then other sources. Reusing a continuation cursor reads the same indexed revision without advancing another caller. Live read-back may report a change or an unavailable revision.
+
+Exit 0 returns a document and its next cursor as JSON, including a read status for missing or unavailable content. The call after the last document exits 1 with `{"document":null,"next_cursor":null,"done":true}`. Command errors use exit 2 or higher. Pass `--metadata-only` to skip text read-back and attachment discovery.
+
+`tools/export-project.sh PROJECT` uses the database in `DOCMEM_DB` and writes `PROJECT.jsonl` in the current directory. Use `tools/export-project.sh DB PROJECT [OUTPUT.jsonl]` to specify a database and output. The script uses a matching saved scope when available. Otherwise, it saves a new scope from indexed title and keyword matches for the supplied project or customer name. These matches are a candidate set. Pass a curated scope for exact membership.
+
+The exporter requires `jq` and `curl`, supports `DOCMEM_BIN`, and creates an `OUTPUT.jsonl.assets` directory beside its JSONL. It saves verified passages as Markdown, downloads available Visio originals and previews from the bridge, and materializes available cached Word/PDF extractions. Visio passages also go into `shapes.txt`, `connectors.txt`, and `vision.txt` when verified text exists for those sections. Their paths are recorded in `visio_text_paths`. JSON records also include local paths and asset download status. Other source types export their verified text.
+
+The scripts below predate `docmem export` and give the same sections and links in two passes. Export details directly by project or use a completed JSONL for exactly the revisions it contains:
+
+```bash
+tools/export-project-details.sh my-scope            # with DOCMEM_DB set
+tools/export-project-details.sh "$DB" my-scope my-scope-details
+tools/export-project-details.sh "$DB" my-scope.jsonl my-scope-details
+docmem get-next-section --db "$DB" my-reader "$INDEXED_REVISION_URI"
+docmem get-next-section --db "$DB" --all my-reader "$INDEXED_REVISION_URI"
+```
+
+Both project exporters use an existing `DOCMEM_CONFLUENCE_TOKEN` first. Otherwise, set `DOCMEM_CONFLUENCE_TOKEN_CMD` to an executable that prints a current token, and set `DOCMEM_CONFLUENCE_URL` to its Confluence site.
+
+The second pass writes `links.json` with direct recorded source links, source section IDs, and destination fragments, plus a flat `links.tsv` for browsing or filtering. It resolves a fragment when it matches a unique indexed heading and records unresolved or ambiguous cases. Destinations outside the export remain visible. `sections.jsonl` records all indexed sections by document, in source order, with a read-back status for each, including headings without passages. Both commands use the index and existing source read-back, with no LLM call. Pass the returned cursor to `get-next-section` to continue or use `--all` to read a document in one call. The default reads the full indexed section. Use `--max-bytes 6000` for the default `docmem read` section limit.
+
 ### Structured Excel and ARXML
 
 List indexed sources or inspect the crawl frontier:

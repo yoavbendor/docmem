@@ -117,10 +117,14 @@ async def visio_list(graph, site=None):
     return sorted(documents, key=lambda d: (d['title'], d['uri']))
 
 
+class DocumentNotFound(ValueError):
+    """The requested revision does not identify one indexed document."""
+
+
 async def document(graph, uri):
     files = await store.nodes_of(graph, 'DocFile', [uri])
     if len(files) != 1:
-        raise ValueError(f'indexed document not found: {uri}')
+        raise DocumentNotFound(f'indexed document not found: {uri}')
     nodes = await store.nodes_of(graph, 'DocPassage', [uri])
     hits = [{**n, 'uri': n['name']} for n in sorted(nodes, key=lambda n: n['offset'])]
     read = ask.read_hits(hits, 'passage', 0)

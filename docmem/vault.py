@@ -1,0 +1,326 @@
+"""Write a `docmem export` directory as an Obsidian vault, and check a vault's links.
+
+    docmem vault EXPORT_DIR VAULT_DIR      # writes VAULT_DIR/<scope>/...
+    docmem vault --check VAULT_DIR         # every [[link]], heading and ![[embed]] resolves
+
+One note per document, in export order, named after its title (made safe for file names and links; a
+clash gets " (2)", " (3)"). Each note has YAML front matter (source, original URL, status, sections),
+an "Open original" link, every indexed section in source order (a section whose text could not be read
+is a warning callout with its status), and a folded list of all outgoing links. Links become
+[[<scope>/<Note>#Heading|text]] when the destination is in the export, [text](url) when it has a web
+URL, and stay plain text otherwise. The scope gets an index note and the coverage report.
+"""
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import yaml
+
+UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
+LINK_UNSAFE = re.compile(r"[#|^\[\]]")
+MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+SEP = " › "
+
+
+def safe_name(title, limit=120):
+    name = UNSAFE.sub("-", title).strip().strip(".") or "untitled"
+    return name[:limit].rstrip()
+
+
+def load_export(export_dir):
+    export_dir = Path(export_dir)
+    plan = json.loads((export_dir / "plan.json").read_text(encoding="utf-8"))
+    docs = [json.loads(line) for line in (export_dir / "documents.jsonl").read_text(encoding="utf-8").splitlines()]
+    sections = defaultdict(list)
+    for line in (export_dir / "sections.jsonl").read_text(encoding="utf-8").splitlines():
+        s = json.loads(line)
+        sections[s["uri"]].append(s)
+    links = json.loads((export_dir / "links.json").read_text(encoding="utf-8"))["links"]
+    coverage = json.loads((export_dir / "coverage.json").read_text(encoding="utf-8"))
+    if coverage.get("check_only"):
+        raise SystemExit("docmem vault: the export was made with --check-only and has no text")
+    return plan["scope"], sorted(docs, key=lambda d: d["number"]), sections, links, coverage
+
+
+def note_names(docs):
+    """{uri: note name}, unique case-insensitively, in export order."""
+    names, used = {}, Counter()
+    for d in docs:
+        base = safe_name(d["title"])
+        used[base.casefold()] += 1
+        name = base if used[base.casefold()] == 1 else f"{base} ({used[base.casefold()]})"
+        while name.casefold() in {n.casefold() for n in names.values()}:
+            used[base.casefold()] += 1
+            name = f"{base} ({used[base.casefold()]})"
+        names[d["uri"]] = name
+    return names
+
+
+def heading_subpath(path, all_paths):
+    """The Obsidian heading subpath for a section: its own heading, or with its parent when that heading
+    text occurs more than once in the note. None when the heading cannot be written in a link."""
+    parts = path.split(SEP)
+    if len(parts) < 2:
+        return None
+    last = parts[-1]
+    if LINK_UNSAFE.search(last):
+        return None
+    same = sum(1 for p in all_paths if p.split(SEP)[-1] == last)
+    if same > 1 and len(parts) > 2 and not LINK_UNSAFE.search(parts[-2]):
+        return f"{parts[-2]}#{last}"
+    return last
+
+
+class Linker:
+    def __init__(self, scope_dir, names, sections):
+        self.scope_dir, self.names = scope_dir, names
+        self.paths = {uri: [s["path"] for s in ss] for uri, ss in sections.items()}
+        self.section_path = {s["section_id"]: s["path"] for ss in sections.values() for s in ss}
+
+    def internal(self, link):
+        """(wikilink target, label) for a destination in the vault, else None."""
+        for dest in link["destinations"]:
+            name = self.names.get(dest["uri"])
+            if not name:
+                continue
+            target = f"{self.scope_dir}/{name}"
+            candidates = dest.get("section_candidates") or []
+            if dest.get("section_status") == "resolved" and len(candidates) == 1:
+                sub = heading_subpath(candidates[0]["path"], self.paths.get(dest["uri"], []))
+                if sub:
+                    target += "#" + sub
+            return target
+        return None
+
+    def render(self, link, text):
+        label = text.replace("|", "-").replace("]", ")").replace("[", "(")
+        target = self.internal(link)
+        if target:
+            return f"[[{target}|{label}]]", "internal"
+        if link.get("target_url"):
+            return f"[{label}]({link['target_url']})", "external"
+        return None, "plain"
+
+
+def place_links(text, links, linker, stats):
+    """Rewrite the links of one section in its text; returns the new text."""
+    taken = []
+
+    def free(a, b):
+        return all(b <= x or a >= y for x, y in taken)
+
+    edits = []
+    md_links = list(MD_LINK.finditer(text))
+    for link in links:
+        anchor = link["anchor"] or link["target"]
+        replacement, kind = linker.render(link, anchor)
+        span = next((m.span() for m in md_links if m.group(1) == anchor and free(*m.span())), None)
+        if span is None and replacement is not None:
+            pattern = re.compile(r"(?<![\w\[])" + re.escape(anchor) + r"(?![\w\]])")
+            span = next((m.span() for m in pattern.finditer(text) if free(*m.span())), None)
+        if span is None:
+            stats["not_placed"] += 1
+            continue
+        taken.append(span)
+        if replacement is None:  # a markdown link to nowhere becomes its text
+            replacement = anchor
+        edits.append((span, replacement))
+        stats[f"inline_{kind}"] += 1
+    for (a, b), replacement in sorted(edits, reverse=True):
+        text = text[:a] + replacement + text[b:]
+    return text
+
+
+def section_block(section, body):
+    parts = section["path"].split(SEP)
+    heading = f"{'#' * min(len(parts), 6)} {parts[-1]}"
+    if section["status"] == "ok":
+        first = next((line for line in body.splitlines() if line.strip()), "")
+        return body.rstrip() if HEADING.match(first) else f"{heading}\n\n{body.rstrip()}"
+    if section["status"] == "no_passages":
+        return heading
+    return (f"{heading}\n\n> [!warning] Section not available ({section['status']})\n"
+            f"> This section is indexed but its text could not be read back. See the original.")
+
+
+def links_callout(links, linker):
+    lines, seen = [], set()
+    for link in links:
+        target = linker.internal(link)
+        label = link["target"] + (f" › {link['fragment']}" if link["fragment"] else "")
+        label = label.replace("|", "-").replace("]", ")").replace("[", "(")
+        if target:
+            item = f"[[{target}|{label}]]"
+        elif link.get("target_url"):
+            item = f"[{label}]({link['target_url']})"
+        else:
+            item = f"{link['target']} (not in the corpus)"
+        if item not in seen:
+            seen.add(item)
+            lines.append(f"> - {item}")
+    if not lines:
+        return ""
+    return f"> [!links]- Outgoing links ({len(lines)})\n" + "\n".join(lines)
+
+
+def front_matter(doc, sections, exported):
+    sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
+    data = {
+        "title": doc["title"],
+        "aliases": [doc["title"]],
+        "source": doc.get("original_uri"),
+        "indexed_uri": doc["uri"],
+        "source_type": doc["source_type"],
+        "status": doc["status"],
+        "sections": doc["sections"],
+        "doc_sha256": sha,
+        "exported": exported,
+        "tags": ["docmem", f"docmem/status/{doc['status']}", f"docmem/source/{doc['source_type']}"],
+    }
+    return "---\n" + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000) + "---"
+
+
+def write_vault(export_dir, vault_dir):
+    scope, docs, sections, links, coverage = load_export(export_dir)
+    scope_dir = safe_name(scope)
+    root = Path(vault_dir) / scope_dir
+    if root.exists() and any(root.iterdir()):
+        raise SystemExit(f"docmem vault: {root} is not empty")
+    root.mkdir(parents=True, exist_ok=True)
+    names = note_names(docs)
+    linker = Linker(scope_dir, names, sections)
+    by_section, by_doc = defaultdict(list), defaultdict(list)
+    for link in links:
+        (by_section[link["source_section_id"]] if link["source_section_id"] else by_doc[link["source_uri"]]).append(link)
+        if link["source_section_id"]:
+            by_doc[link["source_uri"]].append(link)
+    stats = Counter()
+    for doc in docs:
+        ss = sections.get(doc["uri"], [])
+        source = doc.get("original_uri")
+        header = (f"> [!info] Source\n> [Open original ↗]({source}) · status `{doc['status']}`"
+                  if source else f"> [!info] Source\n> No public original location · status `{doc['status']}`")
+        blocks = [front_matter(doc, ss, coverage["generated_at"]), header]
+        for s in ss:
+            body = s.get("text", "")
+            if s["status"] == "ok" and body:
+                body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
+            blocks.append(section_block(s, body))
+        callout = links_callout(by_doc.get(doc["uri"], []), linker)
+        if callout:
+            blocks.append(callout)
+        (root / f"{names[doc['uri']]}.md").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+        stats["notes"] += 1
+    index = [f"# {scope}", "", f"Exported {coverage['generated_at']} · {len(docs)} documents · "
+             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]", ""]
+    for kind in sorted({d["source_type"] for d in docs}):
+        index += [f"## {kind}", "", "| Document | Status | Sections | Original |", "|---|---|---|---|"]
+        for d in docs:
+            if d["source_type"] == kind:
+                original = f"[↗]({d['original_uri']})" if d.get("original_uri") else ""
+                index.append(f"| [[{scope_dir}/{names[d['uri']]}\\|{d['title'].replace('|', '-')}]] | "
+                             f"{d['status']} | {d['sections']} | {original} |")
+        index.append("")
+    (root / f"{scope_dir} index.md").write_text("\n".join(index), encoding="utf-8")
+    (root / f"{scope_dir} coverage.md").write_text((Path(export_dir) / "coverage.md").read_text(encoding="utf-8"),
+                                                    encoding="utf-8")
+    return {"vault": str(root), **dict(sorted(stats.items()))}
+
+
+# ---------------------------------------------------------------- check
+
+WIKILINK = re.compile(r"(!?)\[\[([^\]|]+?)(?:\|[^\]]*)?\]\]")
+
+
+def note_headings(text):
+    stack, out = [], set()
+    in_code = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            in_code = not in_code
+        m = None if in_code else HEADING.match(line)
+        if m:
+            level = len(m.group(1))
+            stack = [h for h in stack if h[0] < level] + [(level, m.group(2))]
+            names = [h[1] for h in stack]
+            for i in range(len(names)):  # every suffix of the heading path is a valid subpath
+                out.add("#".join(names[i:]))
+    return out
+
+
+def check_vault(vault_dir):
+    vault = Path(vault_dir)
+    files = {p.relative_to(vault).as_posix(): p for p in vault.rglob("*") if p.is_file() and ".obsidian" not in p.parts}
+    notes = {k[:-3]: p for k, p in files.items() if k.endswith(".md")}
+    by_base = defaultdict(list)
+    for key in notes:
+        by_base[key.rsplit("/", 1)[-1].casefold()].append(key)
+    headings, problems, counts = {}, [], Counter()
+    for key, path in sorted(notes.items()):
+        text = path.read_text(encoding="utf-8")
+        if text.startswith("---\n"):
+            try:
+                end = text.index("\n---\n", 4)
+                if not isinstance(yaml.safe_load(text[4:end]), dict):
+                    raise ValueError("not a mapping")
+                counts["front_matter_ok"] += 1
+            except (ValueError, yaml.YAMLError) as exc:
+                problems.append({"note": key, "problem": "front matter", "detail": str(exc)[:200]})
+        for m in WIKILINK.finditer(text):
+            embed, raw = m.group(1) == "!", m.group(2).replace("\\", "")
+            target, _, sub = raw.partition("#")
+            counts["embeds" if embed else "links"] += 1
+            if embed and target in files:
+                continue
+            resolved = target if target in notes else None
+            if resolved is None:
+                found = by_base.get(target.rsplit("/", 1)[-1].casefold(), [])
+                resolved = found[0] if len(found) == 1 else None
+            if resolved is None:
+                problems.append({"note": key, "problem": "missing target", "detail": raw})
+                continue
+            if sub:
+                if resolved not in headings:
+                    headings[resolved] = note_headings(notes[resolved].read_text(encoding="utf-8"))
+                if sub not in headings[resolved]:
+                    problems.append({"note": key, "problem": "missing heading", "detail": raw})
+    counts["notes"] = len(notes)
+    return {"ok": not problems, **dict(sorted(counts.items())), "problems": problems}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="docmem vault", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--check", action="store_true", help="check the vault in the only argument")
+    parser.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    args = parser.parse_args(argv)
+    if args.check:
+        if len(args.paths) != 1:
+            parser.error("--check takes one vault directory")
+        result = check_vault(args.paths[0])
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        if not result["ok"]:
+            raise SystemExit(1)
+        return
+    if len(args.paths) != 2:
+        parser.error("give EXPORT_DIR and VAULT_DIR")
+    try:
+        result = write_vault(*args.paths)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(f"{type(exc).__name__}: {exc}")
+    except SystemExit as exc:
+        if not isinstance(exc.code, str):
+            raise
+        parser.error(exc.code.removeprefix("docmem vault: "))
+    check = check_vault(Path(args.paths[1]))
+    result["check"] = {k: v for k, v in check.items() if k != "problems"} | {"problems": len(check["problems"])}
+    print(json.dumps(result, ensure_ascii=False))
+    if not check["ok"]:
+        for p in check["problems"][:20]:
+            print(f"vault check: {p['note']}: {p['problem']}: {p['detail']}", file=sys.stderr)
+        raise SystemExit(1)
