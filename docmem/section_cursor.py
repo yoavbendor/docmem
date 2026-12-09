@@ -10,14 +10,19 @@ from . import sources, store
 from .document_cursor import resume, save_snapshot
 
 
-async def section_inventory(graph, uri):
-    docs = await store.nodes_of(graph, "DocFile", [uri])
-    if not docs:
-        return "missing", []
-    if len(docs) != 1:
-        raise ValueError(f"ambiguous indexed revision: {uri}")
-    doc = docs[0]
-    ids = sorted({str(s) for s, _, _, _ in graph.edges(rels=["doc"], dst=[doc["id"]])})
+async def section_inventories(graph, uris):
+    """{uri: (status, rows)} for many revisions with a fixed number of graph queries.
+
+    status is "ok", "missing" (no indexed DocFile) or "ambiguous" (more than one)."""
+    uris = list(dict.fromkeys(uris))
+    docs = await store.nodes_of(graph, "DocFile", uris) if uris else []
+    by_uri = {}
+    for doc in docs:
+        by_uri.setdefault(doc["name"], []).append(doc)
+    single = {uri: found[0] for uri, found in by_uri.items() if len(found) == 1}
+    doc_ids = {str(doc["id"]): uri for uri, doc in single.items()}
+    owner = {str(s): str(d) for s, d, _, _ in (graph.edges(rels=["doc"], dst=list(doc_ids)) if doc_ids else [])}
+    ids = sorted(owner)
     sections = [store.node_props(n) for n in await graph.get_nodes(ids)] if ids else []
     owners = (graph.edges(rels=["section"], dst=ids, src_type="DocPassage") if ids else [])
     passages = {
@@ -30,11 +35,12 @@ async def section_inventory(graph, uri):
         if p and (str(sid) not in first or (p["offset"], p["id"]) < (first[str(sid)]["offset"], first[str(sid)]["id"])):
             first[str(sid)] = p
 
-    rows = []
+    rows = {uri: [] for uri in single}
     for section in sorted(sections, key=lambda n: (int(n.get("offset") or 0), str(n["id"]))):
         sid = str(section["id"])
+        uri = doc_ids[owner[sid]]
         passage = first.get(sid)
-        row = {"section_id": sid, "uri": uri, "title": doc["title"], "path": section["path"],
+        row = {"section_id": sid, "uri": uri, "title": single[uri]["title"], "path": section["path"],
                "line": section.get("line"), "offset": section.get("offset"), "length": section.get("length")}
         if passage:
             length = int(passage.get("section_length") or 0)
@@ -45,8 +51,21 @@ async def section_inventory(graph, uri):
                 "doc_sha256": passage.get("doc_sha256"),
                 "passage_sha256": None if length else passage.get("sha256"),
             })
-        rows.append(row)
-    return "ok", rows
+        rows[uri].append(row)
+    result = {}
+    for uri in uris:
+        if uri in single:
+            result[uri] = ("ok", rows[uri])
+        else:
+            result[uri] = ("ambiguous" if by_uri.get(uri) else "missing", [])
+    return result
+
+
+async def section_inventory(graph, uri):
+    status, rows = (await section_inventories(graph, [uri]))[uri]
+    if status == "ambiguous":
+        raise ValueError(f"ambiguous indexed revision: {uri}")
+    return status, rows
 
 
 def read_section(row, max_bytes):

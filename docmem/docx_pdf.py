@@ -189,6 +189,28 @@ async def candidates(graph):
     return sorted(found, key=lambda row: row['name'])
 
 
+def extract_assets(uri, target):
+    """Write the cached derived artifact of ``uri`` (Markdown and images) under ``target``.
+
+    Returns the artifact status; nothing is written unless it is "ok". Existing files are never overwritten."""
+    archive, status = get_archive(uri)
+    if status != 'ok':
+        return status
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        for name in z.namelist():
+            p = Path(name)
+            if p.is_absolute() or '..' in p.parts:
+                raise ValueError('invalid archive path')
+            out = target / p
+            out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(z.read(name))
+    return 'ok'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='docmem docx-pdf', description=__doc__)
     parser.add_argument('--db', type=Path, required=True)
@@ -206,20 +228,9 @@ def main(argv=None):
     if args.assets:
         if not args.uri:
             parser.error('--assets requires a derived --uri')
-        archive, status = get_archive(args.uri)
+        status = extract_assets(args.uri, args.assets)
         if status != 'ok':
             raise SystemExit(f'DOCX artifact {status}; reprocess its source')
-        args.assets.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            for name in z.namelist():
-                p = Path(name)
-                if p.is_absolute() or '..' in p.parts:
-                    raise ValueError('invalid archive path')
-                target = args.assets / p
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, 'wb') as f:
-                    f.write(z.read(name))
         print(f'Extracted cached assets to {args.assets}')
         return
     rows = asyncio.run(candidates(store.kb_()))

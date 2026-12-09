@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("nanolance")
 
-from docmem import document_cursor, facts, identifiers, index, kb as kb_mod, scan, section_cursor, sources, store, surf, trace_log
+from docmem import document_cursor, export, facts, identifiers, index, kb as kb_mod, scan, section_cursor, sources, store, surf, trace_log
 
 CORPUS = {
     "datasheets/P40_Pump.md": (
@@ -250,6 +250,103 @@ def test_section_cursor_matches_agent_read_and_visits_every_heading(pump_kb):
         read = _run(surf.read_target(kb, item["handle"], session="outline", no_learn=True))
         assert (section["status"], section["text"]) == (read["status"], read["text"])
     assert _run(section_cursor.all_sections(kb, "file:///nonexistent", 0))["document_status"] == "missing"
+
+
+def _export(db, scope, out, *extra):
+    try:
+        export.main(["--db", str(db), "--quiet", *extra, scope, str(out)])
+    except SystemExit as exc:
+        return exc.code
+    return 0
+
+
+def test_export_reads_every_section_once_and_matches_section_cursor(pump_kb, tmp_path, capsys):
+    db, kb, corpus = pump_kb
+    _save_scope(db, kb, "line", titles=["pump"])
+    out = tmp_path / "export"
+    assert _export(db, "line", out) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["documents"] == 3 and summary["documents_ok_pct"] == 100.0
+    docs = [json.loads(line) for line in (out / "documents.jsonl").read_text().splitlines()]
+    assert [d["number"] for d in docs] == [1, 2, 3]
+    assert all(d["status"] == "ok" for d in docs)
+    sections = [json.loads(line) for line in (out / "sections.jsonl").read_text().splitlines()]
+    for doc in docs:
+        expected = _run(section_cursor.all_sections(kb, doc["uri"], 0))["sections"]
+        assert [s for s in sections if s["uri"] == doc["uri"]] == expected
+        assert doc["sections"] == len(expected)
+    p40 = next(d for d in docs if d["title"] == "P40 Pump")
+    text = Path(p40["text_path"]).read_text(encoding="utf-8")
+    assert "40 m3/h" in text and "5.5 kW" in text and "\n\n\n" not in text
+    cov = json.loads((out / "coverage.json").read_text())
+    assert cov["sections"]["total"] == len(sections)
+    assert cov["sections"]["by_status"]["ok"] == sum(s["status"] == "ok" for s in sections)
+    assert cov["problems"] == []
+    assert (out / "links.tsv").read_text().startswith("source_title\tsource_uri\t")
+    assert "# Coverage: line" in (out / "coverage.md").read_text()
+
+
+def test_export_is_deterministic_across_worker_counts(pump_kb, tmp_path, capsys):
+    db, kb, _ = pump_kb
+    _save_scope(db, kb, "line", titles=["pump"])
+    outputs = []
+    for workers in ("1", "4"):
+        out = tmp_path / f"w{workers}"
+        assert _export(db, "line", out, "--workers", workers) == 0
+        outputs.append(tuple((out / name).read_text().replace(str(out), "OUT")
+                             for name in ("documents.jsonl", "sections.jsonl", "links.json"))
+                       )
+    strip = lambda text: re.sub(r'"seconds": [0-9.]+', '"seconds": 0', text)
+    assert [strip(t) for t in outputs[0]] == [strip(t) for t in outputs[1]]
+
+
+def test_export_check_only_reports_missing_documents_and_thresholds(pump_kb, tmp_path, capsys):
+    db, kb, corpus = pump_kb
+    data = _save_scope(db, kb, "line", titles=["pump"])
+    data["documents"].append({"doc_id": "gone", "title": "Gone", "uri": "file:///gone.md"})
+    facts._write_private_json(facts.scope_path(db, "line"), data)
+    out = tmp_path / "check"
+    assert _export(db, "line", out, "--check-only", "--min-documents-ok", "100") == 3
+    assert not (out / "assets").exists()
+    sections = [json.loads(line) for line in (out / "sections.jsonl").read_text().splitlines()]
+    assert sections and all("text" not in s and "chars" in s for s in sections)
+    cov = json.loads((out / "coverage.json").read_text())
+    assert cov["documents"]["by_status"] == {"missing": 1, "ok": 3}
+    assert [p["title"] for p in cov["problems"]] == ["Gone"]
+    assert "`missing` Gone" in (out / "coverage.md").read_text()
+    assert _export(db, "line", tmp_path / "check2", "--check-only", "--min-documents-ok", "75") == 0
+
+
+def test_export_resume_finishes_an_interrupted_export_from_its_pinned_plan(pump_kb, tmp_path, capsys):
+    db, kb, _ = pump_kb
+    _save_scope(db, kb, "line", titles=["pump"])
+    full, cut = tmp_path / "full", tmp_path / "cut"
+    assert _export(db, "line", full) == 0
+    assert _export(db, "line", cut) == 0
+    assert _export(db, "line", cut) == 2  # not empty without --resume
+    docs = (cut / "documents.jsonl").read_text().splitlines()
+    (cut / "documents.jsonl").write_text(docs[0] + "\n" + docs[1][:20])  # crash mid-record
+    _save_scope(db, kb, "line", titles=["log"])  # the scope changes; the pinned plan does not
+    assert _export(db, "line", cut, "--resume") == 0
+    norm = lambda out, name: re.sub(r'"seconds": [0-9.]+', "", (out / name).read_text().replace(str(out), "OUT"))
+    for name in ("documents.jsonl", "sections.jsonl", "links.json"):
+        assert norm(cut, name) == norm(full, name)
+    assert sorted(p.name for p in (cut / "assets").iterdir()) == ["000001", "000002", "000003"]
+
+
+def test_export_match_saves_a_scope_when_none_exists(pump_kb, tmp_path, capsys):
+    db, _, _ = pump_kb
+    assert _export(db, "pumps", tmp_path / "nomatch") == 2
+    assert _export(db, "pumps", tmp_path / "m", "--match", "pump") == 0
+    assert facts.load_scope(db, "pumps")["documents"]
+
+
+def test_section_inventories_equal_one_document_at_a_time(pump_kb):
+    db, kb, corpus = pump_kb
+    uris = sorted(p.resolve().as_uri() for p in corpus.rglob("*.md")) + ["file:///nonexistent"]
+    bulk = _run(section_cursor.section_inventories(kb, uris))
+    for uri in uris:
+        assert bulk[uri] == _run(section_cursor.section_inventory(kb, uri))
 
 
 # ---------------------------------------------------------------- scan
@@ -490,3 +587,45 @@ def test_identifier_pattern_custom_prefixes_and_byte_offsets():
     assert [r["anchor"] for r in identifiers.mentions("see ABC12 and AB 7", prefixes=["AB", "ABC"])] == ["ABC12", "AB 7"]
     # An empty prefix list matches nothing
     assert identifiers.mentions("ITM-4100", prefixes=[]) == []
+
+
+def test_export_assets_visio_text_downloads_and_rendered_extraction(tmp_path, monkeypatch):
+    payload = {"http://bridge/original": b"vsdx", "http://bridge/preview": b"png?"}
+    monkeypatch.setattr(export, "visio_attachments", lambda row: [
+        {"kind": "original", "uri": "http://bridge/original", "size": 4},
+        {"kind": "preview", "uri": "http://bridge/preview", "size": 9},  # wrong size: must fail
+    ] if row["source_type"] == "visio" else [])
+    monkeypatch.setattr(export.sources, "fetch", lambda url, *a, **kw: payload[url])
+    sections = [
+        {"path": "D › Shapes", "status": "ok", "text": "Pump\nValve\n"},
+        {"path": "D › Connections", "status": "ok", "text": "Pump -> Valve\n"},
+        {"path": "D › AI-generated description", "status": "ok", "text": "A pump feeds a valve.\n"},
+        {"path": "D › Page 2", "status": "changed", "text": "stale"},
+    ]
+    record = {"title": "File:D.vsdx", "uri": "http://127.0.0.1/w/index.php?oldid=1", "source_type": "visio"}
+    export.write_assets(record, sections, tmp_path / "v")
+    assert set(record["visio_text_paths"]) == {"shapes", "connectors", "vision"}
+    assert Path(record["visio_text_paths"]["connectors"]).read_text() == "# D › Connections\n\nPump -> Valve\n"
+    assert "stale" not in Path(record["text_path"]).read_text()
+    original, preview = record["attachments"]
+    assert original["download_status"] == "saved" and Path(original["local_path"]).read_bytes() == b"vsdx"
+    assert preview["download_status"] == "failed" and not (tmp_path / "v" / "preview.png").exists()
+
+    def extract(uri, target):
+        if uri.endswith("gone"):
+            return "missing"
+        target.mkdir()
+        (target / "doc.md").write_text("![fig](media/f.png)")
+        return "ok"
+
+    monkeypatch.setattr(export.docx_pdf, "extract_assets", extract)
+    docx = {"title": "Spec", "uri": "docmem-docx://abc", "source_type": "sharepoint-docx"}
+    export.write_assets(docx, [], tmp_path / "d")
+    assert docx["rendered_assets"]["status"] == "saved" and "text_path" not in docx
+    gone = {"title": "Old", "uri": "docmem-docx://gone", "source_type": "sharepoint-docx"}
+    export.write_assets(gone, [], tmp_path / "g")
+    assert gone["rendered_assets"] == {"status": "missing"}
+    cov = export.coverage("s", [
+        {**r, "number": i, "status": "ok", "section_status": {}} for i, r in enumerate((record, docx, gone), 1)
+    ], [], False)
+    assert cov["assets"] == {"failed": 2, "saved": 2}
