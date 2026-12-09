@@ -648,6 +648,29 @@ def test_export_target_url_points_links_at_their_original_page():
     assert export.target_url(link("id", "CAB-123", wp)) is None
 
 
+def test_export_index_terms_split_merged_and_ontology_concepts():
+    class Graph:  # no catalog (no root): learned terms are empty
+        async def get_filtered_graph_data(self, filters, include_edges=False):
+            return [
+                {"id": "m1", "type": "DocConcept", "name": "Pump", "kind": "device", "aliases": '["pumps"]',
+                 "n_docs": 2},
+                {"id": "o1", "type": "DocConcept", "name": "Hydraulics", "scheme": "eng", "uri": "http://o/1",
+                 "level": 1, "definition": "Fluid power."},
+                {"id": "o2", "type": "DocConcept", "name": "Unused", "scheme": "eng", "uri": "http://o/2"},
+            ], []
+
+        def edges(self, rels=None, src=None, **kw):
+            assert rels == ["about_concept"]
+            return [(s, "o1", "about_concept", {"score": sc}) for s, sc in (("d1", 0.7), ("s1", 0.6), ("x", 0.9))
+                    if s in src]
+
+    terms = asyncio.run(export.index_terms(Graph(), {"d1": {"uri": "file:///a"}, "s1": {"section_id": "s1"}}))
+    assert terms["learned"] == []
+    assert terms["concepts"] == [{"name": "Pump", "kind": "device", "aliases": ["pumps"], "n_docs": 2}]
+    assert terms["ontology"] == [{"name": "Hydraulics", "scheme": "eng", "level": 1, "definition": "Fluid power.",
+                                  "items": [{"uri": "file:///a", "score": 0.7}, {"section_id": "s1", "score": 0.6}]}]
+
+
 def test_export_then_vault_passes_the_vault_check(pump_kb, tmp_path, capsys):
     from docmem import vault
     db, kb, _ = pump_kb
@@ -657,5 +680,12 @@ def test_export_then_vault_passes_the_vault_check(pump_kb, tmp_path, capsys):
     assert result["notes"] == 3
     note = (tmp_path / "vault" / "line" / "P40 Pump.md").read_text()
     assert "## Hydraulics" in note and "40 m3/h" in note and "source: file://" in note
+    # a section's indexed span holds its subsections; the note writes each part once
+    assert note.count("## Hydraulics") == 1 and note.count("40 m3/h") == 1, note
+    terms = json.loads((tmp_path / "export" / "terms.json").read_text())
+    assert set(terms) == {"id_prefixes", "learned", "concepts", "ontology"} and "REQ" in terms["id_prefixes"]
+    pages = sorted(p.name for p in (tmp_path / "vault" / "line" / "_index").iterdir())
+    assert pages == ["line identifiers.md", "line indexes.md"] and result["index_identifiers"] == 1
     check = vault.check_vault(tmp_path / "vault")
-    assert check["ok"] and check["front_matter_ok"] == 3
+    assert check["ok"], check["problems"]
+    assert check["front_matter_ok"] == 3 + len(pages) - 1  # the notes and every index page but the hub

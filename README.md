@@ -652,6 +652,23 @@ docmem vault --check ~/vaults/projects             # exit 1 on a broken link, he
 
 One note per document, named after its title (characters Obsidian cannot use in names become `-`; equal titles get ` (2)`). Each note has YAML front matter (`source` = the original URL, `indexed_uri`, `source_type`, `status`, `sections`, `doc_sha256`, tags `docmem/status/...` and `docmem/source/...`), an "Open original" link, every indexed section in source order, and a folded `Outgoing links` callout. Links become `[[scope/Note#Heading|text]]` when the destination is in the export (a heading that occurs twice gets its parent: `#Electrical#Wiring`), `[text](url)` when the link has a `target_url`, and stay plain text otherwise. The index stores each link's anchor text, not its position, so a link is placed on the section's own markdown link with that text, else on the first free occurrence of the text; links that cannot be placed are still in the callout. A section whose text could not be read is a warning callout with its status. The scope also gets `<scope> index.md` (documents by source type, with status and original) and `<scope> coverage.md`. `docmem vault` runs the check after writing.
 
+Assets the export saved are copied to `<scope>/_attachments/<Note>/`. A Visio note embeds its preview under the source callout and links the `.vsdx`. A rendered Word/PDF note links the PDF and embeds each figure where the extracted text references it (`![alt](document_figures/x.png)` becomes `![[scope/_attachments/Note/rendered/document_figures/x.png|alt]]`). A figure that was not exported stays as it was. The check also verifies every embed and every link to an attachment.
+
+Index pages go under `<scope>/_index/`, one page per kind of term, grouped by first letter. Each entry lists every section it occurs in, in export order, with the number of mentions (`--max-refs N` caps the list, default 200):
+
+| Page | Entries | Found by |
+|---|---|---|
+| Identifiers | controlled IDs (`REQ-12` and `REQ 12` are one entry) | the database's `id_prefixes` (saved in the export's `terms.json`) |
+| Concepts | concepts `docmem improve` merged across documents | name and other names, whole words, any case |
+| Ontology | SKOS concepts `docmem classify` linked documents and sections to | the stored classification, with its score (by meaning, not by the words) |
+| Learned terms | the catalog's learned aliases | whole words, any case |
+| Phrases | your own list: `docmem vault --terms FILE`, one per line, `Term = other name; other name` | whole words, any case |
+| Topics | every page the sections link to | the export's links; links to the target's note and its original |
+
+Terms are matched in the verified section text; link URLs and image paths are not searched. `<scope>/_index/<scope> indexes.md` lists the pages, and the scope's index note links to it. `--no-index` writes none.
+
+**Wiki images, galleries, infoboxes and tables.** The indexed text of a wiki article (wikiplain) leaves these out. `docmem export` reads them from the same revision's wikitext (no extra request: the export already reads that revision) and writes `assets/NNNNNN/media.json`: each image, gallery item and `{{multiple image}}` with its caption and section, each table as a markdown table (rowspans carried down, colspans repeated, value templates such as `{{convert}}` rendered), and the infobox as a field/value table. `--media-width PX` also downloads a PX-wide thumbnail of every file through the wiki's `Special:FilePath` (an SVG comes as PNG, a video as a still); without it nothing is downloaded. A thumbnail is optional, so a download is tried twice; after five refusals in a row (HTTP 429) the rest of that document's thumbnails are skipped, and a thumbnail over 3 MB (an animated GIF is the whole animation) is not kept. Those images are embedded from the wiki instead. Any `Retry-After` docmem honours is capped at 60 s. `docmem vault` puts them back in their sections: a saved thumbnail is embedded from `_attachments/<Note>/media/`, otherwise the wiki's own 640 px thumbnail is embedded by URL (Obsidian loads it when online). Each image is followed by its caption and a link to its file page, which names the author and licence; check those before reusing an image. The infobox is a folded callout under the source line. An item in a section the text skips (See also, References) goes to the nearest section the note has.
+
 ### Export a saved scope one document at a time
 
 ```bash

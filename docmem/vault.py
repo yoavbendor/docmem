@@ -9,21 +9,35 @@ an "Open original" link, every indexed section in source order (a section whose 
 is a warning callout with its status), and a folded list of all outgoing links. Links become
 [[<scope>/<Note>#Heading|text]] when the destination is in the export, [text](url) when it has a web
 URL, and stay plain text otherwise. The scope gets an index note and the coverage report.
+
+Assets the export saved are copied to <scope>/_attachments/<Note>/: a Visio preview is embedded under the
+source callout with a link to the .vsdx, and the figures of a rendered Word/PDF extraction are embedded
+where its text references them (with a link to the PDF). Index pages (identifiers, concepts, ontology,
+learned terms, your --terms phrases, link topics) go under <scope>/_index/: see docmem.vault_index.
 """
 
 import argparse
 import json
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import yaml
 
+from . import vault_index
+
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 LINK_UNSAFE = re.compile(r"[#|^\[\]]")
 MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
+MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(([^)\s]+)\)")
+WIKI_SPAN = re.compile(r"!?\[\[[^\]\n]*\]\]")
+ATTACHMENTS = "_attachments"
+RENDERED_FILES = ("document.pdf",)
+RENDERED_DIRS = ("document_figures",)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+HEADING_LINE = re.compile(r"^#{1,6}\s.*$", re.MULTILINE)
 SEP = " › "
 
 
@@ -44,7 +58,28 @@ def load_export(export_dir):
     coverage = json.loads((export_dir / "coverage.json").read_text(encoding="utf-8"))
     if coverage.get("check_only"):
         raise SystemExit("docmem vault: the export was made with --check-only and has no text")
+    for ss in sections.values():
+        own_text(ss)
     return plan["scope"], sorted(docs, key=lambda d: d["number"]), sections, links, coverage
+
+
+def own_text(sections):
+    """Cut each section's text where its first subsection starts, in place.
+
+    An indexed section spans its whole subtree (offset and length are bytes of the extracted text), so
+    the read-back text of "Program recovery" also holds "Command module redesign". The note writes
+    every section, so each keeps only the part before the next section that starts inside it."""
+    spans = sorted((s for s in sections if isinstance(s.get("offset"), int) and s.get("length")),
+                   key=lambda s: s["offset"])
+    for i, s in enumerate(spans):
+        nxt = spans[i + 1]["offset"] if i + 1 < len(spans) else None
+        if not s.get("text") or nxt is None or not s["offset"] < nxt < s["offset"] + s["length"]:
+            continue
+        data = s["text"].encode("utf-8")
+        cut = nxt - s["offset"]
+        if cut < len(data):
+            s["text"] = data[:cut].decode("utf-8", errors="ignore").rstrip() + "\n"
+    return sections
 
 
 def note_names(docs):
@@ -109,7 +144,10 @@ class Linker:
 
 def place_links(text, links, linker, stats):
     """Rewrite the links of one section in its text; returns the new text."""
-    taken = []
+    # never place a link inside an image reference or an existing wikilink
+    # nor on a heading line: a heading that becomes a link no longer matches links to it
+    taken = [m.span() for m in MD_IMAGE.finditer(text)] + [m.span() for m in WIKI_SPAN.finditer(text)] + \
+            [m.span() for m in HEADING_LINE.finditer(text)]
 
     def free(a, b):
         return all(b <= x or a >= y for x, y in taken)
@@ -168,6 +206,117 @@ def links_callout(links, linker):
     return f"> [!links]- Outgoing links ({len(lines)})\n" + "\n".join(lines)
 
 
+def copy_assets(doc, export_dir, root, scope_dir, note):
+    """Copy one document's saved assets into the vault; returns {name: vault link path} of what was copied."""
+    source = Path(export_dir) / "assets" / f"{int(doc.get('number', 0)):06d}"
+    target = root / ATTACHMENTS / note
+    copied = {}
+
+    def copy(src, rel):
+        dst = target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        copied[rel] = f"{scope_dir}/{ATTACHMENTS}/{note}/{rel}"
+
+    for item in doc.get("attachments") or []:
+        name = Path(item.get("local_path") or "").name
+        if item.get("download_status") == "saved" and name and (source / name).is_file():
+            copy(source / name, name)
+    rendered = source / "rendered"
+    if (doc.get("rendered_assets") or {}).get("status") == "saved" and rendered.is_dir():
+        for name in RENDERED_FILES:
+            if (rendered / name).is_file():
+                copy(rendered / name, f"rendered/{name}")
+        for folder in RENDERED_DIRS:
+            for f in sorted((rendered / folder).glob("*")) if (rendered / folder).is_dir() else ():
+                if f.is_file():
+                    copy(f, f"rendered/{folder}/{f.name}")
+    for f in sorted((source / "media").glob("*")) if (source / "media").is_dir() else ():
+        if f.is_file():  # wiki thumbnails (export --media-width)
+            copy(f, f"media/{f.name}")
+    return copied
+
+
+REMOTE_WIDTH = 640
+
+
+def load_media(doc, export_dir):
+    path = Path(export_dir) / "assets" / f"{int(doc.get('number', 0)):06d}" / "media.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"media": [], "tables": []}
+
+
+def _label(text):
+    return re.sub(r"\s+", " ", text).replace("|", "-").replace("[", "(").replace("]", ")").strip()
+
+
+def image_block(item, copied, stats):
+    """One wiki image: the saved thumbnail or the wiki's own thumbnail, its caption and its file page."""
+    caption = _label(item.get("caption", ""))
+    local = copied.get(item.get("local", ""))
+    if local:
+        embed = f"![[{local}|{caption}]]" if caption else f"![[{local}]]"
+        stats["media_local"] += 1
+    else:
+        embed = f"![{caption or item['file']}]({item['file_url']}&width={REMOTE_WIDTH})"
+        stats["media_remote"] += 1
+    note = " · ".join(x for x in (f"*{caption}*" if caption else "",
+                                  f"[{_label(item['file'])} ↗]({item['page_url']})") if x)
+    return f"{embed}\n{note}"
+
+
+def media_by_section(found, paths, copied, stats):
+    """({section path: [blocks]}, infobox callout) for one note; a path the note lacks (a skipped section)
+    goes to its nearest ancestor that it has, else to the first section."""
+    def home(path):
+        while path not in paths and SEP in path:
+            path = path.rsplit(SEP, 1)[0]
+        return path if path in paths else (paths[0] if paths else path)
+
+    out, infobox = defaultdict(list), []
+    for item in found.get("media", []):
+        if item["kind"] == "infobox":
+            infobox.append(image_block(item, copied, stats))
+        else:
+            out[home(item["section"])].append(image_block(item, copied, stats))
+    for table in found.get("tables", []):
+        stats["tables"] += 1
+        if table["kind"] == "infobox":
+            infobox.append(table["markdown"])
+        else:
+            out[home(table["section"])].append(table["markdown"])
+    label = next((t["caption"] for t in found.get("tables", []) if t["kind"] == "infobox"), "Infobox")
+    callout = ""
+    if infobox:
+        callout = f"> [!abstract]- {_label(label)}\n" + "\n>\n".join(
+            "\n".join("> " + line if line else ">" for line in block.splitlines()) for block in infobox)
+    return out, callout
+
+
+def asset_block(copied):
+    """Embeds and links for a document's own files, placed under the source callout."""
+    lines = []
+    if "preview.png" in copied:
+        lines.append(f"![[{copied['preview.png']}]]")
+    files = [(rel, path) for rel, path in copied.items()
+             if rel in ("original.vsdx", "rendered/document.pdf") or rel.startswith("attachment-")]  # not media/
+    if files:
+        lines.append("Files: " + " · ".join(f"[[{path}|{Path(rel).name}]]" for rel, path in files))
+    return "\n\n".join(lines)
+
+
+def embed_images(text, copied, stats):
+    """Turn ![alt](document_figures/x.png) of a rendered extraction into an embed of the copied file."""
+    def swap(m):
+        rel = "rendered/" + m.group(2).removeprefix("./")
+        if rel not in copied:
+            stats["images_missing"] += 1
+            return m.group(0)
+        stats["images_embedded"] += 1
+        alt = m.group(1).replace("|", "-").replace("]", ")").replace("[", "(")
+        return f"![[{copied[rel]}|{alt}]]" if alt else f"![[{copied[rel]}]]"
+    return MD_IMAGE.sub(swap, text)
+
+
 def front_matter(doc, sections, exported):
     sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
     data = {
@@ -185,7 +334,7 @@ def front_matter(doc, sections, exported):
     return "---\n" + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000) + "---"
 
 
-def write_vault(export_dir, vault_dir):
+def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200):
     scope, docs, sections, links, coverage = load_export(export_dir)
     scope_dir = safe_name(scope)
     root = Path(vault_dir) / scope_dir
@@ -206,18 +355,35 @@ def write_vault(export_dir, vault_dir):
         header = (f"> [!info] Source\n> [Open original ↗]({source}) · status `{doc['status']}`"
                   if source else f"> [!info] Source\n> No public original location · status `{doc['status']}`")
         blocks = [front_matter(doc, ss, coverage["generated_at"]), header]
+        copied = copy_assets(doc, export_dir, root, scope_dir, names[doc["uri"]])
+        stats["attachments"] += len(copied)
+        if asset_block(copied):
+            blocks.append(asset_block(copied))
+        media, infobox = media_by_section(load_media(doc, export_dir), [s["path"] for s in ss], copied, stats)
+        if infobox:
+            blocks.append(infobox)
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
+                body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
+            blocks += media.get(s["path"], [])
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
         if callout:
             blocks.append(callout)
         (root / f"{names[doc['uri']]}.md").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
         stats["notes"] += 1
+    index_counts = {}
+    if indexes:
+        terms_path = Path(export_dir) / "terms.json"
+        terms = json.loads(terms_path.read_text(encoding="utf-8")) if terms_path.exists() else {}
+        index_counts = vault_index.write_indexes(root, scope_dir, names, sections, links, linker, heading_subpath,
+                                                 terms, list(phrases), max_refs)
+        stats.update({f"index_{k.lower().replace(' ', '_')}": v for k, v in index_counts.items()})
     index = [f"# {scope}", "", f"Exported {coverage['generated_at']} · {len(docs)} documents · "
-             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]", ""]
+             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]"
+             + (f" · [[{scope_dir}/_index/{scope_dir} indexes|indexes]]" if index_counts else ""), ""]
     for kind in sorted({d["source_type"] for d in docs}):
         index += [f"## {kind}", "", "| Document | Status | Sections | Original |", "|---|---|---|---|"]
         for d in docs:
@@ -274,8 +440,9 @@ def check_vault(vault_dir):
         for m in WIKILINK.finditer(text):
             embed, raw = m.group(1) == "!", m.group(2).replace("\\", "")
             target, _, sub = raw.partition("#")
+            target = target or key  # [[#Heading]] is a heading of the same note
             counts["embeds" if embed else "links"] += 1
-            if embed and target in files:
+            if target in files and not target.endswith(".md"):
                 continue
             resolved = target if target in notes else None
             if resolved is None:
@@ -298,6 +465,9 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="check the vault in the only argument")
     parser.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    parser.add_argument("--terms", type=Path, help="phrases to index: one per line, `Term = other; other`")
+    parser.add_argument("--no-index", action="store_true", help="write no index pages")
+    parser.add_argument("--max-refs", type=int, default=200, help="sections listed per index entry (default 200)")
     args = parser.parse_args(argv)
     if args.check:
         if len(args.paths) != 1:
@@ -310,7 +480,8 @@ def main(argv=None):
     if len(args.paths) != 2:
         parser.error("give EXPORT_DIR and VAULT_DIR")
     try:
-        result = write_vault(*args.paths)
+        phrases = vault_index.read_terms_file(args.terms) if args.terms else []
+        result = write_vault(*args.paths, phrases=phrases, indexes=not args.no_index, max_refs=args.max_refs)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(f"{type(exc).__name__}: {exc}")
     except SystemExit as exc:

@@ -10,8 +10,11 @@ OUT_DIR receives:
     sections.jsonl    one record per indexed section, with its verified text and read status
     links.json        direct source links, with fragment-to-heading resolution (links.tsv: flat view)
     coverage.json     counts of documents, sections, links and assets by status (coverage.md: readable)
+    terms.json        the database's index terms: ID prefixes, learned aliases, merged concepts (docmem vault
+                      matches them in the exported text) and ontology classifications of the exported items
     assets/NNNNNN/    text.md, Visio shapes/connectors/vision text, original.vsdx, preview.png,
-                      rendered/ (cached Word/PDF extraction with its images)
+                      rendered/ (cached Word/PDF extraction with its images), media.json (a wiki article's
+                      images, galleries, infoboxes and tables by section; media/ thumbnails with --media-width)
 
 Each worker reads one document: the source is fetched once (docmem caches the extracted text per
 revision) and every section is a slice of it, checked against its indexed hash. --check-only reads and
@@ -26,13 +29,13 @@ import re
 import shutil
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import docx_pdf, facts, linked_documents, mediawiki, sources, store
+from . import docx_pdf, facts, linked_documents, mediawiki, sources, store, wiki_media
 from .document_cursor import PRIORITY, original_uri, source_type, visio_attachments
 from .section_cursor import read_section, section_inventories
 
@@ -80,10 +83,11 @@ def _download(url, path, size):
     return "saved", None
 
 
-def write_assets(record, sections, directory):
+def write_assets(record, sections, directory, media_width=0):
     """Text, Visio section text, Visio files and the rendered Word/PDF extraction of one document."""
     directory.mkdir(parents=True, mode=0o700)
-    texts = [s["text"] for s in sections if s["status"] == "ok" and s.get("text")]
+    from .vault import own_text  # a section's text holds its subsections: write each part once
+    texts = [s["text"] for s in own_text([dict(s) for s in sections]) if s["status"] == "ok" and s.get("text")]
     if texts:
         path = directory / "text.md"
         path.write_text("\n\n".join(t.rstrip() for t in texts) + "\n", encoding="utf-8")
@@ -111,9 +115,79 @@ def write_assets(record, sections, directory):
             status = f"failed: {exc}"
         record["rendered_assets"] = {"status": "saved" if status == "ok" else status,
                                      **({"local_path": str(path)} if status == "ok" else {})}
+    if any(str(s.get("extractor", "")).startswith("wikiplain/") for s in sections):
+        write_wiki_media(record, sections, directory, media_width)
 
 
-def export_document(number, row, inventory, out, check_only):
+MEDIA_TRIES = 2  # a thumbnail is optional: the vault links the wiki's own when none was saved
+MEDIA_GIVE_UP = 5  # downloads refused in a row before the rest of a document's thumbnails are skipped
+MEDIA_MAX_BYTES = 3 * 1024 * 1024
+IMAGE_MAGIC = ((b"\x89PNG", "png"), (b"\xff\xd8", "jpg"), (b"GIF8", "gif"))
+
+
+def _image_ext(data):
+    for magic, ext in IMAGE_MAGIC:
+        if data.startswith(magic):
+            return ext
+    return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+def wiki_index(uri):
+    """The index.php of a wiki revision URI (None for other sources)."""
+    m = mediawiki.INDEX_URI.match(uri)
+    return m.group("index") if m else None
+
+
+def write_wiki_media(record, sections, directory, width=0):
+    """media.json: the images, galleries, infoboxes and tables of a wiki article, by section (wiki_media), from
+    the revision the index holds. With width, each image's thumbnail is saved under media/."""
+    sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
+    index = wiki_index(record["uri"])
+    try:
+        text, status = sources.revision_wikitext(record["uri"], sha)
+    except (OSError, ValueError, sources.SourceUnavailable) as exc:
+        text, status = None, f"failed: {type(exc).__name__}"
+    if status != "ok" or index is None:
+        record["wiki_media"] = {"status": status if status != "ok" else "unsupported"}
+        return
+    found = wiki_media.extract(record["title"], text)
+    saved, failed, local, failures_in_a_row = 0, 0, {}, 0
+    for item in found["media"]:
+        name = item["file"]
+        item["file_url"] = wiki_media.file_url(index, name)
+        item["page_url"] = wiki_media.page_url(index, name)
+        if width and name not in local and failures_in_a_row >= MEDIA_GIVE_UP:
+            local[name] = None
+            item["error"] = "skipped: the wiki refused the previous downloads"
+            failed += 1
+        elif width and name not in local:
+            local[name] = None
+            try:
+                data = sources.fetch(wiki_media.file_url(index, name, width), tries=MEDIA_TRIES)
+            except Exception as exc:  # network errors of any kind are reported, not raised
+                data, item["error"] = None, f"{type(exc).__name__}: {exc}"[:200]
+            ext = _image_ext(data or b"")
+            if ext and len(data) > MEDIA_MAX_BYTES:  # an animated GIF's thumbnail is the whole animation
+                ext, item["error"] = None, f"thumbnail is {len(data) // 1024} KB, over {MEDIA_MAX_BYTES // 1024} KB"
+            failures_in_a_row = 0 if ext or (data and "error" in item) else failures_in_a_row + 1
+            if ext:
+                stem = re.sub(r"[^\w.-]+", "_", name.rsplit(".", 1)[0])[:80].strip("_") or "file"
+                path = directory / "media" / f"{len(local):03d}-{stem}.{ext}"
+                path.parent.mkdir(exist_ok=True, mode=0o700)
+                path.write_bytes(data)
+                local[name] = f"media/{path.name}"
+                saved += 1
+            else:
+                failed += 1
+        if local.get(name):
+            item["local"] = local[name]
+    (directory / "media.json").write_text(json.dumps(found, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    record["wiki_media"] = {"status": "ok", "media": len(found["media"]), "tables": len(found["tables"]),
+                            "files": len({m["file"] for m in found["media"]}),
+                            **({"thumbnails_saved": saved, "thumbnails_failed": failed} if width else {})}
+
+
+def export_document(number, row, inventory, out, check_only, media_width=0):
     started = time.perf_counter()
     inventory_status, rows = inventory
     sections = [read_section(r, 0) for r in rows]
@@ -122,7 +196,7 @@ def export_document(number, row, inventory, out, check_only):
               "sections": len(sections), "section_status": dict(sorted(counts.items())),
               "chars": sum(len(s["text"]) for s in sections)}
     if not check_only:
-        write_assets(record, sections, out / "assets" / f"{number:06d}")
+        write_assets(record, sections, out / "assets" / f"{number:06d}", media_width)
     if check_only:
         sections = [{k: v for k, v in s.items() if k != "text"} | {"chars": len(s["text"])} for s in sections]
     record["seconds"] = round(time.perf_counter() - started, 3)
@@ -195,6 +269,13 @@ def coverage(scope_name, documents, links, check_only):
             assets[a["download_status"]] += 1
         if "rendered_assets" in d:
             assets["saved" if d["rendered_assets"]["status"] == "saved" else "failed"] += 1
+    media = Counter()
+    for d in documents:
+        wm = d.get("wiki_media")
+        if wm:
+            media[f"documents_{wm['status'].split(':')[0]}"] += 1
+            for k in ("media", "tables", "files", "thumbnails_saved", "thumbnails_failed"):
+                media[k] += wm.get(k, 0)
     problems = [{"number": d["number"], "title": d["title"], "uri": d["uri"], "source_type": d["source_type"],
                  "status": d["status"], "section_status": d["section_status"]}
                 for d in documents if d["status"] != "ok"]
@@ -211,6 +292,7 @@ def coverage(scope_name, documents, links, check_only):
                   "destinations": dict(sorted(destinations.items())),
                   "fragments": dict(sorted(fragments.items()))},
         "assets": dict(sorted(assets.items())),
+        "wiki_media": dict(sorted(media.items())),
         "problems": problems,
     }
 
@@ -233,6 +315,8 @@ def coverage_markdown(cov, limit=50):
             "", f"## Links: {links['total']}", "", "| destination | count |", "|---|---|", table(links["destinations"]),
             "", "| heading fragment | count |", "|---|---|", table(links["fragments"]),
             "", "## Assets", "", "| status | count |", "|---|---|", table(cov["assets"]), "",
+            "## Wiki media (images, galleries, infoboxes, tables)", "", "| item | count |", "|---|---|",
+            table(cov.get("wiki_media", {})), "",
             f"## Documents not fully ok: {len(cov['problems'])}", ""]
     for p in cov["problems"][:limit]:
         detail = ", ".join(f"{k} {v}" for k, v in p["section_status"].items()) or "no sections"
@@ -274,7 +358,8 @@ async def resolve_scope(graph, db, name, match):
     return data
 
 
-def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=False, resume=False, progress=True):
+def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=False, resume=False, progress=True,
+           media_width=0):
     docs_path, sections_path, plan_path = out / "documents.jsonl", out / "sections.jsonl", out / "plan.json"
     done = []
     if resume:
@@ -314,7 +399,7 @@ def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=Fals
             sections_path.open("a", encoding="utf-8") as sections_file, \
             ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = pool.map(lambda item: export_document(item[0], item[1], inventories[item[1]["uri"]], out,
-                                                        check_only), todo)
+                                                        check_only, media_width), todo)
         for record, sections in results:
             for section in sections:
                 sections_file.write(json.dumps(section, ensure_ascii=False) + "\n")
@@ -332,11 +417,58 @@ def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=Fals
         link["target_url"] = target_url(link)
     (out / "links.json").write_text(json.dumps(links, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "links.tsv").write_text(links_tsv(links["links"]), encoding="utf-8")
+    items = {str(r["doc_id"]): {"uri": r["uri"]} for r in rows if r.get("doc_id")}
+    for line in sections_path.read_text(encoding="utf-8").splitlines():
+        sid = json.loads(line).get("section_id")
+        if sid:
+            items[str(sid)] = {"section_id": sid}
+    (out / "terms.json").write_text(json.dumps(asyncio.run(index_terms(graph, items)), ensure_ascii=False,
+                                               indent=1) + "\n", encoding="utf-8")
     cov = coverage(scope_name, done, links["links"], check_only)
     cov["seconds"] = round(time.perf_counter() - started, 3)
     (out / "coverage.json").write_text(json.dumps(cov, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "coverage.md").write_text(coverage_markdown(cov), encoding="utf-8")
     return cov
+
+
+async def index_terms(graph, items=None):
+    """The terms the database already indexes by: controlled-ID prefixes, learned aliases (catalog),
+    concepts that `docmem improve` merged across documents (with their other names) and the ontology
+    concepts `docmem classify` linked the exported documents and sections to (with the scores).
+
+    items: {node id: {"uri": ...} or {"section_id": ...}} of the exported documents and sections."""
+    from . import catalog, improve, ontology
+    try:
+        learned = sorted(catalog.active_terms(graph.root, graph).values(), key=str.casefold)
+    except (AttributeError, OSError):  # a graph without a catalog
+        learned = []
+    try:
+        rows = await improve.load(graph, "DocConcept")
+    except Exception:  # no concept nodes at all
+        rows = []
+    concepts, by_id = [], {}
+    for r in rows:
+        if ontology._is_skos_concept(r):
+            by_id[str(r.get("id"))] = r
+            continue
+        try:
+            aliases = json.loads(r.get("aliases") or "[]")
+        except ValueError:
+            aliases = []
+        if r.get("name"):
+            concepts.append({"name": r["name"], "kind": r.get("kind", ""), "aliases": aliases,
+                             "n_docs": r.get("n_docs", 0)})
+    concepts.sort(key=lambda c: c["name"].casefold())
+    classified = defaultdict(list)
+    if items and by_id:
+        for src, dst, _, props in graph.edges(rels=[ontology.ABOUT], src=list(items)):
+            if str(dst) in by_id and str(src) in items:
+                classified[str(dst)].append({**items[str(src)], "score": props.get("score")})
+    onto = [{"name": by_id[c]["name"], "scheme": by_id[c].get("scheme", ""), "level": by_id[c].get("level"),
+             "definition": by_id[c].get("definition", ""), "items": its}
+            for c, its in classified.items()]
+    onto.sort(key=lambda c: (c["scheme"], c["name"].casefold()))
+    return {"id_prefixes": store.id_prefixes(), "learned": learned, "concepts": concepts, "ontology": onto}
 
 
 def main(argv=None):
@@ -353,6 +485,8 @@ def main(argv=None):
     parser.add_argument("--min-sections-ok", type=float, metavar="PCT",
                         help="exit 3 below this share of ok sections (of sections with text)")
     parser.add_argument("--quiet", action="store_true", help="no per-document progress on stderr")
+    parser.add_argument("--media-width", type=int, default=0, metavar="PX",
+                        help="save a PX-wide thumbnail of every wiki image (default 0: list images and link them)")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be at least 1")
@@ -361,7 +495,8 @@ def main(argv=None):
         sources.enable_disk_cache(args.db)
         sources.begin_query()
         cov = export(store.kb_(), args.db, args.scope, args.out, match=args.match, workers=args.workers,
-                     check_only=args.check_only, resume=args.resume, progress=not args.quiet)
+                     check_only=args.check_only, resume=args.resume, progress=not args.quiet,
+                     media_width=args.media_width)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     except SystemExit as exc:

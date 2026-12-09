@@ -127,12 +127,18 @@ def user_agent() -> str:
     return os.environ.get("DOCMEM_USER_AGENT") or USER_AGENT
 
 
-def fetch(url: str, headers: dict | None = None, data: bytes | None = None, opener=None) -> bytes | None:
-    """The body of url (a POST of ``data`` when given), or None on 404. 429 and 503 wait Retry-After (or 1, 2,
-    4, 8 s), up to TRIES attempts; loopback bridge 502s and connection errors are retried the same way. ``opener`` (an
-    urllib OpenerDirector, for a session's cookies) replaces the default one."""
+MAX_RETRY_AFTER = 60  # seconds: a longer Retry-After is waited for this long, then tried again
+
+
+def fetch(url: str, headers: dict | None = None, data: bytes | None = None, opener=None,
+          tries: int | None = None) -> bytes | None:
+    """The body of url (a POST of ``data`` when given), or None on 404. 429 and 503 wait Retry-After (at most
+    MAX_RETRY_AFTER s; or 1, 2, 4, 8 s), up to ``tries`` (default TRIES) attempts; loopback bridge 502s and
+    connection errors are retried the same way. ``opener`` (an urllib OpenerDirector, for a session's cookies)
+    replaces the default one."""
     context = tls_context()
-    for attempt in range(TRIES):
+    attempts = tries or TRIES
+    for attempt in range(attempts):
         req = urllib.request.Request(url, data=data, headers={"User-Agent": user_agent(), **(headers or {})})
         try:
             with (opener.open(req, timeout=120) if opener else
@@ -142,23 +148,52 @@ def fetch(url: str, headers: dict | None = None, data: bytes | None = None, open
             if e.code == 404:
                 return None
             bridge_502 = e.code == 502 and urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
-            if (e.code not in (429, 503) and not bridge_502) or attempt == TRIES - 1:
+            if (e.code not in (429, 503) and not bridge_502) or attempt == attempts - 1:
                 raise
             retry_after = e.headers.get("Retry-After", "")
-            delay = float(retry_after) if retry_after.isdigit() else 2**attempt
+            delay = min(float(retry_after), MAX_RETRY_AFTER) if retry_after.isdigit() else 2**attempt
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == TRIES - 1:
+            if attempt == attempts - 1:
                 raise
             delay = 2**attempt
         time.sleep(delay)
     raise AssertionError("unreachable")
 
 
+@lru_cache(maxsize=32)
+def _wikipedia_raw(oldid: int) -> bytes | None:
+    """One English Wikipedia revision's wikitext (action=raw), fetched once per process."""
+    return fetch(f"https://en.wikipedia.org/w/index.php?oldid={oldid}&action=raw")
+
+
+def revision_wikitext(uri: str, doc_sha256: str | None = None):
+    """(wikitext or None, status) of a wiki revision URI: English Wikipedia, or another MediaWiki read through the
+    api.php beside its index.php. Local bridges (SharePoint pages) are "unsupported": their text is not wikitext."""
+    from urllib.parse import urlsplit
+
+    from . import mediawiki
+
+    m = WIKI_OLDID.match(uri)
+    w = None if m else mediawiki.INDEX_URI.match(uri)
+    if m:
+        raw = _wikipedia_raw(int(m.group(1)))
+    elif w and urlsplit(uri).hostname not in ("127.0.0.1", "localhost", "::1"):
+        text = _mediawiki_site(w.group("index")[: -len("index.php")] + "api.php").revision_text(int(w.group("revid")))
+        raw = text.encode("utf-8") if text is not None else None
+    else:
+        return None, "unsupported"
+    if raw is None:
+        return None, "missing"
+    if doc_sha256 is not None and hashlib.sha256(raw).hexdigest() != doc_sha256:
+        return None, "changed"
+    return raw.decode("utf-8"), "ok"
+
+
 @lru_cache(maxsize=128)
 def _markdown(oldid: int, title: str, doc_sha256: str | None, extractor: str):
     """(markdown bytes or None, status) for one revision: action=raw is byte-identical to the dump's text
     (checked on sampled articles), so a hash mismatch means the revision changed, not a format difference."""
-    raw = fetch(f"https://en.wikipedia.org/w/index.php?oldid={oldid}&action=raw")
+    raw = _wikipedia_raw(oldid)
     if raw is None:
         return None, "missing"
     if doc_sha256 is not None and hashlib.sha256(raw).hexdigest() != doc_sha256:

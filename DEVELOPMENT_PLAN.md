@@ -86,9 +86,24 @@ Implemented initial candidate assertion, evidence, feedback and bidirectional tr
 
 ## Markdown wiki (Obsidian) export
 
-Done: A `docmem export` (one pass, coverage report, `target_url`), B `docmem vault` + `--check`.
-Next: C assets in notes (Visio preview and original, Word/PDF images from `rendered/`), D index pages
-(identifiers, concepts, learned aliases, chosen phrases -> every note and section), incremental re-export.
+Done: A `docmem export` (one pass, coverage report, `target_url`), B `docmem vault` + `--check`,
+C assets in notes (Visio preview and original, Word/PDF figures from `rendered/` embedded in place).
+Not yet tried on a real Visio/SharePoint export (needs the gated network). D index pages (identifiers,
+improve concepts, ontology classifications, learned aliases, chosen phrases, link topics -> every
+section). Apollo: 15 identifiers (AS-201 ... AS-512), 26 ontology concepts over 930 classifications,
+1,683 topics; the vault is written in 0.7 s.
+
+Fixed while building D: an indexed section spans its subtree, so B wrote nested text two or three times
+(Apollo 1: 155 KB -> 78 KB); each section now keeps only the text before its first subsection (the
+export's `text.md` too). Links are no longer placed on heading lines (a linked heading broke every link
+to it; the duplicated copy had hidden that).
+
+Wiki media: `docmem export` writes each wiki article's images, galleries, infobox and tables by section
+(media.json, from the revision it already reads), `--media-width` saves thumbnails, the vault places them.
+Apollo, 15 articles: 380 media items (377 files), 23 tables (14 infoboxes); --media-width 320: 300
+thumbnails saved (13 MB), 73 refused with 429 from this cloud IP and 3 skipped after five refusals in a
+row (embedded from the wiki instead), 1 animated GIF over 3 MB not kept; 3 min 15 s with 2 workers.
+A first run hung on an uncapped Retry-After; it is now capped at 60 s. Next: incremental re-export.
 
 Found by exporting the Apollo Wikipedia corpus (15 articles, 344 sections, 2,943 links; all read ok):
 
