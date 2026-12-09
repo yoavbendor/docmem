@@ -667,6 +667,8 @@ Index pages go under `<scope>/_index/`, one page per kind of term, grouped by fi
 
 Terms are matched in the verified section text; link URLs and image paths are not searched. `<scope>/_index/<scope> indexes.md` lists the pages, and the scope's index note links to it. `--no-index` writes none.
 
+**Wiki images, galleries, infoboxes and tables.** The indexed text of a wiki article (wikiplain) leaves these out. `docmem export` reads them from the same revision's wikitext (no extra request: the export already reads that revision) and writes `assets/NNNNNN/media.json`: each image, gallery item and `{{multiple image}}` with its caption and section, each table as a markdown table (rowspans carried down, colspans repeated, value templates such as `{{convert}}` rendered), and the infobox as a field/value table. `--media-width PX` also downloads a PX-wide thumbnail of every file through the wiki's `Special:FilePath` (an SVG comes as PNG, a video as a still); without it nothing is downloaded. `docmem vault` puts them back in their sections: a saved thumbnail is embedded from `_attachments/<Note>/media/`, otherwise the wiki's own 640 px thumbnail is embedded by URL (Obsidian loads it when online). Each image is followed by its caption and a link to its file page, which names the author and licence; check those before reusing an image. The infobox is a folded callout under the source line. An item in a section the text skips (See also, References) goes to the nearest section the note has.
+
 ### Export a saved scope one document at a time
 
 ```bash

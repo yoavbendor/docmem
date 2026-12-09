@@ -13,7 +13,8 @@ OUT_DIR receives:
     terms.json        the database's index terms: ID prefixes, learned aliases, merged concepts (docmem vault
                       matches them in the exported text) and ontology classifications of the exported items
     assets/NNNNNN/    text.md, Visio shapes/connectors/vision text, original.vsdx, preview.png,
-                      rendered/ (cached Word/PDF extraction with its images)
+                      rendered/ (cached Word/PDF extraction with its images), media.json (a wiki article's
+                      images, galleries, infoboxes and tables by section; media/ thumbnails with --media-width)
 
 Each worker reads one document: the source is fetched once (docmem caches the extracted text per
 revision) and every section is a slice of it, checked against its indexed hash. --check-only reads and
@@ -34,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import docx_pdf, facts, linked_documents, mediawiki, sources, store
+from . import docx_pdf, facts, linked_documents, mediawiki, sources, store, wiki_media
 from .document_cursor import PRIORITY, original_uri, source_type, visio_attachments
 from .section_cursor import read_section, section_inventories
 
@@ -82,7 +83,7 @@ def _download(url, path, size):
     return "saved", None
 
 
-def write_assets(record, sections, directory):
+def write_assets(record, sections, directory, media_width=0):
     """Text, Visio section text, Visio files and the rendered Word/PDF extraction of one document."""
     directory.mkdir(parents=True, mode=0o700)
     from .vault import own_text  # a section's text holds its subsections: write each part once
@@ -114,9 +115,69 @@ def write_assets(record, sections, directory):
             status = f"failed: {exc}"
         record["rendered_assets"] = {"status": "saved" if status == "ok" else status,
                                      **({"local_path": str(path)} if status == "ok" else {})}
+    if any(str(s.get("extractor", "")).startswith("wikiplain/") for s in sections):
+        write_wiki_media(record, sections, directory, media_width)
 
 
-def export_document(number, row, inventory, out, check_only):
+IMAGE_MAGIC = ((b"\x89PNG", "png"), (b"\xff\xd8", "jpg"), (b"GIF8", "gif"))
+
+
+def _image_ext(data):
+    for magic, ext in IMAGE_MAGIC:
+        if data.startswith(magic):
+            return ext
+    return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+def wiki_index(uri):
+    """The index.php of a wiki revision URI (None for other sources)."""
+    m = mediawiki.INDEX_URI.match(uri)
+    return m.group("index") if m else None
+
+
+def write_wiki_media(record, sections, directory, width=0):
+    """media.json: the images, galleries, infoboxes and tables of a wiki article, by section (wiki_media), from
+    the revision the index holds. With width, each image's thumbnail is saved under media/."""
+    sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
+    index = wiki_index(record["uri"])
+    try:
+        text, status = sources.revision_wikitext(record["uri"], sha)
+    except (OSError, ValueError, sources.SourceUnavailable) as exc:
+        text, status = None, f"failed: {type(exc).__name__}"
+    if status != "ok" or index is None:
+        record["wiki_media"] = {"status": status if status != "ok" else "unsupported"}
+        return
+    found = wiki_media.extract(record["title"], text)
+    saved, failed, local = 0, 0, {}
+    for item in found["media"]:
+        name = item["file"]
+        item["file_url"] = wiki_media.file_url(index, name)
+        item["page_url"] = wiki_media.page_url(index, name)
+        if width and name not in local:
+            local[name] = None
+            try:
+                data = sources.fetch(wiki_media.file_url(index, name, width))
+            except Exception as exc:  # network errors of any kind are reported, not raised
+                data, item["error"] = None, f"{type(exc).__name__}: {exc}"[:200]
+            ext = _image_ext(data or b"")
+            if ext:
+                stem = re.sub(r"[^\w.-]+", "_", name.rsplit(".", 1)[0])[:80].strip("_") or "file"
+                path = directory / "media" / f"{len(local):03d}-{stem}.{ext}"
+                path.parent.mkdir(exist_ok=True, mode=0o700)
+                path.write_bytes(data)
+                local[name] = f"media/{path.name}"
+                saved += 1
+            else:
+                failed += 1
+        if local.get(name):
+            item["local"] = local[name]
+    (directory / "media.json").write_text(json.dumps(found, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    record["wiki_media"] = {"status": "ok", "media": len(found["media"]), "tables": len(found["tables"]),
+                            "files": len({m["file"] for m in found["media"]}),
+                            **({"thumbnails_saved": saved, "thumbnails_failed": failed} if width else {})}
+
+
+def export_document(number, row, inventory, out, check_only, media_width=0):
     started = time.perf_counter()
     inventory_status, rows = inventory
     sections = [read_section(r, 0) for r in rows]
@@ -125,7 +186,7 @@ def export_document(number, row, inventory, out, check_only):
               "sections": len(sections), "section_status": dict(sorted(counts.items())),
               "chars": sum(len(s["text"]) for s in sections)}
     if not check_only:
-        write_assets(record, sections, out / "assets" / f"{number:06d}")
+        write_assets(record, sections, out / "assets" / f"{number:06d}", media_width)
     if check_only:
         sections = [{k: v for k, v in s.items() if k != "text"} | {"chars": len(s["text"])} for s in sections]
     record["seconds"] = round(time.perf_counter() - started, 3)
@@ -198,6 +259,13 @@ def coverage(scope_name, documents, links, check_only):
             assets[a["download_status"]] += 1
         if "rendered_assets" in d:
             assets["saved" if d["rendered_assets"]["status"] == "saved" else "failed"] += 1
+    media = Counter()
+    for d in documents:
+        wm = d.get("wiki_media")
+        if wm:
+            media[f"documents_{wm['status'].split(':')[0]}"] += 1
+            for k in ("media", "tables", "files", "thumbnails_saved", "thumbnails_failed"):
+                media[k] += wm.get(k, 0)
     problems = [{"number": d["number"], "title": d["title"], "uri": d["uri"], "source_type": d["source_type"],
                  "status": d["status"], "section_status": d["section_status"]}
                 for d in documents if d["status"] != "ok"]
@@ -214,6 +282,7 @@ def coverage(scope_name, documents, links, check_only):
                   "destinations": dict(sorted(destinations.items())),
                   "fragments": dict(sorted(fragments.items()))},
         "assets": dict(sorted(assets.items())),
+        "wiki_media": dict(sorted(media.items())),
         "problems": problems,
     }
 
@@ -236,6 +305,8 @@ def coverage_markdown(cov, limit=50):
             "", f"## Links: {links['total']}", "", "| destination | count |", "|---|---|", table(links["destinations"]),
             "", "| heading fragment | count |", "|---|---|", table(links["fragments"]),
             "", "## Assets", "", "| status | count |", "|---|---|", table(cov["assets"]), "",
+            "## Wiki media (images, galleries, infoboxes, tables)", "", "| item | count |", "|---|---|",
+            table(cov.get("wiki_media", {})), "",
             f"## Documents not fully ok: {len(cov['problems'])}", ""]
     for p in cov["problems"][:limit]:
         detail = ", ".join(f"{k} {v}" for k, v in p["section_status"].items()) or "no sections"
@@ -277,7 +348,8 @@ async def resolve_scope(graph, db, name, match):
     return data
 
 
-def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=False, resume=False, progress=True):
+def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=False, resume=False, progress=True,
+           media_width=0):
     docs_path, sections_path, plan_path = out / "documents.jsonl", out / "sections.jsonl", out / "plan.json"
     done = []
     if resume:
@@ -317,7 +389,7 @@ def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=Fals
             sections_path.open("a", encoding="utf-8") as sections_file, \
             ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = pool.map(lambda item: export_document(item[0], item[1], inventories[item[1]["uri"]], out,
-                                                        check_only), todo)
+                                                        check_only, media_width), todo)
         for record, sections in results:
             for section in sections:
                 sections_file.write(json.dumps(section, ensure_ascii=False) + "\n")
@@ -403,6 +475,8 @@ def main(argv=None):
     parser.add_argument("--min-sections-ok", type=float, metavar="PCT",
                         help="exit 3 below this share of ok sections (of sections with text)")
     parser.add_argument("--quiet", action="store_true", help="no per-document progress on stderr")
+    parser.add_argument("--media-width", type=int, default=0, metavar="PX",
+                        help="save a PX-wide thumbnail of every wiki image (default 0: list images and link them)")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be at least 1")
@@ -411,7 +485,8 @@ def main(argv=None):
         sources.enable_disk_cache(args.db)
         sources.begin_query()
         cov = export(store.kb_(), args.db, args.scope, args.out, match=args.match, workers=args.workers,
-                     check_only=args.check_only, resume=args.resume, progress=not args.quiet)
+                     check_only=args.check_only, resume=args.resume, progress=not args.quiet,
+                     media_width=args.media_width)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     except SystemExit as exc:

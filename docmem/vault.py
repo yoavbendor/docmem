@@ -231,7 +231,65 @@ def copy_assets(doc, export_dir, root, scope_dir, note):
             for f in sorted((rendered / folder).glob("*")) if (rendered / folder).is_dir() else ():
                 if f.is_file():
                     copy(f, f"rendered/{folder}/{f.name}")
+    for f in sorted((source / "media").glob("*")) if (source / "media").is_dir() else ():
+        if f.is_file():  # wiki thumbnails (export --media-width)
+            copy(f, f"media/{f.name}")
     return copied
+
+
+REMOTE_WIDTH = 640
+
+
+def load_media(doc, export_dir):
+    path = Path(export_dir) / "assets" / f"{int(doc.get('number', 0)):06d}" / "media.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"media": [], "tables": []}
+
+
+def _label(text):
+    return re.sub(r"\s+", " ", text).replace("|", "-").replace("[", "(").replace("]", ")").strip()
+
+
+def image_block(item, copied, stats):
+    """One wiki image: the saved thumbnail or the wiki's own thumbnail, its caption and its file page."""
+    caption = _label(item.get("caption", ""))
+    local = copied.get(item.get("local", ""))
+    if local:
+        embed = f"![[{local}|{caption}]]" if caption else f"![[{local}]]"
+        stats["media_local"] += 1
+    else:
+        embed = f"![{caption or item['file']}]({item['file_url']}&width={REMOTE_WIDTH})"
+        stats["media_remote"] += 1
+    note = " · ".join(x for x in (f"*{caption}*" if caption else "",
+                                  f"[{_label(item['file'])} ↗]({item['page_url']})") if x)
+    return f"{embed}\n{note}"
+
+
+def media_by_section(found, paths, copied, stats):
+    """({section path: [blocks]}, infobox callout) for one note; a path the note lacks (a skipped section)
+    goes to its nearest ancestor that it has, else to the first section."""
+    def home(path):
+        while path not in paths and SEP in path:
+            path = path.rsplit(SEP, 1)[0]
+        return path if path in paths else (paths[0] if paths else path)
+
+    out, infobox = defaultdict(list), []
+    for item in found.get("media", []):
+        if item["kind"] == "infobox":
+            infobox.append(image_block(item, copied, stats))
+        else:
+            out[home(item["section"])].append(image_block(item, copied, stats))
+    for table in found.get("tables", []):
+        stats["tables"] += 1
+        if table["kind"] == "infobox":
+            infobox.append(table["markdown"])
+        else:
+            out[home(table["section"])].append(table["markdown"])
+    label = next((t["caption"] for t in found.get("tables", []) if t["kind"] == "infobox"), "Infobox")
+    callout = ""
+    if infobox:
+        callout = f"> [!abstract]- {_label(label)}\n" + "\n>\n".join(
+            "\n".join("> " + line if line else ">" for line in block.splitlines()) for block in infobox)
+    return out, callout
 
 
 def asset_block(copied):
@@ -240,7 +298,7 @@ def asset_block(copied):
     if "preview.png" in copied:
         lines.append(f"![[{copied['preview.png']}]]")
     files = [(rel, path) for rel, path in copied.items()
-             if rel in ("original.vsdx", "rendered/document.pdf") or rel.startswith("attachment-")]
+             if rel in ("original.vsdx", "rendered/document.pdf") or rel.startswith("attachment-")]  # not media/
     if files:
         lines.append("Files: " + " · ".join(f"[[{path}|{Path(rel).name}]]" for rel, path in files))
     return "\n\n".join(lines)
@@ -301,12 +359,16 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         stats["attachments"] += len(copied)
         if asset_block(copied):
             blocks.append(asset_block(copied))
+        media, infobox = media_by_section(load_media(doc, export_dir), [s["path"] for s in ss], copied, stats)
+        if infobox:
+            blocks.append(infobox)
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
                 body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
+            blocks += media.get(s["path"], [])
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
         if callout:
             blocks.append(callout)

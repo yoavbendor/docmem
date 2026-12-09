@@ -154,11 +154,40 @@ def fetch(url: str, headers: dict | None = None, data: bytes | None = None, open
     raise AssertionError("unreachable")
 
 
+@lru_cache(maxsize=32)
+def _wikipedia_raw(oldid: int) -> bytes | None:
+    """One English Wikipedia revision's wikitext (action=raw), fetched once per process."""
+    return fetch(f"https://en.wikipedia.org/w/index.php?oldid={oldid}&action=raw")
+
+
+def revision_wikitext(uri: str, doc_sha256: str | None = None):
+    """(wikitext or None, status) of a wiki revision URI: English Wikipedia, or another MediaWiki read through the
+    api.php beside its index.php. Local bridges (SharePoint pages) are "unsupported": their text is not wikitext."""
+    from urllib.parse import urlsplit
+
+    from . import mediawiki
+
+    m = WIKI_OLDID.match(uri)
+    w = None if m else mediawiki.INDEX_URI.match(uri)
+    if m:
+        raw = _wikipedia_raw(int(m.group(1)))
+    elif w and urlsplit(uri).hostname not in ("127.0.0.1", "localhost", "::1"):
+        text = _mediawiki_site(w.group("index")[: -len("index.php")] + "api.php").revision_text(int(w.group("revid")))
+        raw = text.encode("utf-8") if text is not None else None
+    else:
+        return None, "unsupported"
+    if raw is None:
+        return None, "missing"
+    if doc_sha256 is not None and hashlib.sha256(raw).hexdigest() != doc_sha256:
+        return None, "changed"
+    return raw.decode("utf-8"), "ok"
+
+
 @lru_cache(maxsize=128)
 def _markdown(oldid: int, title: str, doc_sha256: str | None, extractor: str):
     """(markdown bytes or None, status) for one revision: action=raw is byte-identical to the dump's text
     (checked on sampled articles), so a hash mismatch means the revision changed, not a format difference."""
-    raw = fetch(f"https://en.wikipedia.org/w/index.php?oldid={oldid}&action=raw")
+    raw = _wikipedia_raw(oldid)
     if raw is None:
         return None, "missing"
     if doc_sha256 is not None and hashlib.sha256(raw).hexdigest() != doc_sha256:
