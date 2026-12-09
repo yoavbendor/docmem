@@ -629,3 +629,20 @@ def test_export_assets_visio_text_downloads_and_rendered_extraction(tmp_path, mo
         {**r, "number": i, "status": "ok", "section_status": {}} for i, r in enumerate((record, docx, gone), 1)
     ], [], False)
     assert cov["assets"] == {"failed": 2, "saved": 2}
+
+
+def test_export_target_url_points_links_at_their_original_page():
+    def link(kind, target, source, fragment=""):
+        return {"kind": kind, "target": target, "fragment": fragment, "source_uri": source}
+    wp = "https://en.wikipedia.org/w/index.php?oldid=1384618215"
+    assert export.target_url(link("wiki", "S-IVB", wp)) == "https://en.wikipedia.org/wiki/S-IVB"
+    assert export.target_url(link("wiki", "Apollo 1", wp, "Command module redesign")) == \
+        "https://en.wikipedia.org/wiki/Apollo_1#Command_module_redesign"
+    assert export.target_url(link("wiki", "Spacecraft–lunar module adapter", wp)) == \
+        "https://en.wikipedia.org/wiki/Spacecraft%E2%80%93lunar_module_adapter"
+    assert export.target_url(link("wiki", "Pump P40", "https://wiki.example/w/index.php?oldid=7")) == \
+        "https://wiki.example/w/index.php?title=Pump_P40"
+    assert export.target_url(link("wiki", "Drawing", "http://127.0.0.1:8000/w/index.php?oldid=5")) is None
+    assert export.target_url(link("url", "https://example.test/x", "file:///a.md")) == "https://example.test/x"
+    assert export.target_url(link("wiki", "Other", "file:///a.md")) is None
+    assert export.target_url(link("id", "CAB-123", wp)) is None

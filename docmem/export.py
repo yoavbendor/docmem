@@ -30,8 +30,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
-from . import docx_pdf, facts, linked_documents, sources, store
+from . import docx_pdf, facts, linked_documents, mediawiki, sources, store
 from .document_cursor import PRIORITY, original_uri, source_type, visio_attachments
 from .section_cursor import read_section, section_inventories
 
@@ -42,7 +43,7 @@ VISIO_TEXT = (
 )
 ASSET_FILES = {"original": "original.vsdx", "preview": "preview.png"}
 LINK_COLUMNS = ("source_title", "source_uri", "source_section", "source_line", "link_text", "target",
-                "fragment", "status", "indexed_destination_uris", "destination_section_statuses")
+                "fragment", "status", "indexed_destination_uris", "destination_section_statuses", "target_url")
 
 
 async def plan(graph, scope):
@@ -128,6 +129,30 @@ def export_document(number, row, inventory, out, check_only):
     return record, sections
 
 
+def target_url(link):
+    """Where a link points on the web: the URL itself, or the wiki page of a wiki link (None if unknown).
+
+    A wiki link resolves against the wiki of its source revision; links from local bridges have no public
+    page and get None."""
+    target, fragment = link["target"], link["fragment"]
+    if link["kind"] == "url":
+        return target
+    if link["kind"] != "wiki":
+        return None
+    match = mediawiki.INDEX_URI.match(link["source_uri"])
+    if not match:
+        return None
+    index = match.group("index")
+    host = urlsplit(index).hostname or ""
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return None
+    page = quote(target.replace(" ", "_"), safe="/:(),'!*-._~")
+    anchor = "#" + quote(fragment.replace(" ", "_"), safe="/:(),'!*-._~") if fragment else ""
+    if host.endswith(".wikipedia.org"):
+        return f"https://{host}/wiki/{page}{anchor}"
+    return f"{index}?title={page}{anchor}"
+
+
 def links_tsv(links):
     def cell(value):
         return "" if value is None else str(value).replace("\t", " ").replace("\n", " ")
@@ -137,7 +162,8 @@ def links_tsv(links):
             link["source_title"], link["source_uri"], link["source_path"], link["source_line"], link["anchor"],
             link["target"], link["fragment"], link["status"],
             " | ".join(d["uri"] for d in link["destinations"]),
-            " | ".join(d["section_status"] for d in link["destinations"] if "section_status" in d))))
+            " | ".join(d["section_status"] for d in link["destinations"] if "section_status" in d),
+            link.get("target_url"))))
     return "\n".join(lines) + "\n"
 
 
@@ -156,7 +182,7 @@ def coverage(scope_name, documents, links, check_only):
     for link in links:
         dest = link["destinations"]
         if not dest:
-            destinations["not_indexed"] += 1
+            destinations["not_indexed_with_url" if link.get("target_url") else "not_indexed_without_url"] += 1
         elif any(d["in_export"] for d in dest):
             destinations["in_export"] += 1
         else:
@@ -302,6 +328,8 @@ def export(graph, db, scope_name, out, *, match=None, workers=4, check_only=Fals
     done.sort(key=lambda d: d["number"])
     _rewrite_jsonl(docs_path, done)
     links = asyncio.run(linked_documents.export_links(graph, [d["uri"] for d in done]))
+    for link in links["links"]:
+        link["target_url"] = target_url(link)
     (out / "links.json").write_text(json.dumps(links, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "links.tsv").write_text(links_tsv(links["links"]), encoding="utf-8")
     cov = coverage(scope_name, done, links["links"], check_only)
@@ -334,6 +362,8 @@ def main(argv=None):
         sources.begin_query()
         cov = export(store.kb_(), args.db, args.scope, args.out, match=args.match, workers=args.workers,
                      check_only=args.check_only, resume=args.resume, progress=not args.quiet)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     except SystemExit as exc:
         if not isinstance(exc.code, str):
             raise
