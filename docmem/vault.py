@@ -9,11 +9,16 @@ an "Open original" link, every indexed section in source order (a section whose 
 is a warning callout with its status), and a folded list of all outgoing links. Links become
 [[<scope>/<Note>#Heading|text]] when the destination is in the export, [text](url) when it has a web
 URL, and stay plain text otherwise. The scope gets an index note and the coverage report.
+
+Assets the export saved are copied to <scope>/_attachments/<Note>/: a Visio preview is embedded under the
+source callout with a link to the .vsdx, and the figures of a rendered Word/PDF extraction are embedded
+where its text references them (with a link to the PDF).
 """
 
 import argparse
 import json
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -23,6 +28,11 @@ import yaml
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 LINK_UNSAFE = re.compile(r"[#|^\[\]]")
 MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
+MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(([^)\s]+)\)")
+WIKI_SPAN = re.compile(r"!?\[\[[^\]\n]*\]\]")
+ATTACHMENTS = "_attachments"
+RENDERED_FILES = ("document.pdf",)
+RENDERED_DIRS = ("document_figures",)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 SEP = " › "
 
@@ -109,7 +119,8 @@ class Linker:
 
 def place_links(text, links, linker, stats):
     """Rewrite the links of one section in its text; returns the new text."""
-    taken = []
+    # never place a link inside an image reference or an existing wikilink
+    taken = [m.span() for m in MD_IMAGE.finditer(text)] + [m.span() for m in WIKI_SPAN.finditer(text)]
 
     def free(a, b):
         return all(b <= x or a >= y for x, y in taken)
@@ -168,6 +179,59 @@ def links_callout(links, linker):
     return f"> [!links]- Outgoing links ({len(lines)})\n" + "\n".join(lines)
 
 
+def copy_assets(doc, export_dir, root, scope_dir, note):
+    """Copy one document's saved assets into the vault; returns {name: vault link path} of what was copied."""
+    source = Path(export_dir) / "assets" / f"{int(doc.get('number', 0)):06d}"
+    target = root / ATTACHMENTS / note
+    copied = {}
+
+    def copy(src, rel):
+        dst = target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        copied[rel] = f"{scope_dir}/{ATTACHMENTS}/{note}/{rel}"
+
+    for item in doc.get("attachments") or []:
+        name = Path(item.get("local_path") or "").name
+        if item.get("download_status") == "saved" and name and (source / name).is_file():
+            copy(source / name, name)
+    rendered = source / "rendered"
+    if (doc.get("rendered_assets") or {}).get("status") == "saved" and rendered.is_dir():
+        for name in RENDERED_FILES:
+            if (rendered / name).is_file():
+                copy(rendered / name, f"rendered/{name}")
+        for folder in RENDERED_DIRS:
+            for f in sorted((rendered / folder).glob("*")) if (rendered / folder).is_dir() else ():
+                if f.is_file():
+                    copy(f, f"rendered/{folder}/{f.name}")
+    return copied
+
+
+def asset_block(copied):
+    """Embeds and links for a document's own files, placed under the source callout."""
+    lines = []
+    if "preview.png" in copied:
+        lines.append(f"![[{copied['preview.png']}]]")
+    files = [(rel, path) for rel, path in copied.items()
+             if rel in ("original.vsdx", "rendered/document.pdf") or rel.startswith("attachment-")]
+    if files:
+        lines.append("Files: " + " · ".join(f"[[{path}|{Path(rel).name}]]" for rel, path in files))
+    return "\n\n".join(lines)
+
+
+def embed_images(text, copied, stats):
+    """Turn ![alt](document_figures/x.png) of a rendered extraction into an embed of the copied file."""
+    def swap(m):
+        rel = "rendered/" + m.group(2).removeprefix("./")
+        if rel not in copied:
+            stats["images_missing"] += 1
+            return m.group(0)
+        stats["images_embedded"] += 1
+        alt = m.group(1).replace("|", "-").replace("]", ")").replace("[", "(")
+        return f"![[{copied[rel]}|{alt}]]" if alt else f"![[{copied[rel]}]]"
+    return MD_IMAGE.sub(swap, text)
+
+
 def front_matter(doc, sections, exported):
     sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
     data = {
@@ -206,10 +270,15 @@ def write_vault(export_dir, vault_dir):
         header = (f"> [!info] Source\n> [Open original ↗]({source}) · status `{doc['status']}`"
                   if source else f"> [!info] Source\n> No public original location · status `{doc['status']}`")
         blocks = [front_matter(doc, ss, coverage["generated_at"]), header]
+        copied = copy_assets(doc, export_dir, root, scope_dir, names[doc["uri"]])
+        stats["attachments"] += len(copied)
+        if asset_block(copied):
+            blocks.append(asset_block(copied))
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
+                body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
         if callout:
@@ -275,7 +344,7 @@ def check_vault(vault_dir):
             embed, raw = m.group(1) == "!", m.group(2).replace("\\", "")
             target, _, sub = raw.partition("#")
             counts["embeds" if embed else "links"] += 1
-            if embed and target in files:
+            if target in files and not target.endswith(".md"):
                 continue
             resolved = target if target in notes else None
             if resolved is None:

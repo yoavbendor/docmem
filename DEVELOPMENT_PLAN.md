@@ -86,8 +86,9 @@ Implemented initial candidate assertion, evidence, feedback and bidirectional tr
 
 ## Markdown wiki (Obsidian) export
 
-Done: A `docmem export` (one pass, coverage report, `target_url`), B `docmem vault` + `--check`.
-Next: C assets in notes (Visio preview and original, Word/PDF images from `rendered/`), D index pages
+Done: A `docmem export` (one pass, coverage report, `target_url`), B `docmem vault` + `--check`,
+C assets in notes (Visio preview and original, Word/PDF figures from `rendered/` embedded in place).
+Not yet tried on a real Visio/SharePoint export (needs the gated network). Next: D index pages
 (identifiers, concepts, learned aliases, chosen phrases -> every note and section), incremental re-export.
 
 Found by exporting the Apollo Wikipedia corpus (15 articles, 344 sections, 2,943 links; all read ok):

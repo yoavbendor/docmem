@@ -115,3 +115,59 @@ def test_heading_paths_and_safe_names():
     assert vault.safe_name('a/b:c*d?"e<f>g|h#i^j[k]l') == "a-b-c-d--e-f-g-h-i-j-k-l"
     headings = vault.note_headings("# T\n## A\n### W\n## B\n### W\n```\n# not a heading\n```\n")
     assert {"T", "A", "A#W", "T#A#W", "B#W", "W"} <= headings and "not a heading" not in headings
+
+
+def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
+    out = tmp_path / "export"
+    v, d = out / "assets" / "000001", out / "assets" / "000002"
+    v.mkdir(parents=True)
+    (v / "original.vsdx").write_bytes(b"vsdx")
+    (v / "preview.png").write_bytes(b"png")
+    (d / "rendered" / "document_figures").mkdir(parents=True)
+    (d / "rendered" / "document.pdf").write_bytes(b"%PDF-")
+    (d / "rendered" / "document_figures" / "p1-f1.png").write_bytes(b"png")
+    (d / "rendered" / "document.md").write_text("not copied")
+    V, D = "http://127.0.0.1/w/index.php?oldid=1", "docmem-pdf://abc"
+    docs = [
+        {"number": 1, "uri": V, "title": "File:Plant.vsdx", "source_type": "visio", "status": "ok", "sections": 1,
+         "original_uri": None, "attachments": [
+             {"kind": "original", "download_status": "saved", "local_path": "/elsewhere/original.vsdx"},
+             {"kind": "preview", "download_status": "saved", "local_path": "/elsewhere/preview.png"}]},
+        {"number": 2, "uri": D, "title": "Spec", "source_type": "pdf", "status": "ok", "sections": 1,
+         "original_uri": None, "attachments": [],
+         "rendered_assets": {"status": "saved", "local_path": "/elsewhere/rendered"}},
+    ]
+    sections = [
+        _section(V, "v0", "File:Plant.vsdx", "# File:Plant.vsdx\n\nPump feeds Valve.\n"),
+        _section(D, "d0", "Spec", "# Spec\n\n![The Pump cutaway](document_figures/p1-f1.png)\n"
+                 "![gone](document_figures/p9.png)\nThe Pump is shown.\n"),
+    ]
+    links = [_link(D, "d0", "Pump", "Plant", [{"uri": V, "title": "File:Plant.vsdx", "in_export": True}])]
+    (out / "plan.json").write_text(json.dumps({"scope": "Plant", "documents": []}))
+    (out / "documents.jsonl").write_text("".join(json.dumps(x) + "\n" for x in docs))
+    (out / "sections.jsonl").write_text("".join(json.dumps(x) + "\n" for x in sections))
+    (out / "links.json").write_text(json.dumps({"links": links}))
+    (out / "coverage.json").write_text(json.dumps({"generated_at": "2026-12-09T00:00:00+00:00", "check_only": False}))
+    (out / "coverage.md").write_text("# Coverage\n")
+
+    result = vault.write_vault(out, tmp_path / "v")
+    root = tmp_path / "v" / "Plant"
+    att = root / "_attachments"
+    assert (att / "File-Plant.vsdx" / "preview.png").read_bytes() == b"png"
+    assert (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").exists()
+    assert not (att / "Spec" / "rendered" / "document.md").exists()
+    plant = (root / "File-Plant.vsdx.md").read_text()
+    assert "![[Plant/_attachments/File-Plant.vsdx/preview.png]]" in plant
+    assert "[[Plant/_attachments/File-Plant.vsdx/original.vsdx|original.vsdx]]" in plant
+    spec = (root / "Spec.md").read_text()
+    assert "![[Plant/_attachments/Spec/rendered/document_figures/p1-f1.png|The Pump cutaway]]" in spec
+    assert "![gone](document_figures/p9.png)" in spec  # a figure that was not exported stays as it was
+    assert "[[Plant/_attachments/Spec/rendered/document.pdf|document.pdf]]" in spec
+    # the link goes on the text, not inside the image's alt text
+    assert "The [[Plant/File-Plant.vsdx|Pump]] is shown." in spec
+    assert result["attachments"] == 4 and result["images_embedded"] == 1 and result["images_missing"] == 1
+    check = vault.check_vault(tmp_path / "v")
+    assert check["ok"], check["problems"]
+    assert check["embeds"] == 2
+    (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").unlink()
+    assert [p["problem"] for p in vault.check_vault(tmp_path / "v")["problems"]] == ["missing target"]
