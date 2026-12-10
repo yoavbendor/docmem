@@ -53,8 +53,10 @@ def usages(defs, name, seen=()):
     u = {}
     for s in supers:
         u.update(usages(defs, s, seen + (name,)))
-    for m in re.finditer(r"\bpart\s+(?::>>\s*|redefines\s+)?(\w+)\s*(?::>>\s*[\w:]+\s*)?(?::\s*([\w:]+))?\s*(\[\s*([^\]]+)\])?", body):
-        n, typ, mult = m.group(1), (m.group(2) or "").split("::")[-1], m.group(4)
+    # `part x : T[4]` and `part x[4] : T` (the layered emitter writes the multiplicity after the name)
+    for m in re.finditer(r"\bpart\s+(?::>>\s*|redefines\s+)?(\w+)\s*(\[\s*([^\]]+)\])?\s*(?::>>\s*[\w:]+\s*)?"
+                         r"(?::\s*([\w:]+))?\s*(\[\s*([^\]]+)\])?", body):
+        n, typ, mult = m.group(1), (m.group(4) or "").split("::")[-1], m.group(3) or m.group(6)
         if n == "def":
             continue
         old = u.get(n)
