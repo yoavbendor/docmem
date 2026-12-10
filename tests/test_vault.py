@@ -154,23 +154,27 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     root = tmp_path / "v" / "Plant"
     att = root / "_attachments"
     assert (att / "File-Plant.vsdx" / "preview.png").read_bytes() == b"png"
-    assert (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").exists()
+    image_target = "_assets/000002/rendered/document_figures/p1-f1.png"
+    assert (root / image_target).is_file()  # figures live under the numbered folder, not the note's name
     assert not (att / "Spec" / "rendered" / "document.md").exists()
     plant = (root / "File-Plant.vsdx.md").read_text()
     assert "![[preview.png]]" in plant
     assert "[[original.vsdx|original.vsdx]]" in plant
     spec = (root / "Spec.md").read_text()
-    assert "![[p1-f1.png|The Pump cutaway]]" in spec
+    assert f"![[{image_target}|The Pump cutaway]]" in spec
     assert "![gone](document_figures/p9.png)" in spec  # a figure that was not exported stays as it was
     assert "[[document.pdf|document.pdf]]" in spec
     # the link goes on the text, not inside the image's alt text
     assert "The [[File-Plant.vsdx|Pump]] is shown." in spec
     assert result["attachments"] == 4 and result["images_embedded"] == 1 and result["images_missing"] == 1
-    check = vault.check_vault(tmp_path / "v")
+    check = vault.check_vault(root)
     assert check["ok"], check["problems"]
     assert check["embeds"] == 2
-    (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").unlink()
-    assert [p["problem"] for p in vault.check_vault(tmp_path / "v")["problems"]] == ["missing target"]
+    cli_root = tmp_path / "cli-v"
+    vault.main([str(out), str(cli_root), "--no-index"])
+    assert vault.check_vault(cli_root / "Plant")["ok"]
+    (root / image_target).unlink()
+    assert [p["problem"] for p in vault.check_vault(root)["problems"]] == ["missing target"]
 
 
 def test_vault_index_pages_list_every_section_a_term_occurs_in(export_dir, tmp_path):
@@ -276,18 +280,16 @@ def test_links_are_the_shortest_name_and_resolve_from_any_folder(export_dir, tmp
     assert "[[Pump- P40 (2)#Electrical#Wiring|valve]]" in text
 
 
-def test_checker_flags_path_qualified_links_and_ambiguous_names(export_dir, tmp_path):
+def test_checker_accepts_root_qualified_links_and_flags_ambiguous_names(export_dir, tmp_path):
     vault.write_vault(export_dir, tmp_path / "v")
     root = tmp_path / "v"
     note = root / "Pumps-line" / "Pump- P40.md"
     note.write_text(note.read_text().replace("[[Line|Line]]", "[[Pumps-line/Line|Line]]", 1))
     check = vault.check_vault(root)
-    assert [p["problem"] for p in check["problems"]] == ["not the shortest name"]
-    assert "(write Line)" in check["problems"][0]["detail"]
+    assert check["ok"], check["problems"]
     # a second note called Line in another folder: the plain name is now ambiguous
     (root / "Other").mkdir()
     (root / "Other" / "Line.md").write_text("# Line\n")
-    note.write_text(note.read_text().replace("[[Pumps-line/Line|Line]]", "[[Line|Line]]", 1))
     problems = vault.check_vault(root)["problems"]
     assert problems and {p["problem"] for p in problems} == {"ambiguous target"}
 
