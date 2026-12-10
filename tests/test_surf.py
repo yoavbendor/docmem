@@ -132,6 +132,30 @@ def test_find_read_trace_note_flow_and_zero_uri_reads(tmp_path, monkeypatch):
     assert "Pyro-fuse cutoff <= 12 ms" in surf.format_notes(n1)
 
 
+def test_read_of_a_hit_deep_in_a_long_section_shows_the_hit(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    filler = "".join(f"Row {i}: an unremarkable line of a long table section.\n" for i in range(120))
+    (tmp_path / "corpus" / "long.md").write_text(
+        "# Flight Log\n\n## All flights\n\n" + filler
+        + "Row 121: vehicle ITM-7777 flew the deep mission.\n" + filler,
+        encoding="utf-8",
+    )
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(tmp_path / "corpus"), a_idx))
+
+    res = _run(surf.find(kb, "ITM-7777", session="s2", no_learn=True))
+    assert res["hits"] and res["hits"][0]["path"].endswith("All flights"), res["hits"]
+    rd = _run(surf.read_target(kb, "H1", session="s2", max_bytes=1500, no_learn=True))
+    assert rd["status"] == "ok"
+    assert "ITM-7777 flew the deep mission" in rd["text"]
+    assert rd["text"].startswith("[... section starts earlier ...]\nRow ")
+    assert rd["text"].endswith("[... section continues; pass --max-bytes N or --full ...]")
+    assert len(rd["text"].encode()) <= 1500 + 100
+
+    whole = _run(surf.read_target(kb, "H1", session="s2", max_bytes=100_000, no_learn=True))
+    assert "section" not in whole["text"].split("\n")[0] and "Row 0:" in whole["text"]
+
+
 def test_unknown_command_suggests_core_research_verb():
     proc = subprocess.run(
         [sys.executable, "-m", "docmem", "search"],

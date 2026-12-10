@@ -856,6 +856,10 @@ docmem trace --db "$KB" H1                                        # zero URI rea
 docmem note --db "$KB" "Cutoff <= 12 ms" --from H1                # pin verified facts + citations in session scratchpad
 ```
 
+`read` shows the hit's whole section when it fits in `--max-bytes` (default 6000). A longer section is
+shown as a window around the matched passage, and `[... section starts earlier ...]` /
+`[... section continues ...]` lines say where it was cut, so a hit deep in a long table is never cut off.
+
 ### Project scopes (`docmem scope`) and verified fact generation (`docmem next-fact`)
 
 On large multi-project KBs, isolate a modeling task to a named working set first (zero LLM, zero URI reads), then stream verified, `rsysdsl`-aligned modeling facts (`part`, `attribute`, `connection`, `requirement`, `state`) one batch at a time using local Gemma 4 or a corporate LLM server:
