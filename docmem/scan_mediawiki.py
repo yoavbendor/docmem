@@ -139,6 +139,14 @@ def main(argv=None):
         help="wikitext to markdown, as scan-wiki",
     )
     ap.add_argument(
+        "--transport",
+        choices=["action", "rest", "web"],
+        default=os.environ.get("DOCMEM_MEDIAWIKI_TRANSPORT", "action"),
+        help="action: the Action API (default); rest: rest.php and index.php?action=raw, for a wiki whose "
+        "Action API refuses this client; web: /wiki/ article pages and index.php?action=raw, when the REST API "
+        "is throttled too (no --category for either; --links-of parses the page's wikitext links)",
+    )
+    ap.add_argument(
         "--target-words", type=int, default=180, help="merge blocks up to this many words"
     )
     ap.add_argument("--max-words", type=int, default=320, help="split blocks longer than this")
@@ -147,7 +155,7 @@ def main(argv=None):
         ap.error("give --api (or set DOCMEM_MEDIAWIKI_API)")
     if not (a.title or a.titles or a.category or a.links_of):
         ap.error("give at least one --title, --titles, --category or --links-of")
-    site = mediawiki.Site(a.api)
+    site = mediawiki.site(a.api, a.transport)
     titles = selection(site, a)
     pages = site.latest(titles)
     if site.missing:

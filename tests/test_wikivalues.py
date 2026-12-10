@@ -198,11 +198,11 @@ def test_wikiplain_1_and_2_differ_only_where_a_value_template_is_present():
 
 
 def test_registry_names_both_extractors():
-    assert set(RENDERERS) == {"wikiplain/1", "wikiplain/2", "confluence/1", "confluence/2"}
+    assert set(RENDERERS) == {"wikiplain/1", "wikiplain/2", "wikiplain/3", "confluence/1", "confluence/2"}
     assert render_any("wikiplain/2", "T", "{{convert|1|lbf}}")[0] == "# T\n\n1 lbf\n"
     assert render_any("wikiplain/1", "T", "{{convert|1|lbf}}")[0] == "# T\n\n"
     with pytest.raises(ValueError):
-        render_any("wikiplain/3", "T", "x")
+        render_any("wikiplain/99", "T", "x")
 
 
 # read_span dispatches on the extractor (fetch is faked: no network)
@@ -237,7 +237,7 @@ def test_read_span_reads_wikiplain_1_passages_with_their_own_rendering(fake_wiki
 
 def test_read_span_rejects_an_unknown_extractor(fake_wiki):
     with pytest.raises(ValueError):
-        sources.read_span("https://en.wikipedia.org/w/index.php?oldid=1", 0, 1, extractor="wikiplain/3",
+        sources.read_span("https://en.wikipedia.org/w/index.php?oldid=1", 0, 1, extractor="wikiplain/99",
                           title="T")
 
 

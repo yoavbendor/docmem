@@ -404,6 +404,38 @@ async def _resolve_target(kb, target: str, session: str) -> tuple[str, dict | No
     return t, None
 
 
+def _section_window(item: dict, max_bytes: int) -> tuple[int, int, bool, bool]:
+    """The byte span ``read`` shows for a hit: its whole section when that fits in ``max_bytes``,
+    else a ``max_bytes`` window of the section that holds the matched passage (a quarter of the
+    window before it), so a hit deep in a long section is never cut off. Returns
+    ``(offset, length, cut_before, cut_after)``."""
+    p_off = int(item.get("offset") or 0)
+    p_len = int(item.get("length") or 0)
+    sec_len = int(item.get("section_length") or 0)
+    if sec_len <= 0:
+        return p_off, min(p_len, max_bytes), False, p_len > max_bytes
+    sec_off = int(item.get("section_offset") or 0)
+    sec_end = sec_off + sec_len
+    if sec_len <= max_bytes:
+        return sec_off, sec_len, False, False
+    inside = sec_off <= p_off < sec_end
+    start = max(sec_off, p_off - max_bytes // 4) if inside else sec_off
+    end = min(sec_end, start + max_bytes)
+    start = max(sec_off, end - max_bytes)
+    return start, end - start, start > sec_off, end < sec_end
+
+
+def _mark_cuts(text: str, cut_before: bool, cut_after: bool) -> str:
+    """Drop the partial first/last line of a cut window and say where the section goes on."""
+    if cut_before:
+        nl = text.find("\n")
+        text = "[... section starts earlier ...]\n" + (text[nl + 1:] if nl >= 0 else text)
+    if cut_after:
+        nl = text.rfind("\n")
+        text = (text[:nl] if nl > 0 else text) + "\n[... section continues; pass --max-bytes N or --full ...]"
+    return text
+
+
 async def read_target(
     kb,
     target: str,
@@ -448,15 +480,9 @@ async def read_target(
             total += len(txt.encode("utf-8"))
         text = "\n\n".join(chunks)
     else:
-        sec_len = int(item.get("section_length") or 0)
-        if sec_len > 0:
-            off = int(item.get("section_offset") or 0)
-            ln = min(sec_len, max_bytes)
-            sha = None
-        else:
-            off = int(item.get("offset") or 0)
-            ln = min(int(item.get("length") or 0), max_bytes)
-            sha = item.get("sha256") or None
+        off, ln, cut_before, cut_after = _section_window(item, max_bytes)
+        whole_passage = int(item.get("section_length") or 0) <= 0 and not cut_after
+        sha = (item.get("sha256") or None) if whole_passage else None
         text, status = sources.read_span(
             uri,
             off,
@@ -466,6 +492,8 @@ async def read_target(
             doc_sha256=item.get("doc_sha256") or None,
             title=title,
         )
+        if status == "ok":
+            text = _mark_cuts(text, cut_before, cut_after)
 
     with _session_lock(kb.root, session):
         sess = load_session(kb.root, session)

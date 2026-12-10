@@ -288,6 +288,10 @@ indexed title to its kept categories, for evaluation. Nothing calls an LLM; cate
 "1969-07-16"). The allow-list and each rule are in `docmem/extract/wikivalues.py`; any other template is stripped
 as before, and links inside a rendered template keep their records. `wikiplain/1` stays the default, so existing
 indexes are unchanged; a document's `extractor` says which one made its passages.
+`--extractor wikiplain/3` also keeps tables: each data row is one line, its cells paired with the header row
+("Mission: Apollo 8; LV: SA-503; CSM: CSM-103; ..."), a caption a line of its own, a nested table part of its
+cell. Row and column spans are not followed. Without it, a wiki table's facts (a mission list, a spec sheet) are
+in no passage at all.
 
 ## Confluence pages (`scan-confluence`)
 
@@ -380,6 +384,12 @@ docmem scan-mediawiki --api https://en.wikipedia.org/w/api.php \
 - **Politeness:** one request at a time, up to 50 pages each, with `maxlag`; HTTP 429 and "server busy" answers
   wait and are retried. Wikimedia asks for a contact in the User-Agent: set `DOCMEM_USER_AGENT`.
 - **Self-check:** the first page's first passage is read back before anything is written, as for Confluence.
+- **When the Action API refuses you** (Wikipedia answers HTTP 429 to some cloud addresses): `--transport rest` reads pages
+  through `rest.php/v1/page` and revisions through `index.php?oldid=N&action=raw`; `--transport web` reads the
+  article page (`/wiki/<title>`, whose page config names the revision and resolves redirects) and the raw revision,
+  for when `rest.php` is throttled too. Both take `--title`/`--titles`/`--links-of` (links parsed from the
+  wikitext, so links made by templates are not followed) but not `--category`. `DOCMEM_MEDIAWIKI_DELAY`
+  (seconds, default 0.5) spaces their requests.
 - **--prune:** the root is the whole wiki, as with scan-wiki: pages of that wiki not in this scan leave the index.
 - **Egress policy:** list the wiki's host for `runtime` (`ask` reads revisions from it).
 
@@ -845,6 +855,10 @@ docmem read --db "$KB" H1 H2                                      # verified rea
 docmem trace --db "$KB" H1                                        # zero URI reads; outgoing/incoming links & entities
 docmem note --db "$KB" "Cutoff <= 12 ms" --from H1                # pin verified facts + citations in session scratchpad
 ```
+
+`read` shows the hit's whole section when it fits in `--max-bytes` (default 6000). A longer section is
+shown as a window around the matched passage, and `[... section starts earlier ...]` /
+`[... section continues ...]` lines say where it was cut, so a hit deep in a long table is never cut off.
 
 ### Project scopes (`docmem scope`) and verified fact generation (`docmem next-fact`)
 
