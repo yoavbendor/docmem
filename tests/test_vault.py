@@ -177,6 +177,25 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     assert [p["problem"] for p in vault.check_vault(root)["problems"]] == ["missing target"]
 
 
+def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded():
+    import json
+
+    rows = [
+        json.dumps({'worksheet': 'VAR1', 'row': 2, 'cells': [
+            {'column': 'A', 'value': 'ECU', 'inferred_header': 'Device'},
+            {'column': 'C', 'value': '123', 'formula': '=B2'}]}, ensure_ascii=False),
+        json.dumps({'worksheet': 'VAR1', 'row': 3, 'cells': [
+            {'column': 'A', 'value': 'a|b', 'hyperlink': 'https://x'}]}, ensure_ascii=False),
+    ]
+    out = vault.worksheet_tables('\n'.join(rows + ['Plain text']))
+    assert '| Row | A — Device | C |' in out
+    assert '| 2 | ECU | 123<br>Formula: =B2 |' in out
+    assert r'| 3 | a\|b<br>Link: https://x |  |' in out
+    assert '> ```json' in out and '> ' + rows[0] in out  # the facts stay as JSON lines, folded
+    assert out.endswith('Plain text')
+    assert vault.worksheet_tables('no rows here') == 'no rows here'
+
+
 def test_vault_index_pages_list_every_section_a_term_occurs_in(export_dir, tmp_path):
     extra = _section(C, "c1", "Line › Reqs", "## Reqs\n\nMeets REQ-12 and req 12? No: REQ 12. "
                      "See [spec](http://x.test/REQ-99) for the hydraulic\nline.\n")

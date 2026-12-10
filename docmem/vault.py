@@ -187,6 +187,93 @@ class Linker:
         return None, "plain"
 
 
+def _row_record(line):
+    """The JSON of one worksheet row (`docmem` excel/bridge row line), or None."""
+    if not line.startswith("{"):
+        return None
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and {"worksheet", "row", "cells"} <= value.keys() else None
+
+
+def _is_header_row(rec):
+    """A row whose every cell is its own inferred header (the sheet's header row)."""
+    cells = rec["cells"]
+    return bool(cells) and all(c.get("inferred_header") is not None and str(c.get("value")) == c["inferred_header"]
+                               for c in cells)
+
+
+def _table_text(text):
+    """A table cell: pipes escaped, line breaks kept as <br>."""
+    return text.replace("|", r"\|").replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
+
+
+def _cell_text(cell):
+    text = "" if cell.get("value") is None else str(cell["value"])
+    for label, key in (("Formula", "formula"), ("Link", "hyperlink")):
+        if cell.get(key):
+            text += ("<br>" if text else "") + f"{label}: {cell[key]}"
+    return _table_text(text)
+
+
+def _column_number(letters):
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def _worksheet_table(run):
+    """One worksheet's rows as a Markdown table; the JSON lines stay under it, folded."""
+    name = run[0][0]["worksheet"]
+    headers, letters = {}, set()
+    for rec, _ in run:
+        for cell in rec["cells"]:
+            letters.add(cell["column"])
+            if cell.get("inferred_header") and cell["column"] not in headers:
+                headers[cell["column"]] = str(cell["inferred_header"])
+    cols = sorted(letters, key=_column_number)
+    head = ["Row"] + [f"{c} — {headers[c]}" if c in headers else c for c in cols]
+    lines = [f"**Worksheet {_table_text(name)}**", "",
+             "| " + " | ".join(_table_text(h) for h in head) + " |",
+             "| " + " | ".join("---" for _ in head) + " |"]
+    for rec, _ in run:
+        if _is_header_row(rec):  # its names are the table's header line above
+            continue
+        by_column = {cell["column"]: cell for cell in rec["cells"]}
+        row = [str(rec["row"])] + [_cell_text(by_column[c]) if c in by_column else "" for c in cols]
+        lines.append("| " + " | ".join(row) + " |")
+    lines += ["", "> [!note]- Raw rows (JSON lines)", "> ```json"]
+    lines += ["> " + line for _, line in run]
+    lines.append("> ```")
+    return "\n".join(lines)
+
+
+def worksheet_tables(text):
+    """Replace each run of worksheet row lines (same sheet, one after another) by a table view. The stored
+    text stays JSON lines: the index, the units and the facts read those."""
+    out, run = [], []
+    for line in text.split("\n"):
+        if not line.strip() and run:  # rows of one sheet are separated by blank lines
+            continue
+        rec = _row_record(line)
+        if rec is not None and (not run or run[0][0]["worksheet"] == rec["worksheet"]):
+            run.append((rec, line))
+            continue
+        if run:
+            out.append(_worksheet_table(run))
+            run = []
+        if rec is not None:
+            run.append((rec, line))
+        else:
+            out.append(line)
+    if run:
+        out.append(_worksheet_table(run))
+    return "\n".join(out)
+
+
 def place_links(text, links, linker, stats):
     """Rewrite the links of one section in its text; returns the new text."""
     # never place a link inside an image reference or an existing wikilink
@@ -440,6 +527,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
+                body = worksheet_tables(body)
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
                 body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
