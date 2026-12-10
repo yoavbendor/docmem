@@ -88,6 +88,7 @@ def own_text(sections):
 
 DOCUMENT_EXTENSIONS = (".docx", ".xlsx", ".xlsm", ".xls", ".pdf", ".pptx", ".vsdx", ".csv", ".arxml")
 OPAQUE_TITLE = re.compile(r"%[0-9A-Fa-f]{2}|^SharePoint[-/]")
+PDF_EXTRACTION = " (PDF extraction)"  # the title docx_pdf gives the PDF extraction of a DOCX
 
 
 def display_title(doc):
@@ -97,11 +98,16 @@ def display_title(doc):
     title = doc["title"]
     if not OPAQUE_TITLE.search(title):
         return title
-    for source in (doc.get("original_uri") or "", title):
-        name = PurePosixPath(filename_from_source(source)).name.strip() if source else ""
-        if name.lower().endswith(DOCUMENT_EXTENSIONS):
-            return name
-    return title
+    # the file name the index stored (a reindex), else the one in the link; a sharing link has neither
+    candidates = [doc.get("file_name") or ""]
+    candidates += [PurePosixPath(filename_from_source(s)).name.strip() if s else "" for s in
+                   (doc.get("original_uri") or "", title)]
+    name = next((c for c in candidates if c.lower().endswith(DOCUMENT_EXTENSIONS)), "")
+    if not name:
+        return title
+    if title.endswith(PDF_EXTRACTION):  # the extraction of the file, named apart from the file itself
+        return PurePosixPath(name).stem + PDF_EXTRACTION
+    return name
 
 
 def note_names(docs, taken=()):

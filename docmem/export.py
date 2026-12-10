@@ -54,8 +54,10 @@ async def plan(graph, scope):
     entries = scope["documents"]
     nodes = await graph.get_nodes([d["doc_id"] for d in entries]) if entries else []
     display_urls = {str(n["id"]): store.node_props(n).get("url", "") for n in nodes}
+    file_names = {str(n["id"]): store.node_props(n).get("file_name", "") for n in nodes}
     rows = [{**entry, "source_type": source_type(entry["title"], entry["uri"]),
-             "original_uri": original_uri(entry, display_urls.get(entry["doc_id"], ""))}
+             "original_uri": original_uri(entry, display_urls.get(entry["doc_id"], "")),
+             "file_name": file_names.get(entry["doc_id"], "")}
             for entry in entries]
     rows.sort(key=lambda r: (PRIORITY[r["source_type"]], r["title"].casefold(), r["uri"], r["doc_id"]))
     return rows

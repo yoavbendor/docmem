@@ -166,6 +166,7 @@ def models():
             size: int
             mtime: float
             url: str = ""  # the page to show a person (web sources)
+            file_name: str = ""  # the file's own name where the source has one (a SharePoint file, a local file)
             enriched_by: str = ""
             topics: list[DocTopic] = []
             metadata: dict = {"index_fields": ["title"], "identity_fields": ["key"]}

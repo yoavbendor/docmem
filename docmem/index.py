@@ -39,8 +39,11 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
     DocFile, DocSection, DocPassage, *_ = store.models()
     uri = doc["uri"]
     f = DocFile(name=uri, key=store.key("file", uri), title=doc["title"], sha256=doc["sha256"],
-                size=doc["size"], mtime=doc["mtime"], url=doc.get("url", ""))
+                size=doc["size"], mtime=doc["mtime"], url=doc.get("url", ""),
+                file_name=doc.get("file_name", ""))
     old = await existing(graph, [str(f.id)])
+    if old and not f.file_name:  # a re-index that does not know the file name keeps the one stored
+        f.file_name = old[str(f.id)].get("file_name", "")
     unchanged = old and old[str(f.id)].get("sha256") == doc["sha256"] and not force
     if unchanged and not gap_paths:
         st["docs_unchanged"] += 1

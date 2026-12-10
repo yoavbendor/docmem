@@ -189,6 +189,15 @@ def test_encoded_sharepoint_titles_name_the_note_by_the_file_in_the_link():
     assert names['u1'] == 'Sample Design (Set A).docx'
     assert names['u2'] == 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample'  # no file name in the link
     assert names['u3'] == 'Apollo program'
+    stored = {'uri': 'u4', 'title': 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample',
+              'original_uri': None, 'file_name': 'Stored Name.xlsx'}
+    extraction = {'uri': 'u5', 'title': 'SharePoint-example.sharepoint.com-sites-team-Docs-%5FLayouts-Doc.aspx-sourc'
+                                        ' (PDF extraction)',
+                  'original_uri': None, 'file_name': 'Sample Design (Set A).docx'}
+    assert vault.display_title(stored) == 'Stored Name.xlsx'  # the stored name needs no link
+    assert vault.display_title(extraction) == 'Sample Design (Set A) (PDF extraction)'
+    names = vault.note_names([docs[0], extraction])
+    assert names['u1'] == 'Sample Design (Set A).docx' and names['u5'] == 'Sample Design (Set A) (PDF extraction)'
     base = {'source_type': 'sharepoint-docx', 'status': 'ok', 'sections': 0}
     fm = vault.front_matter({**docs[0], **base}, [], '2026-12-10')
     assert 'title: Sample Design (Set A).docx' in fm
