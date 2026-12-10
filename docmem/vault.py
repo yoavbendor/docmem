@@ -7,8 +7,10 @@ One note per document, in export order, named after its title (made safe for fil
 clash gets " (2)", " (3)"). Each note has YAML front matter (source, original URL, status, sections),
 an "Open original" link, every indexed section in source order (a section whose text could not be read
 is a warning callout with its status), and a folded list of all outgoing links. Links become
-[[<scope>/<Note>#Heading|text]] when the destination is in the export, [text](url) when it has a web
-URL, and stay plain text otherwise. The scope gets an index note and the coverage report.
+[[Note#Heading|text]] when the destination is in the export (Note is the shortest name that is unique in the
+vault, so the link resolves whichever folder is opened as the vault; a heading in the same note is
+[[#Heading]]), [text](url) when it has a web URL, and stay plain text otherwise. The scope gets an index
+note and the coverage report.
 
 Assets the export saved are copied to <scope>/_attachments/<Note>/: a Visio preview is embedded under the
 source callout with a link to the .vsdx, and the figures of a rendered Word/PDF extraction are embedded
