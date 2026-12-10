@@ -36,6 +36,7 @@ MD_LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)")
 MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(([^)\s]+)\)")
 WIKI_SPAN = re.compile(r"!?\[\[[^\]\n]*\]\]")
 ATTACHMENTS = "_attachments"
+ASSETS = "_assets"
 RENDERED_FILES = ("document.pdf",)
 RENDERED_DIRS = ("document_figures",)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
@@ -251,33 +252,36 @@ def links_callout(links, linker):
 
 
 def copy_assets(doc, export_dir, root, scope_dir, note):
-    """Copy one document's saved assets into the vault; returns {name: vault link path} of what was copied."""
-    source = Path(export_dir) / "assets" / f"{int(doc.get('number', 0)):06d}"
+    """Copy one document's saved assets into the vault; returns {name: vault link path} of what was copied.
+    Rendered figures go to <scope>/_assets/NNNNNN/ (numbered, not note-named: a note's name can be invalid on
+    Windows), and their link path is relative to the scope folder."""
+    number = int(doc.get("number", 0))
+    source = Path(export_dir) / "assets" / f"{number:06d}"
     target = root / ATTACHMENTS / note
     copied = {}
 
-    def copy(src, rel):
-        dst = target / rel
+    def copy(src, rel, base, prefix):
+        dst = base / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
-        copied[rel] = f"{scope_dir}/{ATTACHMENTS}/{note}/{rel}"
+        copied[rel] = f"{prefix}/{rel}"
 
     for item in doc.get("attachments") or []:
         name = Path(item.get("local_path") or "").name
         if item.get("download_status") == "saved" and name and (source / name).is_file():
-            copy(source / name, name)
+            copy(source / name, name, target, f"{scope_dir}/{ATTACHMENTS}/{note}")
     rendered = source / "rendered"
     if (doc.get("rendered_assets") or {}).get("status") == "saved" and rendered.is_dir():
         for name in RENDERED_FILES:
             if (rendered / name).is_file():
-                copy(rendered / name, f"rendered/{name}")
+                copy(rendered / name, f"rendered/{name}", target, f"{scope_dir}/{ATTACHMENTS}/{note}")
         for folder in RENDERED_DIRS:
             for f in sorted((rendered / folder).glob("*")) if (rendered / folder).is_dir() else ():
                 if f.is_file():
-                    copy(f, f"rendered/{folder}/{f.name}")
+                    copy(f, f"rendered/{folder}/{f.name}", root / ASSETS / f"{number:06d}", f"{ASSETS}/{number:06d}")
     for f in sorted((source / "media").glob("*")) if (source / "media").is_dir() else ():
         if f.is_file():  # wiki thumbnails (export --media-width)
-            copy(f, f"media/{f.name}")
+            copy(f, f"media/{f.name}", target, f"{scope_dir}/{ATTACHMENTS}/{note}")
     return copied
 
 
@@ -349,8 +353,9 @@ def asset_block(copied, form):
     return "\n\n".join(lines)
 
 
-def embed_images(text, copied, stats, form):
-    """Turn ![alt](document_figures/x.png) of a rendered extraction into an embed of the copied file."""
+def embed_images(text, copied, stats):
+    """Turn ![alt](document_figures/x.png) of a rendered extraction into an embed of the copied file.
+    The embed names the file by its path in the scope (_assets/NNNNNN/...): that path is unique, so it resolves."""
     def swap(m):
         rel = "rendered/" + m.group(2).removeprefix("./")
         if rel not in copied:
@@ -358,7 +363,7 @@ def embed_images(text, copied, stats, form):
             return m.group(0)
         stats["images_embedded"] += 1
         alt = m.group(1).replace("|", "-").replace("]", ")").replace("[", "(")
-        return f"![[{form(copied[rel])}|{alt}]]" if alt else f"![[{form(copied[rel])}]]"
+        return f"![[{copied[rel]}|{alt}]]" if alt else f"![[{copied[rel]}]]"
     return MD_IMAGE.sub(swap, text)
 
 
@@ -436,7 +441,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
             body = s.get("text", "")
             if s["status"] == "ok" and body:
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
-                body = embed_images(body, copied, stats, form)
+                body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
             blocks += media.get(s["path"], [])
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
@@ -523,7 +528,8 @@ def check_vault(vault_dir):
                     problems.append({"note": key, "problem": "ambiguous target", "detail": raw})
                     continue
                 resolved = hits[0]
-                if target != forms[resolved]:
+                # a path from the vault root is accepted too (the numbered _assets paths are written that way)
+                if target != forms[resolved] and target.casefold() != link_name(resolved).casefold():
                     problems.append({"note": key, "problem": "not the shortest name",
                                      "detail": f"{raw} (write {forms[resolved]})"})
             if sub and resolved.endswith(".md"):
@@ -563,7 +569,7 @@ def main(argv=None):
         if not isinstance(exc.code, str):
             raise
         parser.error(exc.code.removeprefix("docmem vault: "))
-    check = check_vault(Path(args.paths[1]))
+    check = check_vault(Path(result["vault"]))  # the scope folder: the vault a user opens
     result["check"] = {k: v for k, v in check.items() if k != "problems"} | {"problems": len(check["problems"])}
     print(json.dumps(result, ensure_ascii=False))
     if not check["ok"]:
