@@ -82,14 +82,16 @@ def own_text(sections):
     return sections
 
 
-def note_names(docs):
-    """{uri: note name}, unique case-insensitively, in export order."""
+def note_names(docs, taken=()):
+    """{uri: note name}, unique case-insensitively in export order and against `taken` (the names of notes
+    already in the vault, so that a plain [[name]] link means one note in the whole vault)."""
     names, used = {}, Counter()
+    taken = {t.casefold() for t in taken}
     for d in docs:
         base = safe_name(d["title"])
         used[base.casefold()] += 1
         name = base if used[base.casefold()] == 1 else f"{base} ({used[base.casefold()]})"
-        while name.casefold() in {n.casefold() for n in names.values()}:
+        while name.casefold() in taken or name.casefold() in {n.casefold() for n in names.values()}:
             used[base.casefold()] += 1
             name = f"{base} ({used[base.casefold()]})"
         names[d["uri"]] = name
@@ -111,19 +113,59 @@ def heading_subpath(path, all_paths):
     return last
 
 
+def link_name(path):
+    """What a link calls a vault file: a note by its name without ".md", any other file with its extension."""
+    return path[:-3] if path.endswith(".md") else path
+
+
+def suffix_index(paths):
+    """{casefolded trailing part of a link name: [paths]}: every way of naming each file by its last parts."""
+    index = defaultdict(list)
+    for p in paths:
+        parts = link_name(p).split("/")
+        for k in range(1, len(parts) + 1):
+            index["/".join(parts[-k:]).casefold()].append(p)
+    return index
+
+
+def shortest_forms(paths):
+    """{path: its shortest link name}, Obsidian's "shortest path when possible" rule: the fewest trailing parts
+    that name exactly one file. A name two files share keeps the parts that tell them apart."""
+    index, forms = suffix_index(paths), {}
+    for p in paths:
+        parts = link_name(p).split("/")
+        forms[p] = next(("/".join(parts[-k:]) for k in range(1, len(parts) + 1)
+                         if len(index["/".join(parts[-k:]).casefold()]) == 1), link_name(p))
+    return forms
+
+
+class Targets:
+    """The link names of every file in a vault, so a link is written the way Obsidian reads it from any root."""
+
+    def __init__(self, paths):
+        self.forms = shortest_forms(sorted(set(paths)))
+
+    def form(self, path):
+        return self.forms.get(path, link_name(path))
+
+
 class Linker:
-    def __init__(self, scope_dir, names, sections):
-        self.scope_dir, self.names = scope_dir, names
+    def __init__(self, scope_dir, names, sections, targets):
+        self.scope_dir, self.names, self.targets = scope_dir, names, targets
         self.paths = {uri: [s["path"] for s in ss] for uri, ss in sections.items()}
         self.section_path = {s["section_id"]: s["path"] for ss in sections.values() for s in ss}
+
+    def note_form(self, uri):
+        """The link name of a document's note in this vault (None if the document has none)."""
+        name = self.names.get(uri)
+        return self.targets.form(f"{self.scope_dir}/{name}.md") if name else None
 
     def internal(self, link):
         """(wikilink target, label) for a destination in the vault, else None."""
         for dest in link["destinations"]:
-            name = self.names.get(dest["uri"])
-            if not name:
+            target = self.note_form(dest["uri"])
+            if not target:
                 continue
-            target = f"{self.scope_dir}/{name}"
             candidates = dest.get("section_candidates") or []
             if dest.get("section_status") == "resolved" and len(candidates) == 1:
                 sub = heading_subpath(candidates[0]["path"], self.paths.get(dest["uri"], []))
@@ -249,12 +291,13 @@ def _label(text):
     return re.sub(r"\s+", " ", text).replace("|", "-").replace("[", "(").replace("]", ")").strip()
 
 
-def image_block(item, copied, stats):
+def image_block(item, copied, stats, form):
     """One wiki image: the saved thumbnail or the wiki's own thumbnail, its caption and its file page."""
     caption = _label(item.get("caption", ""))
     local = copied.get(item.get("local", ""))
     if local:
-        embed = f"![[{local}|{caption}]]" if caption else f"![[{local}]]"
+        name = form(local)
+        embed = f"![[{name}|{caption}]]" if caption else f"![[{name}]]"
         stats["media_local"] += 1
     else:
         embed = f"![{caption or item['file']}]({item['file_url']}&width={REMOTE_WIDTH})"
@@ -264,7 +307,7 @@ def image_block(item, copied, stats):
     return f"{embed}\n{note}"
 
 
-def media_by_section(found, paths, copied, stats):
+def media_by_section(found, paths, copied, stats, form):
     """({section path: [blocks]}, infobox callout) for one note; a path the note lacks (a skipped section)
     goes to its nearest ancestor that it has, else to the first section."""
     def home(path):
@@ -275,9 +318,9 @@ def media_by_section(found, paths, copied, stats):
     out, infobox = defaultdict(list), []
     for item in found.get("media", []):
         if item["kind"] == "infobox":
-            infobox.append(image_block(item, copied, stats))
+            infobox.append(image_block(item, copied, stats, form))
         else:
-            out[home(item["section"])].append(image_block(item, copied, stats))
+            out[home(item["section"])].append(image_block(item, copied, stats, form))
     for table in found.get("tables", []):
         stats["tables"] += 1
         if table["kind"] == "infobox":
@@ -292,19 +335,19 @@ def media_by_section(found, paths, copied, stats):
     return out, callout
 
 
-def asset_block(copied):
+def asset_block(copied, form):
     """Embeds and links for a document's own files, placed under the source callout."""
     lines = []
     if "preview.png" in copied:
-        lines.append(f"![[{copied['preview.png']}]]")
+        lines.append(f"![[{form(copied['preview.png'])}]]")
     files = [(rel, path) for rel, path in copied.items()
              if rel in ("original.vsdx", "rendered/document.pdf") or rel.startswith("attachment-")]  # not media/
     if files:
-        lines.append("Files: " + " · ".join(f"[[{path}|{Path(rel).name}]]" for rel, path in files))
+        lines.append("Files: " + " · ".join(f"[[{form(path)}|{Path(rel).name}]]" for rel, path in files))
     return "\n\n".join(lines)
 
 
-def embed_images(text, copied, stats):
+def embed_images(text, copied, stats, form):
     """Turn ![alt](document_figures/x.png) of a rendered extraction into an embed of the copied file."""
     def swap(m):
         rel = "rendered/" + m.group(2).removeprefix("./")
@@ -313,7 +356,7 @@ def embed_images(text, copied, stats):
             return m.group(0)
         stats["images_embedded"] += 1
         alt = m.group(1).replace("|", "-").replace("]", ")").replace("[", "(")
-        return f"![[{copied[rel]}|{alt}]]" if alt else f"![[{copied[rel]}]]"
+        return f"![[{form(copied[rel])}|{alt}]]" if alt else f"![[{form(copied[rel])}]]"
     return MD_IMAGE.sub(swap, text)
 
 
@@ -334,6 +377,22 @@ def front_matter(doc, sections, exported):
     return "---\n" + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000) + "---"
 
 
+def vault_files(vault_dir):
+    """Vault-relative posix paths of the files in a vault (none for a folder that does not exist yet)."""
+    vault = Path(vault_dir)
+    if not vault.is_dir():
+        return []
+    return sorted(p.relative_to(vault).as_posix() for p in vault.rglob("*")
+                  if p.is_file() and ".obsidian" not in p.parts)
+
+
+def index_page_names(scope_dir):
+    """The vault-relative paths of the index pages a scope may write (see vault_index)."""
+    names = [f"{scope_dir}/_index/{scope_dir} {t}.md" for t in
+             ("identifiers", "concepts", "ontology", "learned terms", "phrases", "topics")]
+    return names + [f"{scope_dir}/_index/{scope_dir} indexes.md"]
+
+
 def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200):
     scope, docs, sections, links, coverage = load_export(export_dir)
     scope_dir = safe_name(scope)
@@ -341,8 +400,17 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
     if root.exists() and any(root.iterdir()):
         raise SystemExit(f"docmem vault: {root} is not empty")
     root.mkdir(parents=True, exist_ok=True)
-    names = note_names(docs)
-    linker = Linker(scope_dir, names, sections)
+    # the notes of other scopes already in the vault keep their names: a [[name]] link means one note
+    others = {p.rsplit("/", 1)[-1][:-3] for p in vault_files(vault_dir) if p.endswith(".md")
+              and not p.startswith(f"{scope_dir}/")}
+    names = note_names(docs, others)
+    copies = {doc["uri"]: copy_assets(doc, export_dir, root, scope_dir, names[doc["uri"]]) for doc in docs}
+    # every file the vault will hold names the links: the ones on disk, and the notes and pages still to write
+    planned = [f"{scope_dir}/{n}.md" for n in names.values()] + [
+        f"{scope_dir}/{scope_dir} index.md", f"{scope_dir}/{scope_dir} coverage.md"] + index_page_names(scope_dir)
+    targets = Targets(vault_files(vault_dir) + planned)
+    linker = Linker(scope_dir, names, sections, targets)
+    form = targets.form
     by_section, by_doc = defaultdict(list), defaultdict(list)
     for link in links:
         (by_section[link["source_section_id"]] if link["source_section_id"] else by_doc[link["source_uri"]]).append(link)
@@ -355,18 +423,18 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         header = (f"> [!info] Source\n> [Open original ↗]({source}) · status `{doc['status']}`"
                   if source else f"> [!info] Source\n> No public original location · status `{doc['status']}`")
         blocks = [front_matter(doc, ss, coverage["generated_at"]), header]
-        copied = copy_assets(doc, export_dir, root, scope_dir, names[doc["uri"]])
+        copied = copies[doc["uri"]]
         stats["attachments"] += len(copied)
-        if asset_block(copied):
-            blocks.append(asset_block(copied))
-        media, infobox = media_by_section(load_media(doc, export_dir), [s["path"] for s in ss], copied, stats)
+        if asset_block(copied, form):
+            blocks.append(asset_block(copied, form))
+        media, infobox = media_by_section(load_media(doc, export_dir), [s["path"] for s in ss], copied, stats, form)
         if infobox:
             blocks.append(infobox)
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
-                body = embed_images(body, copied, stats)
+                body = embed_images(body, copied, stats, form)
             blocks.append(section_block(s, body))
             blocks += media.get(s["path"], [])
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
@@ -379,17 +447,17 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         terms_path = Path(export_dir) / "terms.json"
         terms = json.loads(terms_path.read_text(encoding="utf-8")) if terms_path.exists() else {}
         index_counts = vault_index.write_indexes(root, scope_dir, names, sections, links, linker, heading_subpath,
-                                                 terms, list(phrases), max_refs)
+                                                 terms, list(phrases), max_refs, targets)
         stats.update({f"index_{k.lower().replace(' ', '_')}": v for k, v in index_counts.items()})
     index = [f"# {scope}", "", f"Exported {coverage['generated_at']} · {len(docs)} documents · "
-             f"[[{scope_dir}/{scope_dir} coverage|coverage report]]"
-             + (f" · [[{scope_dir}/_index/{scope_dir} indexes|indexes]]" if index_counts else ""), ""]
+             f"[[{form(f'{scope_dir}/{scope_dir} coverage.md')}|coverage report]]"
+             + (f" · [[{form(f'{scope_dir}/_index/{scope_dir} indexes.md')}|indexes]]" if index_counts else ""), ""]
     for kind in sorted({d["source_type"] for d in docs}):
         index += [f"## {kind}", "", "| Document | Status | Sections | Original |", "|---|---|---|---|"]
         for d in docs:
             if d["source_type"] == kind:
                 original = f"[↗]({d['original_uri']})" if d.get("original_uri") else ""
-                index.append(f"| [[{scope_dir}/{names[d['uri']]}\\|{d['title'].replace('|', '-')}]] | "
+                index.append(f"| [[{linker.note_form(d['uri'])}\\|{d['title'].replace('|', '-')}]] | "
                              f"{d['status']} | {d['sections']} | {original} |")
         index.append("")
     (root / f"{scope_dir} index.md").write_text("\n".join(index), encoding="utf-8")
@@ -420,15 +488,17 @@ def note_headings(text):
 
 
 def check_vault(vault_dir):
+    """Every [[link]] and ![[embed]] must name exactly one file, by its shortest name (the name Obsidian shows
+    and that resolves from any folder of the vault), and every #heading must exist in its note."""
     vault = Path(vault_dir)
-    files = {p.relative_to(vault).as_posix(): p for p in vault.rglob("*") if p.is_file() and ".obsidian" not in p.parts}
-    notes = {k[:-3]: p for k, p in files.items() if k.endswith(".md")}
-    by_base = defaultdict(list)
-    for key in notes:
-        by_base[key.rsplit("/", 1)[-1].casefold()].append(key)
+    files = vault_files(vault)
+    suffixes, forms = suffix_index(files), shortest_forms(files)
+    notes = {link_name(f): f for f in files if f.endswith(".md")}
     headings, problems, counts = {}, [], Counter()
-    for key, path in sorted(notes.items()):
-        text = path.read_text(encoding="utf-8")
+    for rel in files:
+        if not rel.endswith(".md"):
+            continue
+        key, text = link_name(rel), (vault / rel).read_text(encoding="utf-8")
         if text.startswith("---\n"):
             try:
                 end = text.index("\n---\n", 4)
@@ -440,20 +510,23 @@ def check_vault(vault_dir):
         for m in WIKILINK.finditer(text):
             embed, raw = m.group(1) == "!", m.group(2).replace("\\", "")
             target, _, sub = raw.partition("#")
-            target = target or key  # [[#Heading]] is a heading of the same note
             counts["embeds" if embed else "links"] += 1
-            if target in files and not target.endswith(".md"):
-                continue
-            resolved = target if target in notes else None
-            if resolved is None:
-                found = by_base.get(target.rsplit("/", 1)[-1].casefold(), [])
-                resolved = found[0] if len(found) == 1 else None
-            if resolved is None:
-                problems.append({"note": key, "problem": "missing target", "detail": raw})
-                continue
-            if sub:
+            resolved = rel  # [[#Heading]] is a heading of the same note
+            if target:
+                hits = suffixes.get(target.casefold(), [])
+                if not hits:
+                    problems.append({"note": key, "problem": "missing target", "detail": raw})
+                    continue
+                if len(hits) > 1:
+                    problems.append({"note": key, "problem": "ambiguous target", "detail": raw})
+                    continue
+                resolved = hits[0]
+                if target != forms[resolved]:
+                    problems.append({"note": key, "problem": "not the shortest name",
+                                     "detail": f"{raw} (write {forms[resolved]})"})
+            if sub and resolved.endswith(".md"):
                 if resolved not in headings:
-                    headings[resolved] = note_headings(notes[resolved].read_text(encoding="utf-8"))
+                    headings[resolved] = note_headings((vault / resolved).read_text(encoding="utf-8"))
                 if sub not in headings[resolved]:
                     problems.append({"note": key, "problem": "missing heading", "detail": raw})
     counts["notes"] = len(notes)

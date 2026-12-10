@@ -118,3 +118,7 @@ Found by exporting the Apollo Wikipedia corpus (15 articles, 344 sections, 2,943
 - Wiki links to redirect titles (e.g. a link to a redirect of an indexed page) count as outside the
   corpus; resolving redirects at scan time would make them internal.
 
+Vault links: an internal link was written from the vault's parent folder (`[[scope/Note]]`), so opening the scope
+folder as the vault left every internal link unresolved (Obsidian then creates an empty note on click). Links are
+now written by shortest unambiguous name, and note names avoid the names of notes already in the vault. The
+checker (`docmem vault --check`) applies the same rule: a link must name exactly one file by its shortest name.
