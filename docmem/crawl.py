@@ -197,15 +197,22 @@ def crawl_one(row, queue, args, site):
         revision = str(page['revid'])
     else:
         raise ValueError(f'unknown source type {row["kind"]!r}')
+    # a SharePoint file's own name (from the bridge) is stored with its documents, so the vault can show it
+    info, file_name = None, ''
+    if row['kind'] == 'bridge' and page['title'].startswith('SharePoint/'):
+        info = sources._bridge_version(site.info()['index'], page['revid'])
+        file_name = (info or {}).get('name') or ''
+        for record in records:
+            if record.get('type') == 'doc' and file_name:
+                record['file_name'] = file_name
     result = index_records(records, args)
     if row['kind'] == 'bridge':
         from . import docx_pdf
 
-        info = sources._bridge_version(site.info()['index'], page['revid']) if page['title'].startswith('SharePoint/') else None
         if docx_pdf.is_docx(page['title'], info):
             derived = docx_pdf.index_docx(site.info()['index'], page['revid'], page['title'], args,
-                                          source_sha256=records[0]['sha256'])
-            links.extend(bridge_links(docx_pdf.records_for(derived, page['title']), page['title']))
+                                          source_sha256=records[0]['sha256'], file_name=file_name)
+            links.extend(bridge_links(docx_pdf.records_for(derived, page['title'], file_name), page['title']))
         elif page['title'].startswith('SharePoint/'):
             from . import structured
             from .documents import filename_from_source
@@ -214,6 +221,9 @@ def crawl_one(row, queue, args, site):
             if filename.lower().endswith(('.xlsx', '.arxml')):
                 extra = structured.bridge_records(site.info()['index'], page['revid'], page['title'],
                                                   source_sha256=records[0]['sha256'])
+                for record in extra:
+                    if record.get('type') == 'doc' and file_name:
+                        record['file_name'] = file_name
                 extra_result = index_records(extra, args)
                 links.extend(bridge_links(extra, page['title']))
                 if extra_result and extra_result.get('enrich_gap_sections'):

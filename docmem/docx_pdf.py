@@ -83,14 +83,14 @@ def read_markdown(uri, doc_sha256=None):
     return md, 'ok'
 
 
-def records_for(uri, title):
+def records_for(uri, title, file_name=''):
     md, status = read_markdown(uri)
     if status != 'ok':
         raise sources.SourceUnavailable('DOCX artifact is no longer available in the cache')
     sha = hashlib.sha256(md).hexdigest()
     doc = {'uri': uri, 'title': title + ' (PDF extraction)', 'sha256': sha, 'size': len(md),
            'mtime': 0, 'format': 'markdown', 'extractor': EXTRACTOR,
-           'url': sources._sharepoint_identity(title)}
+           'url': sources._sharepoint_identity(title), 'file_name': file_name}
     links = markdown_links(md, uri, ()) + identifiers.mentions(md.decode('utf-8'))
     return list(scan.scan_bytes(md, doc, title, 180, 320, links=links))
 
@@ -127,7 +127,7 @@ def extract_pdf(index, revid, title, upstream, model):
 
 
 def index_docx(index, revid, title, args, source_sha256=None, prepare_only=False, refresh=False,
-               prepared_uri=None):
+               prepared_uri=None, file_name=''):
     upstream = sources._bridge_version(index, revid)
     if upstream is None:
         raise sources.SourceUnavailable('SharePoint DOCX has no upstream revision')
@@ -155,7 +155,7 @@ def index_docx(index, revid, title, args, source_sha256=None, prepare_only=False
         raise sources.SourceUnavailable('DOCX artifact is no longer available in the cache')
     if prepare_only:
         return uri
-    records = records_for(uri, title)
+    records = records_for(uri, title, file_name)
     from .crawl import index_records
     result = index_records(records, args)
     if result and result.get('enrich_gap_sections'):

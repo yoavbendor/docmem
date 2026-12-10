@@ -24,11 +24,12 @@ import re
 import shutil
 import sys
 from collections import Counter, defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 from . import vault_index
+from .documents import filename_from_source
 
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 LINK_UNSAFE = re.compile(r"[#|^\[\]]")
@@ -85,13 +86,37 @@ def own_text(sections):
     return sections
 
 
+DOCUMENT_EXTENSIONS = (".docx", ".xlsx", ".xlsm", ".xls", ".pdf", ".pptx", ".vsdx", ".csv", ".arxml")
+OPAQUE_TITLE = re.compile(r"%[0-9A-Fa-f]{2}|^SharePoint[-/]")
+PDF_EXTRACTION = " (PDF extraction)"  # the title docx_pdf gives the PDF extraction of a DOCX
+
+
+def display_title(doc):
+    """The name a reader sees: the document's file name when its indexed title is an encoded SharePoint
+    address (the file name is in the link's ?file= parameter); otherwise the title itself. The title stays
+    as indexed: it is what the source lookup uses. An opaque sharing link has no file name, so it keeps its title."""
+    title = doc["title"]
+    if not OPAQUE_TITLE.search(title):
+        return title
+    # the file name the index stored (a reindex), else the one in the link; a sharing link has neither
+    candidates = [doc.get("file_name") or ""]
+    candidates += [PurePosixPath(filename_from_source(s)).name.strip() if s else "" for s in
+                   (doc.get("original_uri") or "", title)]
+    name = next((c for c in candidates if c.lower().endswith(DOCUMENT_EXTENSIONS)), "")
+    if not name:
+        return title
+    if title.endswith(PDF_EXTRACTION):  # the extraction of the file, named apart from the file itself
+        return PurePosixPath(name).stem + PDF_EXTRACTION
+    return name
+
+
 def note_names(docs, taken=()):
     """{uri: note name}, unique case-insensitively in export order and against `taken` (the names of notes
     already in the vault, so that a plain [[name]] link means one note in the whole vault)."""
     names, used = {}, Counter()
     taken = {t.casefold() for t in taken}
     for d in docs:
-        base = safe_name(d["title"])
+        base = safe_name(display_title(d))
         used[base.casefold()] += 1
         name = base if used[base.casefold()] == 1 else f"{base} ({used[base.casefold()]})"
         while name.casefold() in taken or name.casefold() in {n.casefold() for n in names.values()}:
@@ -185,6 +210,93 @@ class Linker:
         if link.get("target_url"):
             return f"[{label}]({link['target_url']})", "external"
         return None, "plain"
+
+
+def _row_record(line):
+    """The JSON of one worksheet row (`docmem` excel/bridge row line), or None."""
+    if not line.startswith("{"):
+        return None
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and {"worksheet", "row", "cells"} <= value.keys() else None
+
+
+def _is_header_row(rec):
+    """A row whose every cell is its own inferred header (the sheet's header row)."""
+    cells = rec["cells"]
+    return bool(cells) and all(c.get("inferred_header") is not None and str(c.get("value")) == c["inferred_header"]
+                               for c in cells)
+
+
+def _table_text(text):
+    """A table cell: pipes escaped, line breaks kept as <br>."""
+    return text.replace("|", r"\|").replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
+
+
+def _cell_text(cell):
+    text = "" if cell.get("value") is None else str(cell["value"])
+    for label, key in (("Formula", "formula"), ("Link", "hyperlink")):
+        if cell.get(key):
+            text += ("<br>" if text else "") + f"{label}: {cell[key]}"
+    return _table_text(text)
+
+
+def _column_number(letters):
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def _worksheet_table(run):
+    """One worksheet's rows as a Markdown table; the JSON lines stay under it, folded."""
+    name = run[0][0]["worksheet"]
+    headers, letters = {}, set()
+    for rec, _ in run:
+        for cell in rec["cells"]:
+            letters.add(cell["column"])
+            if cell.get("inferred_header") and cell["column"] not in headers:
+                headers[cell["column"]] = str(cell["inferred_header"])
+    cols = sorted(letters, key=_column_number)
+    head = ["Row"] + [f"{c} — {headers[c]}" if c in headers else c for c in cols]
+    lines = [f"**Worksheet {_table_text(name)}**", "",
+             "| " + " | ".join(_table_text(h) for h in head) + " |",
+             "| " + " | ".join("---" for _ in head) + " |"]
+    for rec, _ in run:
+        if _is_header_row(rec):  # its names are the table's header line above
+            continue
+        by_column = {cell["column"]: cell for cell in rec["cells"]}
+        row = [str(rec["row"])] + [_cell_text(by_column[c]) if c in by_column else "" for c in cols]
+        lines.append("| " + " | ".join(row) + " |")
+    lines += ["", "> [!note]- Raw rows (JSON lines)", "> ```json"]
+    lines += ["> " + line for _, line in run]
+    lines.append("> ```")
+    return "\n".join(lines)
+
+
+def worksheet_tables(text):
+    """Replace each run of worksheet row lines (same sheet, one after another) by a table view. The stored
+    text stays JSON lines: the index, the units and the facts read those."""
+    out, run = [], []
+    for line in text.split("\n"):
+        if not line.strip() and run:  # rows of one sheet are separated by blank lines
+            continue
+        rec = _row_record(line)
+        if rec is not None and (not run or run[0][0]["worksheet"] == rec["worksheet"]):
+            run.append((rec, line))
+            continue
+        if run:
+            out.append(_worksheet_table(run))
+            run = []
+        if rec is not None:
+            run.append((rec, line))
+        else:
+            out.append(line)
+    if run:
+        out.append(_worksheet_table(run))
+    return "\n".join(out)
 
 
 def place_links(text, links, linker, stats):
@@ -370,8 +482,8 @@ def embed_images(text, copied, stats):
 def front_matter(doc, sections, exported):
     sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
     data = {
-        "title": doc["title"],
-        "aliases": [doc["title"]],
+        "title": display_title(doc),
+        "aliases": [display_title(doc)],
         "source": doc.get("original_uri"),
         "indexed_uri": doc["uri"],
         "source_type": doc["source_type"],
@@ -440,6 +552,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
+                body = worksheet_tables(body)
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
                 body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
@@ -464,7 +577,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         for d in docs:
             if d["source_type"] == kind:
                 original = f"[↗]({d['original_uri']})" if d.get("original_uri") else ""
-                index.append(f"| [[{linker.note_form(d['uri'])}\\|{d['title'].replace('|', '-')}]] | "
+                index.append(f"| [[{linker.note_form(d['uri'])}\\|{display_title(d).replace('|', '-')}]] | "
                              f"{d['status']} | {d['sections']} | {original} |")
         index.append("")
     (root / f"{scope_dir} index.md").write_text("\n".join(index), encoding="utf-8")

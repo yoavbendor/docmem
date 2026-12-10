@@ -177,6 +177,51 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     assert [p["problem"] for p in vault.check_vault(root)["problems"]] == ["missing target"]
 
 
+def test_encoded_sharepoint_titles_name_the_note_by_the_file_in_the_link():
+    docs = [
+        {'uri': 'u1', 'title': 'SharePoint-example.sharepoint.com-sites-team-Docs-%5FLayouts-Doc.aspx-sourc',
+         'original_uri': 'https://example.sharepoint.com/sites/team/_layouts/15/Doc.aspx?sourcedoc=%7B1%7D'
+                         '&file=Sample+Design+%28Set+A%29.docx&action=default'},
+        {'uri': 'u2', 'title': 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample', 'original_uri': None},
+        {'uri': 'u3', 'title': 'Apollo program', 'original_uri': 'https://en.wikipedia.org/wiki/Apollo_program'},
+    ]
+    names = vault.note_names(docs)
+    assert names['u1'] == 'Sample Design (Set A).docx'
+    assert names['u2'] == 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample'  # no file name in the link
+    assert names['u3'] == 'Apollo program'
+    stored = {'uri': 'u4', 'title': 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample',
+              'original_uri': None, 'file_name': 'Stored Name.xlsx'}
+    extraction = {'uri': 'u5', 'title': 'SharePoint-example.sharepoint.com-sites-team-Docs-%5FLayouts-Doc.aspx-sourc'
+                                        ' (PDF extraction)',
+                  'original_uri': None, 'file_name': 'Sample Design (Set A).docx'}
+    assert vault.display_title(stored) == 'Stored Name.xlsx'  # the stored name needs no link
+    assert vault.display_title(extraction) == 'Sample Design (Set A) (PDF extraction)'
+    names = vault.note_names([docs[0], extraction])
+    assert names['u1'] == 'Sample Design (Set A).docx' and names['u5'] == 'Sample Design (Set A) (PDF extraction)'
+    base = {'source_type': 'sharepoint-docx', 'status': 'ok', 'sections': 0}
+    fm = vault.front_matter({**docs[0], **base}, [], '2026-12-10')
+    assert 'title: Sample Design (Set A).docx' in fm
+
+
+def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded():
+    import json
+
+    rows = [
+        json.dumps({'worksheet': 'VAR1', 'row': 2, 'cells': [
+            {'column': 'A', 'value': 'ECU', 'inferred_header': 'Device'},
+            {'column': 'C', 'value': '123', 'formula': '=B2'}]}, ensure_ascii=False),
+        json.dumps({'worksheet': 'VAR1', 'row': 3, 'cells': [
+            {'column': 'A', 'value': 'a|b', 'hyperlink': 'https://x'}]}, ensure_ascii=False),
+    ]
+    out = vault.worksheet_tables('\n'.join(rows + ['Plain text']))
+    assert '| Row | A — Device | C |' in out
+    assert '| 2 | ECU | 123<br>Formula: =B2 |' in out
+    assert r'| 3 | a\|b<br>Link: https://x |  |' in out
+    assert '> ```json' in out and '> ' + rows[0] in out  # the facts stay as JSON lines, folded
+    assert out.endswith('Plain text')
+    assert vault.worksheet_tables('no rows here') == 'no rows here'
+
+
 def test_vault_index_pages_list_every_section_a_term_occurs_in(export_dir, tmp_path):
     extra = _section(C, "c1", "Line › Reqs", "## Reqs\n\nMeets REQ-12 and req 12? No: REQ 12. "
                      "See [spec](http://x.test/REQ-99) for the hydraulic\nline.\n")
