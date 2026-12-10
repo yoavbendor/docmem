@@ -165,3 +165,11 @@ def to_markdown_with_links(title: str, wikitext: str):
 
 def to_markdown(title: str, wikitext: str) -> str:
     return to_markdown_with_links(title, wikitext)[0]
+
+
+TABLES_EXTRACTOR = "wikiplain/3"
+
+
+def to_markdown_with_tables(title: str, wikitext: str):
+    """wikiplain/3: wikiplain/2 with each wiki table's rows kept, one line per row ("Header: value; ...")."""
+    return wikiplain.markdown_with_links(title, wikitext, render_values, tables=True)

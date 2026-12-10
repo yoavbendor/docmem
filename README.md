@@ -288,6 +288,10 @@ indexed title to its kept categories, for evaluation. Nothing calls an LLM; cate
 "1969-07-16"). The allow-list and each rule are in `docmem/extract/wikivalues.py`; any other template is stripped
 as before, and links inside a rendered template keep their records. `wikiplain/1` stays the default, so existing
 indexes are unchanged; a document's `extractor` says which one made its passages.
+`--extractor wikiplain/3` also keeps tables: each data row is one line, its cells paired with the header row
+("Mission: Apollo 8; LV: SA-503; CSM: CSM-103; ..."), a caption a line of its own, a nested table part of its
+cell. Row and column spans are not followed. Without it, a wiki table's facts (a mission list, a spec sheet) are
+in no passage at all.
 
 ## Confluence pages (`scan-confluence`)
 

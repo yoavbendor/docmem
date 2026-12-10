@@ -110,10 +110,100 @@ def _mark(code, infos: list) -> None:
         code.insert_after(link, END)
 
 
-def _plain(wikitext: str, infos: list, prepare=None) -> str:
+def _split_cells(line: str, sep: str) -> list[str]:
+    """A table line's cells, split on sep ("||" or "!!") outside [[links]] and {{templates}}."""
+    cells, depth, cur, i = [], 0, [], 0
+    while i < len(line):
+        two = line[i : i + 2]
+        if two in ("[[", "{{"):
+            depth += 1
+        elif two in ("]]", "}}") and depth:
+            depth -= 1
+        if depth == 0 and two == sep:
+            cells.append("".join(cur))
+            cur, i = [], i + 2
+            continue
+        cur.append(line[i])
+        i += 1
+    cells.append("".join(cur))
+    return cells
+
+
+CELL_ATTRS = re.compile(r"^\s*[\w-]+\s*=")
+
+
+def _cell_text(cell: str) -> str:
+    """A cell without its attributes (``style="..." | text``) and with line breaks as ", "."""
+    depth = 0
+    for i in range(len(cell)):
+        two = cell[i : i + 2]
+        if two in ("[[", "{{"):
+            depth += 1
+        elif two in ("]]", "}}") and depth:
+            depth -= 1
+        elif depth == 0 and cell[i] == "|" and cell[i : i + 2] != "||":
+            if CELL_ATTRS.match(cell[:i]):
+                cell = cell[i + 1 :]
+            break
+    cell = re.sub(r"\s*<br\s*/?>\s*", ", ", cell, flags=re.I)
+    return " ".join(cell.split())
+
+
+def _table_rows(table: str) -> str:
+    """A wiki table as wikitext lines, one per data row: "Header: value; Header: value" (or the values alone
+    when the table has no header row). The caption is a line of its own. Row and column spans are not followed,
+    so a row with a rowspan above it pairs its values with the headers from the left."""
+    rows, cur, caption = [], None, ""
+    for raw in table.strip()[2:-2].split("\n"):
+        line = raw.strip()
+        if line.startswith("|-"):
+            cur = None
+            continue
+        if line.startswith("|+"):
+            caption = _cell_text(line[2:])
+            continue
+        if line[:1] in ("!", "|"):
+            kind, body = line[0], line[1:]
+            if cur is None:
+                cur = []
+                rows.append(cur)
+            for c in _split_cells(body, "!!" if kind == "!" else "||"):
+                for cc in (_split_cells(c, "||") if kind == "!" else [c]):
+                    cur.append((kind, _cell_text(cc)))
+        elif cur and line:  # a cell continued on the next line
+            k, t = cur[-1]
+            cur[-1] = (k, (t + " " + line).strip())
+        elif rows == [] and line:  # table attributes on the opening line
+            continue
+    headers = []
+    if rows and all(k == "!" for k, _ in rows[0]):
+        headers = [t for _, t in rows.pop(0)]
+    out = [caption] if caption else []
+    for row in rows:
+        vals = [t for _, t in row]
+        if not any(v.strip() for v in vals):
+            continue
+        if headers:
+            pairs = [f"{h}: {v}" if h else v for h, v in zip(headers, vals) if v.strip()]
+            pairs += [v for v in vals[len(headers):] if v.strip()]
+            out.append("; ".join(pairs))
+        else:
+            out.append("; ".join(v for v in vals if v.strip()))
+    return "\n".join(out)
+
+
+def _plain(wikitext: str, infos: list, prepare=None, tables: bool = False) -> str:
     """Plain text of a fragment, with the marks of its article links. prepare(code), when given, changes the parsed
-    fragment before anything is dropped (wikiplain/2 renders value templates there)."""
+    fragment before anything is dropped (wikiplain/2 renders value templates there). tables: each wiki table
+    becomes its rows ("Header: value; ...", one line each) instead of being dropped (wikiplain/3)."""
     wikitext = wikitext.replace("\r", "")
+    if tables:
+        while True:
+            # innermost first; a table nested in a cell becomes one line of that cell
+            cut = TABLE.sub(lambda m: "\n" + _table_rows(m.group(0)) + "\n", wikitext, count=1)
+            if cut == wikitext:
+                break
+            wikitext = cut
     while True:
         cut = TABLE.sub("", wikitext)
         if cut == wikitext:
@@ -159,7 +249,7 @@ def _categories(wikitext: str) -> list[str]:
     return names
 
 
-def _render(title: str, wikitext: str, infos: list, prepare=None) -> str:
+def _render(title: str, wikitext: str, infos: list, prepare=None, tables: bool = False) -> str:
     """The article as markdown, marks included."""
     blocks, skip_level = [], None
     for level, heading, body in _sections(wikitext):
@@ -168,13 +258,13 @@ def _render(title: str, wikitext: str, infos: list, prepare=None) -> str:
                 continue
             skip_level = None
         if heading is not None:
-            name = _mstrip(_plain(heading, infos, prepare), _is_space)
+            name = _mstrip(_plain(heading, infos, prepare, tables), _is_space)
             if _clean(name).lower() in SKIP_SECTIONS:
                 skip_level = level
                 continue
             if _clean(name):
                 blocks.append("#" * level + " " + name)
-        for line in _plain(body, infos, prepare).split("\n"):
+        for line in _plain(body, infos, prepare, tables).split("\n"):
             if _clean(line).strip():
                 blocks.append(_mstrip(line, _is_space))
     out = (
@@ -218,13 +308,13 @@ def to_markdown_with_links(title: str, wikitext: str):
     return markdown_with_links(title, wikitext, None)
 
 
-def markdown_with_links(title: str, wikitext: str, prepare):
+def markdown_with_links(title: str, wikitext: str, prepare, tables: bool = False):
     """to_markdown_with_links, with prepare(code) applied to each parsed fragment (see _plain). The extractors
     share this one renderer; prepare=None is wikiplain/1."""
     if MARK_RE.search(wikitext):
         raise ValueError(f"{title!r}: the wikitext contains characters docmem uses for link marks")
     infos: list = []
-    md, spans = _extract(_render(title, wikitext, infos, prepare))
+    md, spans = _extract(_render(title, wikitext, infos, prepare, tables))
     md_bytes = md.encode("utf-8")
     links = []
     for k, a, b in spans:

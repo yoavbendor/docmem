@@ -10,6 +10,7 @@ from . import confluence, wikiplain, wikivalues
 RENDERERS = {
     wikiplain.EXTRACTOR: wikiplain.to_markdown_with_links,
     wikivalues.EXTRACTOR: wikivalues.to_markdown_with_links,
+    wikivalues.TABLES_EXTRACTOR: wikivalues.to_markdown_with_tables,
     confluence.EXTRACTOR: confluence.to_markdown_with_links,
     "confluence/2": confluence.to_markdown_with_tabs,
 }
