@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from openpyxl import Workbook
 
 from docmem import sources, structured
@@ -14,6 +12,7 @@ def test_excel_preserves_all_sheets_rows_column_context_and_links(tmp_path):
     ws.append(['Device', 'Port', 'VLAN'])
     ws.append(['ECU', 'P1', 123])
     ws['A3'].hyperlink = 'https://example.com/ecu'
+    ws['D3'] = '=C3'
     ws2 = book.create_sheet('VAR2 B2')
     ws2.append(['Device', 'Port'])
     ws2.append(['SW', 'P2'])
@@ -21,9 +20,11 @@ def test_excel_preserves_all_sheets_rows_column_context_and_links(tmp_path):
     book.close()
     recs = structured.records(path)
     text = '\n'.join(r['text'] for r in recs if r['type'] == 'passage')
-    assert 'System design' in text and 'VAR1 B1' in text and 'VAR2 B2' in text
-    assert '"column": "C"' in text and '"inferred_header": "VLAN"' in text
-    assert '"hyperlink": "https://example.com/ecu"' in text
+    worksheet_paths = {tuple(r['path']) for r in recs if r['type'] == 'passage'}
+    assert 'System design' in text
+    assert {('Worksheet VAR1 B1',), ('Worksheet VAR2 B2',)} <= worksheet_paths
+    assert '| Row | A — Device | B — Port | C — VLAN | D |' in text
+    assert '| 3 | ECU<br>Link: https://example.com/ecu | P1 | 123 | Formula: =C3 |' in text
     doc = recs[0]
     passage = next(r for r in recs if r['type'] == 'passage')
     result = sources.read_span(doc['uri'], passage['offset'], passage['length'], passage['sha256'],
@@ -60,9 +61,22 @@ def test_bridge_rows_include_source_coordinates_formulas_and_sheets():
     ]}).encode()
     out = structured.bridge_excel_markdown(raw)
     assert 'Worksheet VAR1' in out and 'Worksheet VAR2' in out
-    assert '"row": 5' in out and '"column": "C"' in out
-    assert '"inferred_header": "Port"' in out and '"formula": "=A1"' in out
+    assert '| Row | C — Port | D — IP |' in out
+    assert '| 5 | P1<br>Formula: =A1 | 10.0.0.1 |' in out
     assert 'Worksheet visibility: Hidden' in out
+
+
+def test_excel_markdown_tables_escape_cell_delimiters_and_keep_multiline_values():
+    import json
+
+    raw = json.dumps({'sheets': [{
+        'name': 'Values', 'visibility': 'Visible', 'address': 'A1:B2',
+        'values': [['Name', 'Value'], ['switch|one', 'line 1\nline 2']],
+    }]}).encode()
+    out = structured.bridge_excel_markdown(raw)
+    assert '| Row | A — Name | B — Value |' in out
+    assert '| 1 | Name' not in out  # the header row is the table header, not a repeated body row
+    assert r'switch\|one' in out and 'line 1<br>line 2' in out
 
 
 def test_bridge_cache_revalidates_and_reuses_source(tmp_path, monkeypatch):

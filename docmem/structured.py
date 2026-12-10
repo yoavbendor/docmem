@@ -41,76 +41,101 @@ def header_index(rows):
     return best
 
 
+def _markdown_cell(value, formula=None, hyperlink=None):
+    text = '' if value is None else str(value)
+    if formula:
+        text += ('<br>' if text else '') + 'Formula: ' + str(formula)
+    if hyperlink:
+        text += ('<br>' if text else '') + 'Link: ' + str(hyperlink)
+    return text.replace('|', r'\|').replace('\r\n', '<br>').replace('\n', '<br>').replace('\r', '<br>')
+
+
+def _excel_sheet_markdown(name, rows, start_row=1, start_col=1, formulas=None, hyperlinks=None,
+                          visibility=None, min_width=0):
+    from openpyxl.utils import get_column_letter
+
+    formulas = formulas or []
+    hyperlinks = hyperlinks or []
+    width = max(
+        [min_width]
+        + [len(row) for row in rows]
+        + [len(row) for row in formulas]
+        + [len(row) for row in hyperlinks]
+    )
+    hdr = header_index(rows)
+    names = rows[hdr] if hdr is not None else ()
+    parts = ['## Worksheet ' + name.replace('\n', ' ') + '\n']
+    if visibility is not None:
+        parts.append('Worksheet visibility: ' + str(visibility) + '\n')
+    if hdr is not None:
+        parts.append(f'Inferred header row: {start_row + hdr} (verify against the workbook).\n')
+
+    columns = ['Row']
+    for i in range(width):
+        header = names[i] if i < len(names) else None
+        letter = get_column_letter(start_col + i)
+        columns.append(f'{letter} — {header}' if header is not None and str(header).strip() else letter)
+    parts.append('| ' + ' | '.join(_markdown_cell(value) for value in columns) + ' |\n')
+    parts.append('| ' + ' | '.join(['---'] * len(columns)) + ' |\n')
+
+    for i, row in enumerate(rows):
+        if i == hdr:  # the header is the table's header line, not a body row
+            continue
+        formula_row = formulas[i] if i < len(formulas) else []
+        hyperlink_row = hyperlinks[i] if i < len(hyperlinks) else []
+        rendered = [str(start_row + i)]
+        populated = False
+        for j in range(width):
+            value = row[j] if j < len(row) else None
+            formula = formula_row[j] if j < len(formula_row) else None
+            hyperlink = hyperlink_row[j] if j < len(hyperlink_row) else None
+            if value is not None or formula or hyperlink:
+                populated = True
+            rendered.append(_markdown_cell(value, formula, hyperlink))
+        if populated:
+            parts.append('| ' + ' | '.join(rendered) + ' |\n')
+    return ''.join(parts)
+
+
 def excel_markdown(raw):
     from openpyxl import load_workbook
-    from openpyxl.utils import get_column_letter
 
     book = load_workbook(io.BytesIO(raw), data_only=False)
     parts = []
     try:
         for sheet in book.worksheets:
             source_rows = list(sheet.iter_rows())
-            rows = [[cell.value for cell in row] for row in source_rows]
-            hdr = header_index(rows)
-            names = rows[hdr] if hdr is not None else ()
-            parts.append('## Worksheet ' + sheet.title.replace('\n', ' ') + '\n')
-            if hdr is not None:
-                parts.append(f'Inferred header row: {hdr + 1} (verify against the workbook).\n')
-            for number, row in enumerate(rows, 1):
-                cells = []
-                for i, value in enumerate(row):
-                    link = source_rows[number - 1][i].hyperlink
-                    if value is None and not link:
-                        continue
-                    cell = {'column': get_column_letter(i + 1), 'value': '' if value is None else str(value)}
-                    if link:
-                        cell['hyperlink'] = link.target or link.location or ''
-                    if i < len(names) and names[i] is not None:
-                        cell['inferred_header'] = str(names[i])
-                    cells.append(cell)
-                if cells:
-                    parts.append(json.dumps({'worksheet': sheet.title, 'row': number, 'cells': cells},
-                                            ensure_ascii=False) + '\n')
+            rows = [[None if cell.data_type == 'f' else cell.value for cell in row]
+                    for row in source_rows]
+            formulas = [[cell.value if cell.data_type == 'f' else None for cell in row]
+                        for row in source_rows]
+            hyperlinks = [[(cell.hyperlink.target or cell.hyperlink.location or '') if cell.hyperlink else None
+                           for cell in row] for row in source_rows]
+            parts.append(_excel_sheet_markdown(sheet.title, rows, formulas=formulas, hyperlinks=hyperlinks))
     finally:
         book.close()
     return '\n'.join(parts)
 
 
 def bridge_excel_markdown(raw):
-    from openpyxl.utils import get_column_letter
     from openpyxl.utils.cell import range_boundaries
 
     parts = []
     for sheet in json.loads(raw)['sheets']:
         rows = sheet.get('values', [])
-        formulas = sheet.get('formulas', [])
+        formulas = [
+            [value if isinstance(value, str) and value.startswith('=') else None for value in row]
+            for row in sheet.get('formulas', [])
+        ]
         address = sheet.get('address', '').rsplit('!', 1)[-1].replace('$', '')
         try:
-            start_col, start_row, _, _ = range_boundaries(address)
+            start_col, start_row, end_col, _ = range_boundaries(address)
         except (TypeError, ValueError):
             raise ValueError('SharePoint did not provide a valid worksheet range') from None
-        hdr = header_index(rows)
-        names = rows[hdr] if hdr is not None else ()
-        parts.append('## Worksheet ' + sheet['name'].replace('\n', ' ') + '\n')
-        parts.append('Worksheet visibility: ' + str(sheet.get('visibility')) + '\n')
-        if hdr is not None:
-            parts.append(f'Inferred header row: {start_row + hdr} (verify against the workbook).\n')
-        for i, row in enumerate(rows):
-            cells = []
-            formula_row = formulas[i] if i < len(formulas) else []
-            for j, value in enumerate(row):
-                formula = formula_row[j] if j < len(formula_row) else None
-                if value is None and not (isinstance(formula, str) and formula.startswith('=')):
-                    continue
-                cell = {'column': get_column_letter(start_col + j), 'value': '' if value is None else str(value)}
-                if isinstance(formula, str) and formula.startswith('='):
-                    cell['formula'] = formula
-                if j < len(names) and names[j] is not None:
-                    cell['inferred_header'] = str(names[j])
-                cells.append(cell)
-            if cells:
-                parts.append(json.dumps({'worksheet': sheet['name'], 'row': start_row + i, 'cells': cells},
-                                        ensure_ascii=False) + '\n')
+        parts.append(_excel_sheet_markdown(
+            sheet['name'], rows, start_row=start_row, start_col=start_col, formulas=formulas,
+            visibility=sheet.get('visibility'), min_width=end_col - start_col + 1,
+        ))
     return '\n'.join(parts)
 
 
