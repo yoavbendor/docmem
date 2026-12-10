@@ -24,11 +24,12 @@ import re
 import shutil
 import sys
 from collections import Counter, defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 from . import vault_index
+from .documents import filename_from_source
 
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 LINK_UNSAFE = re.compile(r"[#|^\[\]]")
@@ -85,13 +86,31 @@ def own_text(sections):
     return sections
 
 
+DOCUMENT_EXTENSIONS = (".docx", ".xlsx", ".xlsm", ".xls", ".pdf", ".pptx", ".vsdx", ".csv", ".arxml")
+OPAQUE_TITLE = re.compile(r"%[0-9A-Fa-f]{2}|^SharePoint[-/]")
+
+
+def display_title(doc):
+    """The name a reader sees: the document's file name when its indexed title is an encoded SharePoint
+    address (the file name is in the link's ?file= parameter); otherwise the title itself. The title stays
+    as indexed: it is what the source lookup uses. An opaque sharing link has no file name, so it keeps its title."""
+    title = doc["title"]
+    if not OPAQUE_TITLE.search(title):
+        return title
+    for source in (doc.get("original_uri") or "", title):
+        name = PurePosixPath(filename_from_source(source)).name.strip() if source else ""
+        if name.lower().endswith(DOCUMENT_EXTENSIONS):
+            return name
+    return title
+
+
 def note_names(docs, taken=()):
     """{uri: note name}, unique case-insensitively in export order and against `taken` (the names of notes
     already in the vault, so that a plain [[name]] link means one note in the whole vault)."""
     names, used = {}, Counter()
     taken = {t.casefold() for t in taken}
     for d in docs:
-        base = safe_name(d["title"])
+        base = safe_name(display_title(d))
         used[base.casefold()] += 1
         name = base if used[base.casefold()] == 1 else f"{base} ({used[base.casefold()]})"
         while name.casefold() in taken or name.casefold() in {n.casefold() for n in names.values()}:
@@ -457,8 +476,8 @@ def embed_images(text, copied, stats):
 def front_matter(doc, sections, exported):
     sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
     data = {
-        "title": doc["title"],
-        "aliases": [doc["title"]],
+        "title": display_title(doc),
+        "aliases": [display_title(doc)],
         "source": doc.get("original_uri"),
         "indexed_uri": doc["uri"],
         "source_type": doc["source_type"],
@@ -552,7 +571,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         for d in docs:
             if d["source_type"] == kind:
                 original = f"[↗]({d['original_uri']})" if d.get("original_uri") else ""
-                index.append(f"| [[{linker.note_form(d['uri'])}\\|{d['title'].replace('|', '-')}]] | "
+                index.append(f"| [[{linker.note_form(d['uri'])}\\|{display_title(d).replace('|', '-')}]] | "
                              f"{d['status']} | {d['sections']} | {original} |")
         index.append("")
     (root / f"{scope_dir} index.md").write_text("\n".join(index), encoding="utf-8")

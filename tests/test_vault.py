@@ -177,6 +177,23 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     assert [p["problem"] for p in vault.check_vault(root)["problems"]] == ["missing target"]
 
 
+def test_encoded_sharepoint_titles_name_the_note_by_the_file_in_the_link():
+    docs = [
+        {'uri': 'u1', 'title': 'SharePoint-example.sharepoint.com-sites-team-Docs-%5FLayouts-Doc.aspx-sourc',
+         'original_uri': 'https://example.sharepoint.com/sites/team/_layouts/15/Doc.aspx?sourcedoc=%7B1%7D'
+                         '&file=Sample+Design+%28Set+A%29.docx&action=default'},
+        {'uri': 'u2', 'title': 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample', 'original_uri': None},
+        {'uri': 'u3', 'title': 'Apollo program', 'original_uri': 'https://en.wikipedia.org/wiki/Apollo_program'},
+    ]
+    names = vault.note_names(docs)
+    assert names['u1'] == 'Sample Design (Set A).docx'
+    assert names['u2'] == 'SharePoint-example.sharepoint.com-%3Ax%3A-s-team-Sample'  # no file name in the link
+    assert names['u3'] == 'Apollo program'
+    base = {'source_type': 'sharepoint-docx', 'status': 'ok', 'sections': 0}
+    fm = vault.front_matter({**docs[0], **base}, [], '2026-12-10')
+    assert 'title: Sample Design (Set A).docx' in fm
+
+
 def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded():
     import json
 
