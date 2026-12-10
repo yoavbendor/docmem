@@ -61,8 +61,8 @@ def searchable(text):
 
 
 class Index:
-    def __init__(self, scope_dir, names, sections, paths, heading_subpath, max_refs=200):
-        self.scope_dir, self.names, self.max_refs = scope_dir, names, max_refs
+    def __init__(self, note_form, sections, paths, heading_subpath, max_refs=200):
+        self.note_form, self.max_refs = note_form, max_refs
         self.order = {}
         self.where = {}
         for uri, ss in sections.items():  # sections are in export order
@@ -72,7 +72,7 @@ class Index:
 
     def section_link(self, sid):
         uri, path, sub = self.where[sid]
-        target = f"{self.scope_dir}/{self.names[uri]}" + (f"#{sub}" if sub else "")
+        target = self.note_form(uri) + (f"#{sub}" if sub else "")
         return f"[[{target}|{path.translate(LABEL_UNSAFE)}]]"
 
     def page(self, title, intro, entries):
@@ -155,9 +155,10 @@ def ontology_entries(concepts, sections, index):
 
 
 def write_indexes(root, scope_dir, names, sections, links, linker, heading_subpath, terms, phrases,
-                  max_refs=200):
-    """Write the index pages under root/_index/; returns {page title: number of entries}."""
-    index = Index(scope_dir, names, sections, linker.paths, heading_subpath, max_refs)
+                  max_refs=200, targets=None):
+    """Write the index pages under root/_index/; returns {page title: number of entries}. Links are written with
+    `targets` (docmem.vault.Targets) so they resolve from any folder that holds the vault's files."""
+    index = Index(linker.note_form, sections, linker.paths, heading_subpath, max_refs)
     pages = []
     prefixes = terms.get("id_prefixes", list(identifiers.DEFAULT_PREFIXES))
     ids = match_terms(sections, identifiers.compile_pattern(prefixes), lambda a: re.sub(r"[ \t\-]+", "", a))
@@ -190,7 +191,7 @@ def write_indexes(root, scope_dir, names, sections, links, linker, heading_subpa
         name = f"{scope_dir} {title.lower()}"
         (out / f"{name}.md").write_text(index.page(title, intro, entries), encoding="utf-8")
         counts[title] = len(entries)
-        hub.append(f"- [[{scope_dir}/_index/{name}|{title}]]: {len(entries)} entries")
+        hub.append(f"- [[{targets.form(f'{scope_dir}/_index/{name}.md')}|{title}]]: {len(entries)} entries")
     if counts:
         (out / f"{scope_dir} indexes.md").write_text("\n".join(hub) + "\n", encoding="utf-8")
     return counts

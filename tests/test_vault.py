@@ -71,20 +71,20 @@ def test_vault_notes_links_headings_and_check(export_dir, tmp_path):
     assert meta["title"] == "Pump: P40" and meta["source"] == "https://wiki.example/P40" and meta["status"] == "partial"
     assert "[Open original ↗](https://wiki.example/P40)" in a
     # an inline markdown link to a heading that occurs twice in the destination gets its parent
-    assert "[[Pumps-line/Pump- P40 (2)#Electrical#Wiring|valve]]" in a and "(b.md#Wiring)" not in a
-    assert "The [[Pumps-line/Line|Line]] runs north" in a
+    assert "[[Pump- P40 (2)#Electrical#Wiring|valve]]" in a and "(b.md#Wiring)" not in a
+    assert "The [[Line|Line]] runs north" in a
     assert "See [vendor docs](https://vendor.example/docs)." in a
     assert "Rated 5.5 kW." in a  # no destination and no URL: left as text
     assert "## Old\n\n> [!warning] Section not available (changed)" in a
     assert "# Pump: P40\n\n" in a  # heading of a section without text is written
     assert "## Motor\n\nRated 5.5 kW." in a  # a section whose text has no heading gets one
     assert "> [!links]- Outgoing links (5)" in a and "[Ghost](https://example.test/ghost)" in a
-    assert "> - Watt (not in the corpus)" in a and "[[Pumps-line/Pump- P40 (2)#Electrical#Wiring|B › Wiring]]" in a
+    assert "> - Watt (not in the corpus)" in a and "[[Pump- P40 (2)#Electrical#Wiring|B › Wiring]]" in a
     b = (root / "Pump- P40 (2).md").read_text()
     assert "No public original location" in b and "## Electrical" in b
     assert result["inline_internal"] == 2 and result["inline_external"] == 1 and result["not_placed"] == 2
     index = (root / "Pumps-line index.md").read_text()
-    assert "[[Pumps-line/Pump- P40 (2)\\|Pump: P40]]" in index and "## pdf" in index
+    assert "[[Pump- P40 (2)\\|Pump: P40]]" in index and "## pdf" in index
     check = vault.check_vault(tmp_path / "v")
     assert check["ok"], check["problems"]
     assert check["front_matter_ok"] == 4  # 3 notes and the topics index
@@ -94,7 +94,7 @@ def test_vault_check_reports_missing_targets_headings_and_bad_front_matter(expor
     vault.write_vault(export_dir, tmp_path / "v")
     note = tmp_path / "v" / "Pumps-line" / "Pump- P40.md"
     text = note.read_text().replace("#Electrical#Wiring|valve", "#Hydraulic#Wiring|valve", 1)
-    text = text.replace("[[Pumps-line/Line|Line]]", "[[Pumps-line/Lines|Line]]", 1)
+    text = text.replace("[[Line|Line]]", "[[Lines|Line]]", 1)
     note.write_text(text.replace("status: partial", "status: [partial", 1))
     check = vault.check_vault(tmp_path / "v")
     assert not check["ok"]
@@ -157,14 +157,14 @@ def test_vault_copies_visio_and_rendered_assets_and_embeds_figures(tmp_path):
     assert (att / "Spec" / "rendered" / "document_figures" / "p1-f1.png").exists()
     assert not (att / "Spec" / "rendered" / "document.md").exists()
     plant = (root / "File-Plant.vsdx.md").read_text()
-    assert "![[Plant/_attachments/File-Plant.vsdx/preview.png]]" in plant
-    assert "[[Plant/_attachments/File-Plant.vsdx/original.vsdx|original.vsdx]]" in plant
+    assert "![[preview.png]]" in plant
+    assert "[[original.vsdx|original.vsdx]]" in plant
     spec = (root / "Spec.md").read_text()
-    assert "![[Plant/_attachments/Spec/rendered/document_figures/p1-f1.png|The Pump cutaway]]" in spec
+    assert "![[p1-f1.png|The Pump cutaway]]" in spec
     assert "![gone](document_figures/p9.png)" in spec  # a figure that was not exported stays as it was
-    assert "[[Plant/_attachments/Spec/rendered/document.pdf|document.pdf]]" in spec
+    assert "[[document.pdf|document.pdf]]" in spec
     # the link goes on the text, not inside the image's alt text
-    assert "The [[Plant/File-Plant.vsdx|Pump]] is shown." in spec
+    assert "The [[File-Plant.vsdx|Pump]] is shown." in spec
     assert result["attachments"] == 4 and result["images_embedded"] == 1 and result["images_missing"] == 1
     check = vault.check_vault(tmp_path / "v")
     assert check["ok"], check["problems"]
@@ -193,31 +193,31 @@ def test_vault_index_pages_list_every_section_a_term_occurs_in(export_dir, tmp_p
     ids = (idx / "Pumps-line identifiers.md").read_text()
     # REQ-12 and REQ 12 are one identifier; "req 12" is not (IDs are case-sensitive); a URL is not text
     assert "### REQ12\n\n2 mentions in 1 sections of 1 notes" in ids and "REQ99" not in ids
-    assert "- [[Pumps-line/Line#Reqs|Line › Reqs]] ×2" in ids
+    assert "- [[Line#Reqs|Line › Reqs]] ×2" in ids
     concepts = (idx / "Pumps-line concepts.md").read_text()
     # "Pump" and "pump" of the second note; the first note's title section has no text; "P" is too short
     assert "### Pump\n\nalso: pumps, P · 2 mentions in 1 sections of 1 notes" in concepts
-    assert "- [[Pumps-line/Pump- P40 (2)|Pump: P40]] ×2" in concepts
+    assert "- [[Pump- P40 (2)|Pump: P40]] ×2" in concepts
     learned = (idx / "Pumps-line learned terms.md").read_text()
     assert "### red\n\n2 mentions in 1 sections of 1 notes" in learned
     phrase = (idx / "Pumps-line phrases.md").read_text()
     # every spelling counts for the phrase; the longest variant wins; the list is cut at --max-refs
     assert "### Hydraulic line\n\nalso: line, the Line · 4 mentions in 3 sections of 2 notes" in phrase
     # export order: the first note's section, then Line; the third section is cut by --max-refs
-    assert "- [[Pumps-line/Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] ×2\n- [[Pumps-line/Line|Line]]\n" \
+    assert "- [[Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] ×2\n- [[Line|Line]]\n" \
            "- … and 1 more sections" in phrase
     topics = (idx / "Pumps-line topics.md").read_text()
-    assert "### Line\n\n[[Pumps-line/Line|note]] · 1 mentions" in topics
+    assert "### Line\n\n[[Line|note]] · 1 mentions" in topics
     assert "### Vendor\n\n[original ↗](https://vendor.example/docs) · 1 mentions" in topics
     assert "[[#B]] · [[#G]] · [[#L]] · [[#V]] · [[#W]]" in topics and "## G\n\n### Ghost" in topics
     onto = (idx / "Pumps-line ontology.md").read_text()
     # a document-level classification links to the note (its first section); unknown items are dropped
     assert "### Hydraulics\n\nscheme `eng` · Fluid power. · 2 sections of 1 notes\n\n" \
-           "- [[Pumps-line/Pump- P40|Pump: P40]] (score 0.70)\n" \
-           "- [[Pumps-line/Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] (score 0.61)\n" in onto
+           "- [[Pump- P40|Pump: P40]] (score 0.70)\n" \
+           "- [[Pump- P40#Hydraulics|Pump: P40 › Hydraulics]] (score 0.61)\n" in onto
     hub = (idx / "Pumps-line indexes.md").read_text()
-    assert "[[Pumps-line/_index/Pumps-line topics|Topics]]" in hub
-    assert "[[Pumps-line/_index/Pumps-line indexes|indexes]]" in (tmp_path / "v" / "Pumps-line" / "Pumps-line index.md").read_text()
+    assert "[[Pumps-line topics|Topics]]" in hub
+    assert "[[Pumps-line indexes|indexes]]" in (tmp_path / "v" / "Pumps-line" / "Pumps-line index.md").read_text()
     check = vault.check_vault(tmp_path / "v")
     assert check["ok"], check["problems"]
 
@@ -262,3 +262,47 @@ def test_own_text_keeps_each_section_once_and_links_stay_off_headings(export_dir
 class _Linker:
     def render(self, link, text):
         return f"[{text}]({link['target_url']})", "external"
+
+
+def test_links_are_the_shortest_name_and_resolve_from_any_folder(export_dir, tmp_path):
+    vault.write_vault(export_dir, tmp_path / "v")
+    root = tmp_path / "v"
+    assert vault.check_vault(root)["ok"]
+    # the same vault checked from the folder that holds the notes (opening it as the vault) is clean too
+    assert vault.check_vault(root / "Pumps-line")["ok"]
+    text = (root / "Pumps-line" / "Pump- P40.md").read_text()
+    assert "[[Line|Line]]" in text and "Pumps-line/Line" not in text
+    # a name two notes share keeps its folder: [[Pumps-line/Electrical|...]]-style only where it is needed
+    assert "[[Pump- P40 (2)#Electrical#Wiring|valve]]" in text
+
+
+def test_checker_flags_path_qualified_links_and_ambiguous_names(export_dir, tmp_path):
+    vault.write_vault(export_dir, tmp_path / "v")
+    root = tmp_path / "v"
+    note = root / "Pumps-line" / "Pump- P40.md"
+    note.write_text(note.read_text().replace("[[Line|Line]]", "[[Pumps-line/Line|Line]]", 1))
+    check = vault.check_vault(root)
+    assert [p["problem"] for p in check["problems"]] == ["not the shortest name"]
+    assert "(write Line)" in check["problems"][0]["detail"]
+    # a second note called Line in another folder: the plain name is now ambiguous
+    (root / "Other").mkdir()
+    (root / "Other" / "Line.md").write_text("# Line\n")
+    note.write_text(note.read_text().replace("[[Pumps-line/Line|Line]]", "[[Line|Line]]", 1))
+    problems = vault.check_vault(root)["problems"]
+    assert problems and {p["problem"] for p in problems} == {"ambiguous target"}
+
+
+def test_second_scope_keeps_its_own_names_and_breaks_no_link(export_dir, tmp_path):
+    vault.write_vault(export_dir, tmp_path / "v")
+    # the same export again under another scope name: its "Line" is "Line (2)", so neither scope's link clashes
+    other = tmp_path / "export2"
+    import shutil
+    shutil.copytree(export_dir, other)
+    (other / "plan.json").write_text(json.dumps({"scope": "Pumps-two", "documents": []}))
+    vault.write_vault(other, tmp_path / "v")
+    root = tmp_path / "v"
+    check = vault.check_vault(root)
+    assert check["ok"], check["problems"]
+    two = [p.read_text() for p in (root / "Pumps-two").glob("*.md") if p.name.startswith("Pump")]
+    assert any("[[Line (2)|Line]]" in t for t in two)
+    assert "[[Line|Line]]" in (root / "Pumps-line" / "Pump- P40.md").read_text()

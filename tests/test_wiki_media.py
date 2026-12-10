@@ -134,7 +134,7 @@ def test_vault_places_images_tables_and_infobox(tmp_path, monkeypatch):
            "title=Special:FilePath/Apollo_99_launch.jpg&width=640)" in note
     assert "> | mass | 45 t |" in note
     # the saved thumbnail is embedded from the vault, with its caption and file page
-    assert "Apollo 99 was a mission.\n\n![[Moon/_attachments/Apollo 99/media/002-Crew_photo.png|" \
+    assert "Apollo 99 was a mission.\n\n![[002-Crew_photo.png|" \
            "The crew, with Grissom at left]]\n*The crew, with Grissom at left* · [Crew photo.jpg ↗](" in note
     assert "## Crew\n\n**Crew members**\n\n| Position | Astronaut |" in note
     # a skipped section's image goes to its nearest ancestor the note has
