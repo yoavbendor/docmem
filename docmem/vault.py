@@ -2,6 +2,11 @@
 
     docmem vault EXPORT_DIR VAULT_DIR      # writes VAULT_DIR/<scope>/...
     docmem vault --check VAULT_DIR         # every [[link]], heading and ![[embed]] resolves
+    docmem vault EXPORT_DIR /dev/shm/wiki --db DB --related 5 --min-sim 0.75   # + similar sections, in RAM
+
+With --related K, each section is followed by a `Related:` line linking its K nearest sections of other documents
+in the export, by the stored section vectors (docmem.vault_related; no embedding, no source read). Writing the vault
+under /dev/shm keeps the text in memory only: it is gone at reboot, or when the folder is removed.
 
 One note per document, in export order, named after its title (made safe for file names and links; a
 clash gets " (2)", " (3)"). Each note has YAML front matter (source, original URL, status, sections),
@@ -28,7 +33,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from . import vault_index
+from . import store, vault_index
 from .documents import filename_from_source
 
 UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]]')
@@ -512,8 +517,26 @@ def index_page_names(scope_dir):
     return names + [f"{scope_dir}/_index/{scope_dir} indexes.md"]
 
 
-def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200):
+def related_line(neighbours, linker, by_id):
+    """One `Related:` line: similarity links to sections of other documents (see docmem.vault_related)."""
+    items = []
+    for sid, score in neighbours:
+        s = by_id.get(sid)
+        target = linker.note_form(s["uri"]) if s else None
+        if not target:
+            continue
+        sub = heading_subpath(s["path"], linker.paths.get(s["uri"], []))
+        label = (s["path"].split(SEP)[0] + (" › " + s["path"].split(SEP)[-1] if SEP in s["path"] else ""))
+        label = label.replace("|", "-").replace("]", ")").replace("[", "(")
+        items.append(f"[[{target}{'#' + sub if sub else ''}|{label}]] ({score:.2f})")
+    return ("Related: " + " · ".join(items)) if items else ""
+
+
+def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200, related=None):
+    """``related``: {section id: [(section id, similarity)]} from docmem.vault_related; each section with
+    neighbours gets a `Related:` line after its text."""
     scope, docs, sections, links, coverage = load_export(export_dir)
+    by_id = {s["section_id"]: s for ss in sections.values() for s in ss}
     scope_dir = safe_name(scope)
     root = Path(vault_dir) / scope_dir
     if root.exists() and any(root.iterdir()):
@@ -556,6 +579,11 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
                 body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
+            line = related_line((related or {}).get(s["section_id"], []), linker, by_id)
+            if line:
+                blocks.append(line)
+                stats["related_lines"] += 1
+                stats["related_links"] += line.count("[[")
             blocks += media.get(s["path"], [])
         callout = links_callout(by_doc.get(doc["uri"], []), linker)
         if callout:
@@ -662,6 +690,10 @@ def main(argv=None):
     parser.add_argument("--terms", type=Path, help="phrases to index: one per line, `Term = other; other`")
     parser.add_argument("--no-index", action="store_true", help="write no index pages")
     parser.add_argument("--max-refs", type=int, default=200, help="sections listed per index entry (default 200)")
+    parser.add_argument("--db", type=Path, help="the database the export came from (needed for --related)")
+    parser.add_argument("--related", type=int, default=0, metavar="K",
+                        help="under each section, links to its K nearest sections of other documents (default 0)")
+    parser.add_argument("--min-sim", type=float, default=0.6, help="least cosine similarity of a related link")
     args = parser.parse_args(argv)
     if args.check:
         if len(args.paths) != 1:
@@ -675,7 +707,16 @@ def main(argv=None):
         parser.error("give EXPORT_DIR and VAULT_DIR")
     try:
         phrases = vault_index.read_terms_file(args.terms) if args.terms else []
-        result = write_vault(*args.paths, phrases=phrases, indexes=not args.no_index, max_refs=args.max_refs)
+        related = None
+        if args.related:
+            if not args.db:
+                parser.error("--related needs --db")
+            from . import vault_related
+            store.configure(args.db)
+            related = vault_related.related_for_export(store.kb_(), load_export(args.paths[0])[2],
+                                                       k=args.related, min_sim=args.min_sim)
+        result = write_vault(*args.paths, phrases=phrases, indexes=not args.no_index, max_refs=args.max_refs,
+                             related=related)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(f"{type(exc).__name__}: {exc}")
     except SystemExit as exc:

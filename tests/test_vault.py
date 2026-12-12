@@ -353,3 +353,33 @@ def test_second_scope_keeps_its_own_names_and_breaks_no_link(export_dir, tmp_pat
     two = [p.read_text() for p in (root / "Pumps-two").glob("*.md") if p.name.startswith("Pump")]
     assert any("[[Line (2)|Line]]" in t for t in two)
     assert "[[Line|Line]]" in (root / "Pumps-line" / "Pump- P40.md").read_text()
+
+
+def test_related_neighbours_skip_own_document_one_per_document_and_threshold():
+    import numpy as np
+    from docmem import vault_related
+
+    def u(*v):
+        v = np.asarray(v, dtype=np.float32)
+        return v / np.linalg.norm(v)
+
+    vecs = {"a1": u(1, 0, 0), "a2": u(0.99, 0.1, 0), "b2": u(0.95, 0.3, 0), "b3": u(0.9, 0.4, 0),
+            "c0": u(0, 0, 1)}
+    doc_of = {"a1": A, "a2": A, "b2": B, "b3": B, "c0": C}
+    near = vault_related.nearest(vecs, doc_of, k=5, min_sim=0.5)
+    # a1's closest is a2, its own document: skipped; one section of B only; C is below the threshold
+    assert [sid for sid, _ in near["a1"]] == ["b2"]
+    assert "c0" not in near
+    assert vault_related.nearest(vecs, doc_of, k=0) == {}
+
+
+def test_vault_related_line_after_each_section_resolves(export_dir, tmp_path):
+    related = {"a2": [("b2", 0.81), ("c0", 0.7)], "c0": [("a2", 0.7)]}
+    result = vault.write_vault(export_dir, tmp_path / "v", related=related)
+    root = tmp_path / "v" / "Pumps-line"
+    a = (root / "Pump- P40.md").read_text()
+    assert ("## Motor\n\nRated 5.5 kW.\n\nRelated: [[Pump- P40 (2)#Electrical#Wiring|Pump: P40 › Wiring]] (0.81)"
+            " · [[Line|Line]] (0.70)") in a
+    assert "Related: [[Pump- P40#Motor|Pump: P40 › Motor]] (0.70)" in (root / "Line.md").read_text()
+    assert result["related_lines"] == 2 and result["related_links"] == 3
+    assert vault.check_vault(tmp_path / "v")["ok"]
