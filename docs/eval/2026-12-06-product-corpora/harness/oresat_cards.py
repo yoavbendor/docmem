@@ -12,7 +12,7 @@ KINDS = [("cfc_sensor", r"cfc.?sensor|swir.?(sensor|cam)|cirrus.?flux.?(cam|sens
          ("star_tracker", r"star.?tracker"), ("solar", r"solar"), ("battery", r"batt"), ("gps", r"gps"),
          ("adcs", r"adcs|\bacs\b|attitude"), ("dxwifi", r"dx.?wifi|wifi"), ("c3", r"\bc3\b|c3_|onboard.?computer|obc"),
          ("diode_test", r"diode")]
-MISSIONS = {"oresat0": r"ore_?sat_?0(?![._]?5|\d)", "oresat0_5": r"ore_?sat_?0_?5|ore_?sat_?0point5|oresat05",
+MISSIONS = {"oresat0": r"ore_?sat_?0(?![._]?5|\d)", "oresat0_5": r"ore_?sat_?0[._]?5|ore_?sat_?0point5|oresat05",
             "oresat1": r"ore_?sat_?1(?!\d)"}
 
 
@@ -26,7 +26,7 @@ def kind(text):
 
 def defs_of(src):
     out = {}
-    for m in re.finditer(r"\bpart\s+def\s+(\w+)\s*((?::>|specializes)\s*([\w:, ]+?))?\s*\{", src):
+    for m in re.finditer(r"\bpart\s+def\s+(\w+|'[^']+')\s*((?::>|specializes)\s*([\w:, ]+?))?\s*\{", src):
         depth, i = 1, m.end()
         while depth and i < len(src):
             depth += {"{": 1, "}": -1}.get(src[i], 0)
@@ -42,7 +42,7 @@ def defs_of(src):
             if ch == "}":
                 d -= 1
         supers = [s.strip().split("::")[-1] for s in (m.group(3) or "").split(",") if s.strip()]
-        out[m.group(1)] = (supers, "".join(flat))
+        out[m.group(1).strip("'")] = (supers, "".join(flat))
     return out
 
 
