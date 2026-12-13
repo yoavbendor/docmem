@@ -6,6 +6,7 @@ on:
     paths:
       - "tools/build_slide.py"
       - "docs/index.html"
+      - "docs/docmem-intro.html"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -28,6 +29,8 @@ jobs:
           python-version: "3.12"
       - name: Build standalone offline slide
         run: python3 tools/build_slide.py --out _site/index.html
+      - name: Publish the one-slide introduction
+        run: cp docs/docmem-intro.html _site/docmem-intro.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

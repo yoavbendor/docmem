@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>docmem — what it is, and what it is for</title>
+  <style>
+    :root {
+      --bg: #0b1020; --card: #121933; --border: #26325b; --fg: #edf2ff; --muted: #9aa7cc;
+      --primary: #5b8cff; --accent: #34d399; --warn: #fbbf24; --chart-3: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+    }
+    .slide {
+      width: min(1600px, 100%); aspect-ratio: 16 / 9; background: var(--card);
+      border: 1px solid var(--border); border-radius: 18px; padding: 44px 56px;
+      display: flex; flex-direction: column; gap: 22px; box-shadow: 0 12px 32px rgba(0,0,0,.35);
+    }
+    header h1 { margin: 0; font-size: 46px; letter-spacing: -0.01em; }
+    header h1 span { color: var(--primary); }
+    header p { margin: 8px 0 0; font-size: 22px; color: var(--muted); }
+    .grid { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; min-height: 0; }
+    .col {
+      background: #0f162d; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px;
+      display: flex; flex-direction: column; gap: 10px; min-height: 0;
+    }
+    .col h2 { margin: 0; font-size: 22px; color: var(--primary); }
+    .col.special h2 { color: var(--accent); }
+    .col ul { margin: 0; padding-left: 20px; font-size: 17px; line-height: 1.38; }
+    .col li + li { margin-top: 6px; }
+    .col .q { font-size: 15px; color: var(--muted); margin-bottom: 2px; }
+    .flow {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 16px;
+      background: #0b1020; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px;
+      color: var(--fg); white-space: pre; overflow: hidden;
+    }
+    .tag { color: var(--warn); }
+    footer { font-size: 14px; color: var(--muted); display: flex; justify-content: space-between; gap: 16px; }
+    code { color: var(--chart-3); font-size: 0.95em; }
+  </style>
+</head>
+<body>
+  <main class="slide">
+    <header>
+      <h1><span>docmem</span> — answers you can trace back to the source</h1>
+      <p>Index your documents once. Ask questions. Every answer cites byte ranges that are read back from the original file.</p>
+    </header>
+
+    <section class="grid">
+      <article class="col">
+        <div class="q">What is it?</div>
+        <h2>A local knowledge base</h2>
+        <ul>
+          <li>Indexes Word, Excel, PDF, Visio, SharePoint, Confluence, MediaWiki and SysML v2 sources.</li>
+          <li>Stores vectors and provenance in Lance tables (via nanolance), not passage text.</li>
+          <li>Command-line tool: <code>docmem scan | index</code>, then <code>ask</code>, <code>scope</code>, <code>export</code>.</li>
+        </ul>
+      </article>
+
+      <article class="col">
+        <div class="q">What is it good for?</div>
+        <h2>Evidence for engineering work</h2>
+        <ul>
+          <li>Finding specs, interfaces and requirements, with the section each one came from.</li>
+          <li>Research limited to one program or build: a named <code>scope</code> keeps other documents out.</li>
+          <li>Exports: an Obsidian vault whose links are checked, a verified fact list, and models for <code>rsysdsl</code> (SysML v2).</li>
+        </ul>
+      </article>
+
+      <article class="col">
+        <div class="q">Is it better than other solutions?</div>
+        <h2>Different trade-offs</h2>
+        <ul>
+          <li><b>Choose docmem</b> when each claim must trace to a source, data must stay local, or you need SharePoint, Confluence or Visio content.</li>
+          <li><b>Choose a hosted chat product</b> for a polished interface and no setup. docmem is a command-line tool and needs a chat model for enrichment unless you pass <code>--no-enrich</code>.</li>
+          <li>Setup, search tuning and CPU speed are real costs: a full local fact mine on a 4-core CPU can take hours.</li>
+        </ul>
+      </article>
+
+      <article class="col special">
+        <div class="q">Is it special?</div>
+        <h2>Three things that are hard to get elsewhere</h2>
+        <ul>
+          <li><b>Read-back verification.</b> Each cited range is read again from the file and its hash checked. A changed source is reported as changed, not answered from memory.</li>
+          <li><b>Scope purity.</b> In our evaluation, 0 of 32 hits from distractor queries came from excluded documents.</li>
+          <li><b>Small local models.</b> Gemma 4 E2B on CPU: 252 verified facts from 16 spec-dense sections, up from 192 after a parser fix. Measured, not promised.</li>
+        </ul>
+      </article>
+    </section>
+
+    <div class="flow" aria-label="data flow">docmem scan corpus/ ──▶ docmem index --db kb/   (vectors + provenance, Lance tables)
+docmem ask / export  ──▶ vector search ──▶ file offset + length ──▶ read back, hash checked ──▶ cited answer</div>
+
+    <footer>
+      <span>Sources: README.md; docs/eval/2026-12-05-haiku-gemma/EVALUATION.md. Figures are from one CPU sandbox run.</span>
+      <span>Built from the docmem repository on main.</span>
+    </footer>
+  </main>
+</body>
+</html>
