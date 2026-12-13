@@ -24,6 +24,10 @@ HINTS = ('vendor', 'sensor', 'model', 'semantic', 'name', 'switch', 'port', 'lin
          'pbc', 'vid', 'ethernet', 'can', 'avkit')
 
 
+# a value with a unit ("500 kbps", "24 V", "4-20 mA"): a data cell, rarely a column name
+QUANTITY_CELL = re.compile(r'[-+]?\d[\d.,]*(?:\s*[-–]\s*\d[\d.,]*)?\s*[A-Za-zµΩ°%/][\w/°%µΩ²³^.]{0,7}')
+
+
 def header_index(rows):
     """Header scoring over all rows; return a candidate, never discard data."""
     best, best_score = None, float('-inf')
@@ -35,7 +39,8 @@ def header_index(rows):
         score = (2 * len(texts) + 4 * sum(h in blob for h in HINTS)
                  - 3 * sum(len(t) > 45 for t in texts)
                  - 5 * sum(bool(re.search(r'\d{1,3}\.\d{1,3}\.\d{1,3}\.', t)) for t in texts)
-                 - 1.5 * sum(bool(re.fullmatch(r'[\d.\s,]+', t)) for t in texts))
+                 - 1.5 * sum(bool(re.fullmatch(r'[\d.\s,]+', t)) for t in texts)
+                 - 2 * sum(bool(QUANTITY_CELL.fullmatch(t)) for t in texts))
         if score > best_score:
             best, best_score = i, score
     return best

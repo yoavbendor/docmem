@@ -185,6 +185,12 @@ version's. On this repository's `docs/` (13 files, 133 passages) docmem 0.2 inde
 answered the 24 retrievals of `examples/parity_questions.txt` in 1.1 s instead of 15.4 s, with identical results
 (`tools/parity.py`, 2026-11-29).
 
+Corporate-shaped corpus: `tools/corporate_corpus.py OUT` writes an invented program's document folder with the shapes
+company corpora have: revisions in `Archive/` and `Drafts/`, the same file name in each variant folder, one document as
+PDF and HTML, a value two documents state differently, a 20-column workbook, ReqIF requirements, and `truth.json`.
+`tools/corporate_check.py OUT` runs scan, index, export and vault on it offline and reports each check as PASS, GAP
+(a known unhandled shape) or FAIL; `tests/test_corporate_corpus.py` runs the same checks (gaps as strict xfails).
+
 Test corpus: `tools/make_wiki_corpus.py` builds 6 markdown files of ~650 KB each (4.0 MB in all). Each holds 8 long
 Wikipedia articles, with 2,359 headings in total. `examples/wiki_questions.jsonl` has 30 questions: 22 single-fact,
 5 that need two sections, and 3 the corpus cannot answer.
