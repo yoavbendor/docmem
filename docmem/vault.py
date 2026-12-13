@@ -11,7 +11,7 @@ under /dev/shm keeps the text in memory only: it is gone at reboot, or when the 
 30 % of links below 0.8 useful, 42 % at 0.80-0.85 and 55 % above, against 32 % for the links in the text.
 
 One note per document, in export order, named after its title (made safe for file names and links; a
-clash gets " (2)", " (3)"). Each note has YAML front matter (source, original URL, status, sections),
+clash gets its folder, "SYS-A - ICD.xlsx", when the folders differ, else " (2)", " (3)"). Each note has YAML front matter (source, original URL, status, sections),
 an "Open original" link, every indexed section in source order (a section whose text could not be read
 is a warning callout with its status), and a folded list of all outgoing links. Links become
 [[Note#Heading|text]] when the destination is in the export (Note is the shortest name that is unique in the
@@ -32,6 +32,7 @@ import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -117,13 +118,32 @@ def display_title(doc):
     return name
 
 
+def _folder(doc):
+    """The folder a document sits in (a SharePoint library folder, a directory), or ''."""
+    for s in (doc.get("original_uri") or "", doc["uri"]):
+        path = filename_from_source(s) if "file=" in s else unquote(urlsplit(s).path)
+        parent = PurePosixPath(path).parent.name if path else ""
+        if parent:
+            return parent
+    return ""
+
+
 def note_names(docs, taken=()):
     """{uri: note name}, unique case-insensitively in export order and against `taken` (the names of notes
     already in the vault, so that a plain [[name]] link means one note in the whole vault)."""
     names, used = {}, Counter()
     taken = {t.casefold() for t in taken}
+    bases = {d["uri"]: safe_name(display_title(d)) for d in docs}
+    groups = defaultdict(list)
     for d in docs:
-        base = safe_name(display_title(d))
+        groups[bases[d["uri"]].casefold()].append(d)
+    for group in groups.values():  # files of one name in several folders: the folder tells them apart
+        folders = [_folder(d) for d in group]
+        if len(group) > 1 and all(folders) and len(set(f.casefold() for f in folders)) == len(group):
+            for d, f in zip(group, folders):
+                bases[d["uri"]] = safe_name(f"{f} - {bases[d['uri']]}")
+    for d in docs:
+        base = bases[d["uri"]]
         used[base.casefold()] += 1
         name = base if used[base.casefold()] == 1 else f"{base} ({used[base.casefold()]})"
         while name.casefold() in taken or name.casefold() in {n.casefold() for n in names.values()}:
@@ -257,8 +277,9 @@ def _column_number(letters):
     return n
 
 
-def _worksheet_table(run):
-    """One worksheet's rows as a Markdown table; the JSON lines stay under it, folded."""
+def _worksheet_table(run, raw_rows=False):
+    """One worksheet's rows as a Markdown table; with ``raw_rows`` the JSON lines stay under it, folded (they
+    double the note and every grep hit, so they are left to the export folder by default)."""
     name = run[0][0]["worksheet"]
     headers, letters = {}, set()
     for rec, _ in run:
@@ -277,13 +298,14 @@ def _worksheet_table(run):
         by_column = {cell["column"]: cell for cell in rec["cells"]}
         row = [str(rec["row"])] + [_cell_text(by_column[c]) if c in by_column else "" for c in cols]
         lines.append("| " + " | ".join(row) + " |")
-    lines += ["", "> [!note]- Raw rows (JSON lines)", "> ```json"]
-    lines += ["> " + line for _, line in run]
-    lines.append("> ```")
+    if raw_rows:
+        lines += ["", "> [!note]- Raw rows (JSON lines)", "> ```json"]
+        lines += ["> " + line for _, line in run]
+        lines.append("> ```")
     return "\n".join(lines)
 
 
-def worksheet_tables(text):
+def worksheet_tables(text, raw_rows=False):
     """Replace each run of worksheet row lines (same sheet, one after another) by a table view. The stored
     text stays JSON lines: the index, the units and the facts read those."""
     out, run = [], []
@@ -295,14 +317,14 @@ def worksheet_tables(text):
             run.append((rec, line))
             continue
         if run:
-            out.append(_worksheet_table(run))
+            out.append(_worksheet_table(run, raw_rows))
             run = []
         if rec is not None:
             run.append((rec, line))
         else:
             out.append(line)
     if run:
-        out.append(_worksheet_table(run))
+        out.append(_worksheet_table(run, raw_rows))
     return "\n".join(out)
 
 
@@ -338,11 +360,18 @@ def place_links(text, links, linker, stats):
     return text
 
 
+VISION = re.compile(r"^AI-generated description$", re.I)
+
+
 def section_block(section, body):
     parts = section["path"].split(SEP)
     heading = f"{'#' * min(len(parts), 6)} {parts[-1]}"
     if section["status"] == "ok":
         first = next((line for line in body.splitlines() if line.strip()), "")
+        if VISION.match(parts[-1].strip()):  # a model's reading of a figure, not text of the source
+            body = ("> [!warning] AI-generated description: not from the source. A model described a figure; "
+                    "check the figure before citing anything below.\n\n" + body.rstrip())
+            return f"{heading}\n\n{body}"
         return body.rstrip() if HEADING.match(first) else f"{heading}\n\n{body.rstrip()}"
     if section["status"] == "no_passages":
         return heading
@@ -534,7 +563,7 @@ def related_line(neighbours, linker, by_id):
     return ("Related: " + " · ".join(items)) if items else ""
 
 
-def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200, related=None):
+def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200, related=None, raw_rows=False):
     """``related``: {section id: [(section id, similarity)]} from docmem.vault_related; each section with
     neighbours gets a `Related:` line after its text."""
     scope, docs, sections, links, coverage = load_export(export_dir)
@@ -543,7 +572,8 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
     root = Path(vault_dir) / scope_dir
     if root.exists() and any(root.iterdir()):
         raise SystemExit(f"docmem vault: {root} is not empty")
-    root.mkdir(parents=True, exist_ok=True)
+    made = [p for p in (Path(vault_dir), *Path(vault_dir).parents) if not p.exists()]
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     # the notes of other scopes already in the vault keep their names: a [[name]] link means one note
     others = {p.rsplit("/", 1)[-1][:-3] for p in vault_files(vault_dir) if p.endswith(".md")
               and not p.startswith(f"{scope_dir}/")}
@@ -577,7 +607,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         for s in ss:
             body = s.get("text", "")
             if s["status"] == "ok" and body:
-                body = worksheet_tables(body)
+                body = worksheet_tables(body, raw_rows)
                 body = place_links(body, by_section.get(s["section_id"], []), linker, stats)
                 body = embed_images(body, copied, stats)
             blocks.append(section_block(s, body))
@@ -613,6 +643,10 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
     (root / f"{scope_dir} index.md").write_text("\n".join(index), encoding="utf-8")
     (root / f"{scope_dir} coverage.md").write_text((Path(export_dir) / "coverage.md").read_text(encoding="utf-8"),
                                                     encoding="utf-8")
+    # the notes hold the sources' text: the folders this wrote are the owner's only (the index stores no text)
+    for d in [*reversed(made), root, *(p for p in root.rglob("*") if p.is_dir())]:
+        if d.is_dir():
+            d.chmod(0o700)
     return {"vault": str(root), **dict(sorted(stats.items()))}
 
 
@@ -696,6 +730,8 @@ def main(argv=None):
     parser.add_argument("--related", type=int, default=0, metavar="K",
                         help="under each section, links to its K nearest sections of other documents (default 0)")
     parser.add_argument("--min-sim", type=float, default=0.6, help="least cosine similarity of a related link")
+    parser.add_argument("--raw-rows", action="store_true",
+                        help="keep each worksheet's JSON lines under its table (default: the table only)")
     args = parser.parse_args(argv)
     if args.check:
         if len(args.paths) != 1:
@@ -718,7 +754,7 @@ def main(argv=None):
             related = vault_related.related_for_export(store.kb_(), load_export(args.paths[0])[2],
                                                        k=args.related, min_sim=args.min_sim)
         result = write_vault(*args.paths, phrases=phrases, indexes=not args.no_index, max_refs=args.max_refs,
-                             related=related)
+                             related=related, raw_rows=args.raw_rows)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(f"{type(exc).__name__}: {exc}")
     except SystemExit as exc:

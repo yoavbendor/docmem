@@ -203,7 +203,7 @@ def test_encoded_sharepoint_titles_name_the_note_by_the_file_in_the_link():
     assert 'title: Sample Design (Set A).docx' in fm
 
 
-def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded():
+def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded_when_asked():
     import json
 
     rows = [
@@ -213,7 +213,7 @@ def test_worksheet_rows_show_as_a_table_and_keep_the_json_lines_folded():
         json.dumps({'worksheet': 'VAR1', 'row': 3, 'cells': [
             {'column': 'A', 'value': 'a|b', 'hyperlink': 'https://x'}]}, ensure_ascii=False),
     ]
-    out = vault.worksheet_tables('\n'.join(rows + ['Plain text']))
+    out = vault.worksheet_tables('\n'.join(rows + ['Plain text']), raw_rows=True)
     assert '| Row | A — Device | C |' in out
     assert '| 2 | ECU | 123<br>Formula: =B2 |' in out
     assert r'| 3 | a\|b<br>Link: https://x |  |' in out
@@ -383,3 +383,95 @@ def test_vault_related_line_after_each_section_resolves(export_dir, tmp_path):
     assert "Related: [[Pump- P40#Motor|Pump: P40 › Motor]] (0.70)" in (root / "Line.md").read_text()
     assert result["related_lines"] == 2 and result["related_links"] == 3
     assert vault.check_vault(tmp_path / "v")["ok"]
+
+
+# --- review remarks --------------------------------------------------------------------------------------------
+
+class _Rows:
+    """A stand-in vector table: counts the rows a query hands back, and honours `id IN (...)` filters."""
+
+    def __init__(self, rows):
+        self.rows, self.delivered, self.filter = rows, 0, None
+
+    def count_rows(self):
+        return len(self.rows)
+
+    def query(self):
+        self.filter = None
+        return self
+
+    def where(self, expr):
+        import re
+        self.filter = set(re.findall(r"'([^']*)'", expr))
+        return self
+
+    def limit(self, _n):
+        return self
+
+    def select(self, _cols):
+        return self
+
+    def to_list(self):
+        out = [r for r in self.rows if self.filter is None or str(r["id"]) in self.filter]
+        self.delivered += len(out)
+        return out
+
+
+def test_section_vectors_read_only_the_scopes_rows():
+    import numpy as np
+
+    from docmem import store, vault_related
+    cent = _Rows([{"id": f"s{k}", "vector": np.ones(4, dtype=np.float32)} for k in range(2000)])
+    pas = _Rows([{"id": f"p{k}", "vector": np.ones(4, dtype=np.float32)} for k in range(5000)])
+
+    class KB:
+        def _vectors(self, name):
+            return cent if name == store.SECTION_CENTROIDS else pas
+
+        def edges(self, rels):
+            return [("p1", "x1", None, None), ("p2", "x1", None, None), ("p9", "s9999", None, None)]
+    out = vault_related.section_vectors(KB(), ["s1", "s2", "x1"])
+    assert set(out) == {"s1", "s2", "x1"}
+    assert cent.delivered <= 3 and pas.delivered <= 2  # never the whole multi-project table
+
+
+def test_nearest_in_blocks_equals_the_full_matrix():
+    import numpy as np
+
+    from docmem import vault_related
+    rng = np.random.default_rng(3)
+    vecs = {f"s{k}": (v := rng.normal(size=8).astype(np.float32)) / np.linalg.norm(v) for k in range(60)}
+    doc_of = {s: f"d{k % 9}" for k, s in enumerate(sorted(vecs))}
+    full = vault_related.nearest(vecs, doc_of, k=3, min_sim=0.1)
+    assert vault_related.nearest(vecs, doc_of, k=3, min_sim=0.1, block=7) == full
+
+
+def test_note_names_take_the_folder_when_files_share_a_name():
+    docs = [{"uri": f"https://example.sharepoint.com/sites/p/Shared Documents/{d}/ICD.xlsx", "title": "ICD.xlsx",
+             "original_uri": None} for d in ("SYS-A_B0", "SYS-A_B1", "Archive")]
+    docs.append({"uri": "file:///x/a.md", "title": "Notes", "original_uri": None})
+    docs.append({"uri": "file:///x/b.md", "title": "Notes", "original_uri": None})  # same folder: numbered
+    names = vault.note_names(docs)
+    assert [names[d["uri"]] for d in docs] == ["SYS-A_B0 - ICD.xlsx", "SYS-A_B1 - ICD.xlsx", "Archive - ICD.xlsx",
+                                              "Notes", "Notes (2)"]
+
+
+def test_vault_folders_are_private(export_dir, tmp_path):
+    import os
+    import stat
+    vault.write_vault(export_dir, tmp_path / "v")
+    for d in [tmp_path / "v", *(p for p in (tmp_path / "v").rglob("*") if p.is_dir())]:
+        assert stat.S_IMODE(os.stat(d).st_mode) & 0o077 == 0, d
+
+
+def test_worksheet_notes_hold_the_table_once_unless_raw_rows_are_asked():
+    rows = [json.dumps({'worksheet': 'S', 'row': 2, 'cells': [{'column': 'A', 'value': '45 W'}]})]
+    out = vault.worksheet_tables("\n".join(rows))
+    assert "| 2 | 45 W |" in out and "```json" not in out and out.count("45 W") == 1
+    assert "```json" in vault.worksheet_tables("\n".join(rows), raw_rows=True)
+
+
+def test_ai_generated_vision_sections_are_flagged():
+    sec = {"path": "Wiring diagram › AI-generated description", "status": "ok"}
+    out = vault.section_block(sec, "Two boxes joined by a bus at 45 W.")
+    assert "[!warning]" in out and "not from the source" in out and "45 W" in out

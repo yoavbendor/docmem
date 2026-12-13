@@ -68,11 +68,14 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
         for c in cands:
             if c.offset <= offset < c.offset + c.length:
                 best = c
-        if best is None:  # text before the first heading: a section for the whole file
+        if best is None:  # text before the first heading: a section up to that heading (or the whole file)
+            end = min((s.offset for s in secs if s.offset > offset), default=doc["size"])
             best = DocSection(name=uri, key=store.key("section", uri, path, "lead"), path=path, level=0,
-                              offset=0, length=doc["size"], line=1, doc=f)
+                              offset=0, length=end, line=1, doc=f)
             secs.append(best)
-            sec_by_path[path] = [best]
+            # kept beside the headed sections of the same path (a page whose first heading is its title): the
+            # passages under that heading stay in it
+            sec_by_path.setdefault(path, []).append(best)
         return best
 
     pas, occ = [], {}
