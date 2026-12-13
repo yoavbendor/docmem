@@ -18,6 +18,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
@@ -95,14 +96,18 @@ def _notes(run):
             for p in run["vault"].rglob("*.md")}
 
 
+def _source_of(text):
+    """The corpus-relative path of the file a note was made from (its front matter's `source:`)."""
+    m = re.search(r"^source: (\S+)$", text, re.M)
+    path = unquote(urlsplit(m.group(1)).path) if m else ""
+    return path.split("/corpus/", 1)[-1] if "/corpus/" in path else None
+
+
 def _note_for(run, key):
-    """The vault note made from corpus file ``key`` (by its source path in the note)."""
+    """The vault note made from corpus file ``key``, found by its source path: names and folder names repeat
+    (Engineering/, Engineering/Archive/ and Engineering/Drafts/ each hold a System Specification)."""
     rel = run["truth"]["files"][key]
-    name = Path(rel).name
-    folder = Path(rel).parent.name
-    hits = [(n, t) for n, t in _notes(run).items() if name.rsplit(".", 1)[0] in n
-            and (folder in n or folder in t or rel.replace(" ", "%20") in t or rel in t)]
-    return hits
+    return [(n, t) for n, t in _notes(run).items() if _source_of(t) == rel]
 
 
 def every_document_exported(run):
@@ -172,6 +177,16 @@ def old_revisions_marked(run):
     return not unmarked, f"not marked before the first section: {unmarked}"
 
 
+def current_not_marked(run):
+    """The current documents carry no revision status: marking everything old would hide the values that count."""
+    marked = []
+    for key in run["truth"]["current"]:
+        hits = _note_for(run, key)
+        if not hits or "revision_status:" in hits[0][1].split("\n---\n", 1)[0]:
+            marked.append(key)
+    return not marked, f"marked as not current: {marked}"
+
+
 def source_folder_in_note(run):
     """Each note names the folder its file came from (Interfaces/SKID-B1), so a note's text tells variants apart."""
     missing = []
@@ -212,10 +227,10 @@ CHECKS = {
     "requirement IDs are in the vault": (requirement_ids_present, None),
     "vault folders are private": (vault_private, None),
     "every variant value is in the vault": (variant_values_present, None),
-    "old revisions are marked": (old_revisions_marked,
-                                 "docmem does not read revision status; Archive/ and Drafts/ notes look current"),
+    "old revisions are marked": (old_revisions_marked, None),
+    "current documents are not marked": (current_not_marked, None),
     "the source folder is in the note": (source_folder_in_note, None),
-    "PDF and HTML copies are linked": (copies_linked, "the same document in two formats gives two unlinked notes"),
+    "PDF and HTML copies are linked": (copies_linked, None),
     "conflicting values are flagged": (conflicts_flagged,
                                        "docmem does not compare values across documents (the model loop's "
                                        "conflict finder does)"),

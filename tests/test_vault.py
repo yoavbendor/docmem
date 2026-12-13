@@ -475,3 +475,47 @@ def test_ai_generated_vision_sections_are_flagged():
     sec = {"path": "Wiring diagram › AI-generated description", "status": "ok"}
     out = vault.section_block(sec, "Two boxes joined by a bus at 45 W.")
     assert "[!warning]" in out and "not from the source" in out and "45 W" in out
+
+
+@pytest.mark.parametrize("uri,text,want", [
+    ("file:///c/Eng/Archive/Spec.html", "Overview text.", "superseded"),
+    ("file:///c/Eng/Old%20versions/Spec.html", "", "superseded"),
+    ("file:///c/Eng/Drafts/Spec.html", "", "draft"),
+    ("file:///c/Eng/Spec.html", "Revision B · Status: Superseded · Owner: X", "superseded"),
+    ("file:///c/Eng/Spec.html", "Document status: Draft", "draft"),
+    ("file:///c/Eng/Spec.html", "Revision C · Status: Approved", None),
+    ("file:///c/Eng/Spec.html", "The archive of drafts is kept elsewhere.", None),
+    ("https://x.sharepoint.com/sites/p/Shared Documents/Archive/ICD.xlsx", "", "superseded"),
+])
+def test_revision_status_from_folder_or_status_line(uri, text, want):
+    doc = {"uri": uri, "title": "Spec", "original_uri": None}
+    assert vault.revision_status(doc, [{"text": text, "status": "ok"}]) == want
+
+
+def test_copies_are_one_document_in_two_formats():
+    docs = [{"uri": "file:///c/Thermal/Thermal%20ICD.pdf", "title": "Thermal ICD", "original_uri": None},
+            {"uri": "file:///c/Thermal/Thermal%20ICD.html", "title": "Thermal ICD", "original_uri": None},
+            {"uri": "file:///c/Other/Thermal%20ICD.html", "title": "Thermal ICD", "original_uri": None},
+            {"uri": "file:///c/Eng/Spec.docx", "title": "Spec.docx", "original_uri": None},
+            {"uri": "docmem-docx:///c/Eng/Spec.docx", "title": "Spec.docx (PDF extraction)", "original_uri": None}]
+    got = vault.same_documents(docs)
+    assert got[docs[0]["uri"]] == [docs[1]["uri"]] and got[docs[1]["uri"]] == [docs[0]["uri"]]
+    assert docs[2]["uri"] not in got  # another folder: another document
+    assert got[docs[3]["uri"]] == [docs[4]["uri"]]
+
+
+def test_notes_carry_revision_status_and_same_as(export_dir, tmp_path):
+    vault.write_vault(export_dir, tmp_path / "v")
+    for note in (tmp_path / "v").rglob("*.md"):
+        text = note.read_text(encoding="utf-8")
+        if text.startswith("---\n"):
+            meta = yaml.safe_load(text[4:text.index("\n---\n", 4)])
+            assert "revision_status" not in meta or meta["revision_status"] in ("superseded", "draft")
+
+
+def test_same_documents_need_a_file_format_suffix():
+    """`John_F._Kennedy` and `John_F._Kennedy_1960_campaign` share a stem only if `._Kennedy` were a suffix."""
+    docs = [{"uri": f"https://en.wikipedia.org/w/index.php?oldid={i}", "title": t,
+             "original_uri": f"https://en.wikipedia.org/wiki/{t.replace(' ', '_')}"}
+            for i, t in enumerate(["John F. Kennedy", "John F. Kennedy 1960 campaign"])]
+    assert vault.same_documents(docs) == {}
