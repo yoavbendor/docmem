@@ -118,14 +118,68 @@ def display_title(doc):
     return name
 
 
-def _folder(doc):
-    """The folder a document sits in (a SharePoint library folder, a directory), or ''."""
+def _doc_path(doc):
+    """The document's file path (a SharePoint library path, a local path), or None."""
     for s in (doc.get("original_uri") or "", doc["uri"]):
         path = filename_from_source(s) if "file=" in s else unquote(urlsplit(s).path)
-        parent = PurePosixPath(path).parent.name if path else ""
-        if parent:
-            return parent
-    return ""
+        if path and PurePosixPath(path).parent.name:
+            return PurePosixPath(path)
+    return None
+
+
+def _folder(doc):
+    """The folder a document sits in (a SharePoint library folder, a directory), or ''."""
+    path = _doc_path(doc)
+    return path.parent.name if path else ""
+
+
+# folders that hold old or unfinished revisions, and the status line a document states its own status in
+SUPERSEDED_FOLDER = re.compile(r"^(?:archives?|archived|old(?: versions?)?|obsolete|superseded|previous(?: versions?)?|"
+                               r"history|retired|withdrawn)$", re.I)
+DRAFT_FOLDER = re.compile(r"^(?:drafts?|wip|work in progress|proposed|in review)$", re.I)
+STATUS_LINE = re.compile(r"\bstatus\s*[:=]\s*\**\s*(superseded|obsolete|withdrawn|cancell?ed|retired|draft|proposed|"
+                         r"in review|preliminary)\b", re.I)
+
+
+def revision_status(doc, sections):
+    """"superseded" or "draft" when the document's folder (`Archive/`, `Drafts/`) or its own status line near the
+    top ("Status: Superseded") says so; None for a current document or one that does not say."""
+    path = _doc_path(doc)
+    folders = [p for p in (path.parent.parts if path else ())]
+    found = set()
+    if any(SUPERSEDED_FOLDER.match(f) for f in folders):
+        found.add("superseded")
+    if any(DRAFT_FOLDER.match(f) for f in folders):
+        found.add("draft")
+    head = "\n".join(s.get("text") or "" for s in sections if s.get("status", "ok") == "ok")[:2000]
+    m = STATUS_LINE.search(head)
+    if m:
+        found.add("draft" if m.group(1).lower() in ("draft", "proposed", "in review", "preliminary") else "superseded")
+    return "superseded" if "superseded" in found else ("draft" if found else None)
+
+
+COPY_FORMATS = {*DOCUMENT_EXTENSIONS, ".html", ".htm", ".md", ".rst", ".txt", ".doc", ".ppt", ".odt", ".rtf",
+                ".reqif", ".reqifz", ".xml"}
+
+
+def same_documents(docs):
+    """{uri: [uris of the same document in another format]}: files of one name in one folder with different
+    suffixes (`Thermal ICD.pdf` and `.html`), and a DOCX with its PDF extraction."""
+    groups = defaultdict(list)
+    for d in docs:
+        path = _doc_path(d)
+        if path is None or path.suffix.lower() not in COPY_FORMATS:  # `John_F._Kennedy` has no format suffix
+            continue
+        stem = PurePosixPath(display_title(d).removesuffix(PDF_EXTRACTION)).stem if display_title(d).lower().endswith(
+            DOCUMENT_EXTENSIONS) else path.stem
+        groups[(str(path.parent).casefold(), stem.casefold())].append(d)
+    out = {}
+    for group in groups.values():
+        kinds = {(_doc_path(d).suffix.lower(), display_title(d).endswith(PDF_EXTRACTION)) for d in group}
+        if len(group) > 1 and len(kinds) == len(group):
+            for d in group:
+                out[d["uri"]] = [o["uri"] for o in group if o is not d]
+    return out
 
 
 def note_names(docs, taken=()):
@@ -515,7 +569,7 @@ def embed_images(text, copied, stats):
     return MD_IMAGE.sub(swap, text)
 
 
-def front_matter(doc, sections, exported):
+def front_matter(doc, sections, exported, revision=None, same_as=()):
     sha = next((s.get("doc_sha256") for s in sections if s.get("doc_sha256")), None)
     data = {
         "title": display_title(doc),
@@ -529,6 +583,11 @@ def front_matter(doc, sections, exported):
         "exported": exported,
         "tags": ["docmem", f"docmem/status/{doc['status']}", f"docmem/source/{doc['source_type']}"],
     }
+    if revision:  # superseded or draft: see revision_status
+        data["revision_status"] = revision
+        data["tags"].append(f"docmem/revision/{revision}")
+    if same_as:
+        data["same_as"] = [f"[[{n}]]" for n in same_as]
     return "---\n" + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000) + "---"
 
 
@@ -578,6 +637,7 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
     others = {p.rsplit("/", 1)[-1][:-3] for p in vault_files(vault_dir) if p.endswith(".md")
               and not p.startswith(f"{scope_dir}/")}
     names = note_names(docs, others)
+    twins = same_documents(docs)
     copies = {doc["uri"]: copy_assets(doc, export_dir, root, scope_dir, names[doc["uri"]]) for doc in docs}
     # every file the vault will hold names the links: the ones on disk, and the notes and pages still to write
     planned = [f"{scope_dir}/{n}.md" for n in names.values()] + [
@@ -596,7 +656,15 @@ def write_vault(export_dir, vault_dir, *, phrases=(), indexes=True, max_refs=200
         source = doc.get("original_uri")
         header = (f"> [!info] Source\n> [Open original ↗]({source}) · status `{doc['status']}`"
                   if source else f"> [!info] Source\n> No public original location · status `{doc['status']}`")
-        blocks = [front_matter(doc, ss, coverage["generated_at"]), header]
+        status = revision_status(doc, ss)
+        same = [names[u] for u in twins.get(doc["uri"], [])]
+        blocks = [front_matter(doc, ss, coverage["generated_at"], status, same), header]
+        if status:
+            blocks.append(f"> [!caution] {status.capitalize()} revision\n> The folder or the document's own status "
+                          f"line marks this as a {status} revision: a value here may not be the current one.")
+        if same:
+            blocks.append("> [!info] Same document\n> " + " · ".join(f"[[{n}]]" for n in same)
+                          + " (the same document in another format)")
         copied = copies[doc["uri"]]
         stats["attachments"] += len(copied)
         if asset_block(copied, form):

@@ -172,6 +172,16 @@ def old_revisions_marked(run):
     return not unmarked, f"not marked before the first section: {unmarked}"
 
 
+def current_not_marked(run):
+    """The current documents carry no revision status: marking everything old would hide the values that count."""
+    marked = []
+    for key in run["truth"]["current"]:
+        hits = _note_for(run, key)
+        if not hits or "revision_status:" in hits[0][1].split("\n---\n", 1)[0]:
+            marked.append(key)
+    return not marked, f"marked as not current: {marked}"
+
+
 def source_folder_in_note(run):
     """Each note names the folder its file came from (Interfaces/SKID-B1), so a note's text tells variants apart."""
     missing = []
@@ -212,10 +222,10 @@ CHECKS = {
     "requirement IDs are in the vault": (requirement_ids_present, None),
     "vault folders are private": (vault_private, None),
     "every variant value is in the vault": (variant_values_present, None),
-    "old revisions are marked": (old_revisions_marked,
-                                 "docmem does not read revision status; Archive/ and Drafts/ notes look current"),
+    "old revisions are marked": (old_revisions_marked, None),
+    "current documents are not marked": (current_not_marked, None),
     "the source folder is in the note": (source_folder_in_note, None),
-    "PDF and HTML copies are linked": (copies_linked, "the same document in two formats gives two unlinked notes"),
+    "PDF and HTML copies are linked": (copies_linked, None),
     "conflicting values are flagged": (conflicts_flagged,
                                        "docmem does not compare values across documents (the model loop's "
                                        "conflict finder does)"),
