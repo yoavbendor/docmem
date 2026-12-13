@@ -7,7 +7,7 @@
 With --related K, each section is followed by a `Related:` line linking its K nearest sections of other documents
 in the export, by the stored section vectors (docmem.vault_related; no embedding, no source read). Writing the vault
 under /dev/shm keeps the text in memory only: it is gone at reboot, or when the folder is removed.
-3 links at --min-sim 0.8 is what the Apollo evaluation supports (rsysdsl docs/eval/wiki_vs_docmem): a judge rated
+3 links at --min-sim 0.8 is what a link evaluation on a 400-page wiki supports (rsysdsl docs/eval/wiki_vs_docmem): a judge rated
 30 % of links below 0.8 useful, 42 % at 0.80-0.85 and 55 % above, against 32 % for the links in the text.
 
 One note per document, in export order, named after its title (made safe for file names and links; a
