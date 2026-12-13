@@ -18,6 +18,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
@@ -95,14 +96,18 @@ def _notes(run):
             for p in run["vault"].rglob("*.md")}
 
 
+def _source_of(text):
+    """The corpus-relative path of the file a note was made from (its front matter's `source:`)."""
+    m = re.search(r"^source: (\S+)$", text, re.M)
+    path = unquote(urlsplit(m.group(1)).path) if m else ""
+    return path.split("/corpus/", 1)[-1] if "/corpus/" in path else None
+
+
 def _note_for(run, key):
-    """The vault note made from corpus file ``key`` (by its source path in the note)."""
+    """The vault note made from corpus file ``key``, found by its source path: names and folder names repeat
+    (Engineering/, Engineering/Archive/ and Engineering/Drafts/ each hold a System Specification)."""
     rel = run["truth"]["files"][key]
-    name = Path(rel).name
-    folder = Path(rel).parent.name
-    hits = [(n, t) for n, t in _notes(run).items() if name.rsplit(".", 1)[0] in n
-            and (folder in n or folder in t or rel.replace(" ", "%20") in t or rel in t)]
-    return hits
+    return [(n, t) for n, t in _notes(run).items() if _source_of(t) == rel]
 
 
 def every_document_exported(run):

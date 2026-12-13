@@ -43,3 +43,10 @@ def test_header_row_is_not_a_data_row_of_quantities():
             ("PumpSpeedCmd", "Pump controller", "Coolant pump", "CAN", "500 kbps", "24 V", "2.5 A"),
             ("PressureFeedback", "Pressure sensor", "Pump controller", "Analog", "4-20 mA", "24 V", "0.02 A")]
     assert structured.header_index(rows) == 0
+
+
+def test_each_corpus_file_has_exactly_one_note(run):
+    """The checks look notes up by file: a lookup that matched several notes (the Engineering/, Archive/ and Drafts/
+    specs share a name and a folder name) checked whichever the filesystem listed first."""
+    counts = {key: len(corporate_check._note_for(run, key)) for key in run["truth"]["files"]}
+    assert all(n == 1 for n in counts.values()), counts
