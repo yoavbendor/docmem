@@ -25,13 +25,25 @@ def _unit(v):
     return v / n if n > 0 else None
 
 
+_CHUNK = 500  # ids per `id IN (...)` filter
+
+
+def _rows(table, ids):
+    """The (id, vector) rows of the given ids only: a vector table holds every project of the database."""
+    ids = sorted(ids)
+    for start in range(0, len(ids), _CHUNK):
+        chunk = ", ".join("'" + str(i).replace("'", "''") + "'" for i in ids[start:start + _CHUNK])
+        yield from table.query().where(f"id IN ({chunk})").limit(None).select(["id", "vector"]).to_list()
+
+
 def section_vectors(kb, section_ids):
-    """{section id: unit vector} for the given sections: the stored centroid, else the passages' mean."""
+    """{section id: unit vector} for the given sections: the stored centroid, else the passages' mean. Only the
+    rows of these sections and their passages are read."""
     want = {str(s) for s in section_ids}
     out = {}
     table = kb._vectors(store.SECTION_CENTROIDS)
-    if table is not None and table.count_rows():
-        for r in table.query().limit(None).select(["id", "vector"]).to_list():
+    if table is not None and table.count_rows() and want:
+        for r in _rows(table, want):
             sid = str(r["id"])
             if sid in want and (v := _unit(r["vector"])) is not None:
                 out[sid] = v
@@ -41,7 +53,7 @@ def section_vectors(kb, section_ids):
         ptable = kb._vectors(store.PASSAGES)
         if sec_of and ptable is not None:
             acc = defaultdict(list)
-            for r in ptable.query().limit(None).select(["id", "vector"]).to_list():
+            for r in _rows(ptable, sec_of):
                 sid = sec_of.get(str(r["id"]))
                 if sid:
                     acc[sid].append(np.asarray(r["vector"], dtype=np.float32))
@@ -51,28 +63,31 @@ def section_vectors(kb, section_ids):
     return out
 
 
-def nearest(vectors, doc_of, k=5, min_sim=0.6):
+def nearest(vectors, doc_of, k=5, min_sim=0.6, block=1024):
     """{section id: [(other section id, similarity), ...]}: up to ``k`` sections of other documents, one per
-    document, most similar first, each at least ``min_sim``. ``doc_of`` maps section id to its document."""
+    document, most similar first, each at least ``min_sim``. ``doc_of`` maps section id to its document. The
+    similarities are computed ``block`` rows at a time, so memory grows with the scope, not with its square."""
     ids = sorted(vectors)
     if len(ids) < 2 or k < 1:
         return {}
     m = np.stack([vectors[i] for i in ids])
-    sims = m @ m.T
     docs = [doc_of.get(i) for i in ids]
     out = {}
-    for row, sid in enumerate(ids):
-        picked, seen_docs = [], {docs[row]}
-        for col in np.argsort(-sims[row]):
-            s = float(sims[row, col])
-            if s < min_sim or len(picked) >= k:
-                break
-            if docs[col] in seen_docs:
-                continue
-            seen_docs.add(docs[col])
-            picked.append((ids[col], round(s, 3)))
-        if picked:
-            out[sid] = picked
+    for start in range(0, len(ids), block):
+        sims = m[start:start + block] @ m.T
+        for off, row_sims in enumerate(sims):
+            row = start + off
+            picked, seen_docs = [], {docs[row]}
+            for col in np.argsort(-row_sims):
+                s = float(row_sims[col])
+                if s < min_sim or len(picked) >= k:
+                    break
+                if docs[col] in seen_docs:
+                    continue
+                seen_docs.add(docs[col])
+                picked.append((ids[col], round(s, 3)))
+            if picked:
+                out[ids[row]] = picked
     return out
 
 
