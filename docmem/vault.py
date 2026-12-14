@@ -179,7 +179,28 @@ def same_documents(docs):
         if len(group) > 1 and len(kinds) == len(group):
             for d in group:
                 out[d["uri"]] = [o["uri"] for o in group if o is not d]
+    for src, extract in _extractions(docs):  # also when a sharing link names no file or folder
+        for a, b in ((src, extract), (extract, src)):
+            out.setdefault(a, [])
+            if b not in out[a]:
+                out[a].append(b)
     return out
+
+
+def _extractions(docs):
+    """(document uri, its PDF extraction's uri): a `docmem-docx://` URI names the bridge page and revision
+    (`index?oldid=N`) it was made from, which is the original's own URI."""
+    from .docx_pdf import uri_parts
+    by_uri = {d["uri"] for d in docs}
+    for d in docs:
+        if not d["uri"].startswith("docmem-docx://"):
+            continue
+        try:
+            index, oldid, _ = uri_parts(d["uri"])
+        except (ValueError, KeyError):
+            continue
+        if f"{index}?oldid={oldid}" in by_uri:
+            yield f"{index}?oldid={oldid}", d["uri"]
 
 
 def note_names(docs, taken=()):
