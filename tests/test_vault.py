@@ -519,3 +519,16 @@ def test_same_documents_need_a_file_format_suffix():
              "original_uri": f"https://en.wikipedia.org/wiki/{t.replace(' ', '_')}"}
             for i, t in enumerate(["John F. Kennedy", "John F. Kennedy 1960 campaign"])]
     assert vault.same_documents(docs) == {}
+
+
+def test_a_docx_from_an_opaque_sharing_link_pairs_with_its_pdf_extraction():
+    """An opaque sharing link names no file or folder; the extraction's URI names the bridge revision it came from."""
+    docx = {"uri": "http://127.0.0.1:8080/w/index.php?oldid=12",
+            "title": "SharePoint/example.sharepoint.com/:w:/s/proj/EaBcDeF", "original_uri": None}
+    pdf = {"uri": "docmem-docx://127.0.0.1:8080/w/index.php?oldid=12&drive=d1&item=i1&version=3",
+           "title": "SharePoint/example.sharepoint.com/:w:/s/proj/EaBcDeF (PDF extraction)", "original_uri": None}
+    other = {"uri": "docmem-docx://127.0.0.1:8080/w/index.php?oldid=13&drive=d1&item=i2&version=1",
+             "title": "SharePoint/example.sharepoint.com/:w:/s/proj/EzZz (PDF extraction)", "original_uri": None}
+    got = vault.same_documents([docx, pdf, other])
+    assert got[docx["uri"]] == [pdf["uri"]] and got[pdf["uri"]] == [docx["uri"]]
+    assert other["uri"] not in got
