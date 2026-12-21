@@ -1,0 +1,50 @@
+[
+ {
+  "id": "t_power",
+  "q": "How is electrical power generated, stored, switched and distributed in the OreSat satellites? Which parts take part?"
+ },
+ {
+  "id": "t_radio",
+  "q": "Which radios does the satellite have, what does each one do, and which card carries it?"
+ },
+ {
+  "id": "t_wheels",
+  "q": "Describe the reaction wheels: controller, states, commands, telemetry and which satellites carry them."
+ },
+ {
+  "id": "t_solar",
+  "q": "Describe the solar modules: number per satellite, cells, electronics, telemetry and connection to the satellite."
+ },
+ {
+  "id": "t_gps",
+  "q": "Describe the GPS receiver card: parts, processor, antenna, data it gives and its state in orbit."
+ },
+ {
+  "id": "t_startracker",
+  "q": "Describe the star tracker card: parts, processor, software, data and how OreSat1's version differs."
+ },
+ {
+  "id": "t_cfc",
+  "q": "Describe the Cirrus Flux Camera payload: purpose, sensor, cooling, processor and which satellites carry it."
+ },
+ {
+  "id": "t_status",
+  "q": "What problems and failures have been found in orbit or in development, per satellite?"
+ },
+ {
+  "id": "t_struct",
+  "q": "Describe the mechanical structure: frame, end caps, end cards, backplane, sizes and materials."
+ },
+ {
+  "id": "t_opd",
+  "q": "What is the OreSat Power Domain, how does it work and which cards does it control?"
+ },
+ {
+  "id": "t_canbus",
+  "q": "How do the cards talk to each other? Give the bus, protocol, node addresses and time synchronisation."
+ },
+ {
+  "id": "t_ops",
+  "q": "Describe launch, orbit, beacons and ground operations of each satellite, with dates."
+ }
+]

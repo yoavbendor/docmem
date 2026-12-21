@@ -834,6 +834,9 @@ docmem map add   --db "$HOME/.local/share/docmem/kb" "Relief opens at 8 bar" --a
 - **The overview stays a page**: each section is capped, the detail is in the component cards.
 - The map holds claims and line numbers under `<db>/map`, no passage text, and never changes how search ranks.
 
+On a test with 35 technical files the map helped a small agent with open requests, and LLM enrichment (`--enrich`) added
+nothing measurable ([results](docs/eval/2026-12-21-librarian/RESULTS.md)). Build the map first.
+
 ### Engineering catalog and demand-driven learned index
 
 `docmem` maintains a local, zero-URI-read catalog over controlled part/spec identifiers (`id_prefixes` in `docmem.json`), demand-driven learned aliases, and engineering-native LLM entities (`DocEntity`, optionally embedded in `DocEntity_name` when `"embed_entities": true` in `docmem.json`).
