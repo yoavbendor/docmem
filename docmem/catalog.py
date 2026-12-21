@@ -41,6 +41,27 @@ def norm_term(term: str) -> str:
     return re.sub(r"\s+", " ", str(term or "")).strip().lower()
 
 
+_STOPWORDS = frozenset(
+    "a an and are as at be by can do does for from has have how in into is it its of on or that the their "
+    "there these this to was were what when where which who why will with".split())
+
+
+def learnable(term: str) -> bool:
+    """Whether a search may teach the catalog ``term``: a name, an acronym, an ID, or a phrase of at least
+    two content words. A plain single word ("card", "status") is not: it fits passages all over a KB, and
+    keyword search already finds it. ``catalog pin`` still accepts any term."""
+    words = [w for w in re.findall(r"[^\W_][\w.\-/]*", str(term or "")) if w.lower() not in _STOPWORDS]
+    if len(words) >= 2:
+        return True
+    return bool(words) and (any(c.isdigit() for c in words[0]) or any(c.isupper() for c in words[0][1:]))
+
+
+def whole_words(needle: str, text: str) -> bool:
+    """Whether ``needle`` occurs in ``text`` at word boundaries (both normalized)."""
+    n = norm_term(needle)
+    return bool(n) and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", norm_term(text)) is not None
+
+
 def _sidecar_path(db: Path) -> Path:
     return Path(db) / SIDECAR_NAME
 
@@ -102,7 +123,7 @@ def record_learned(
     """Append verified ``(term -> passage_id)`` promotions to the sidecar log (zero Lance writes)."""
     display = re.sub(r"\s+", " ", str(term or "")).strip()
     norm = norm_term(display)
-    if len(norm) < 2 or not passage_ids:
+    if len(norm) < 2 or not passage_ids or (source != "pin" and not learnable(display)):
         return 0
     pids = [str(p) for p in dict.fromkeys(passage_ids) if str(p)]
     if not pids:
@@ -302,8 +323,11 @@ async def prune_learned(
     min_hits: int = 2,
     unused_days: float | None = None,
     dry_run: bool = False,
+    common_only: bool = False,
 ) -> dict:
-    """Remove rarely used learned terms (and their ``DocTarget(kind='alias')`` nodes + edges)."""
+    """Remove rarely used learned terms (and their ``DocTarget(kind='alias')`` nodes + edges). With
+    ``common_only``, remove instead the plain words older versions learned (see `learnable`), however
+    often they were used."""
     db = kb.root
     cutoff = (
         datetime.now(timezone.utc) - timedelta(days=unused_days)
@@ -341,7 +365,12 @@ async def prune_learned(
                     too_old = last < cutoff
                 except ValueError:
                     too_old = False
-            if low_hits or too_old:
+            if common_only:
+                disp = str(st.get("term") or (alias_nodes.get(n) or {}).get("term") or n)
+                if learnable(disp):
+                    continue
+                to_prune.append(n)
+            elif low_hits or too_old:
                 to_prune.append(n)
 
         if dry_run or not to_prune:
@@ -487,7 +516,7 @@ async def lookup(
     terms = active_terms(kb.root, kb)
     matched_norms: list[str] = []
     for n, display in terms.items():
-        if n == q_norm or n in q_norm or q_norm in n:
+        if n == q_norm or whole_words(n, q_norm) or whole_words(q_norm, n):
             matched_norms.append(n)
     if matched_norms:
         matched_learned.update(matched_norms)
@@ -530,7 +559,7 @@ async def lookup(
             continue
         if ename == q_norm:
             matched_ent_ids[str(r["id"])] = (80.0, props)
-        elif q_norm in ename or ename in q_norm:
+        elif whole_words(q_norm, ename) or whole_words(ename, q_norm):
             matched_ent_ids[str(r["id"])] = (70.0, props)
         elif len(q_norm) >= 3 and q_norm in edesc:
             matched_ent_ids.setdefault(str(r["id"]), (55.0, props))
@@ -623,7 +652,7 @@ async def upgrade_enrichment(
     dry_run: bool = False,
 ) -> dict:
     """Re-read existing indexed documents as if for the first time, upgrading them to
-    engineering-native ``enrich/2`` entities/summaries/topics while also re-scanning controlled IDs
+    engineering-native ``enrich/3`` entities/summaries/topics while also re-scanning controlled IDs
     and all active learned terms."""
     import time
 
@@ -884,7 +913,7 @@ async def upgrade_enrichment(
                 )
             summary["docs_upgraded"] += 1
     finally:
-        await enricher.client.close()
+        await enricher.close() if hasattr(enricher, 'close') else await enricher.client.close()
 
     summary["enrich_usage"] = enricher.budget.as_dict()
     summary["seconds"] = round(time.time() - t0, 2)
@@ -923,6 +952,8 @@ def catalog_main(argv=None) -> None:
     p_prune.add_argument("--db", type=Path, required=True)
     p_prune.add_argument("--min-hits", type=int, default=2, help="prune terms with fewer than N hits (default: 2)")
     p_prune.add_argument("--unused-days", type=float, default=None, help="also prune terms unused for N days")
+    p_prune.add_argument("--common", action="store_true",
+                         help="prune only plain single words (e.g. \"card\") that older versions learned")
     p_prune.add_argument("--dry-run", action="store_true", help="show what would be pruned without modifying")
 
     a = ap.parse_args(argv)
@@ -942,7 +973,8 @@ def catalog_main(argv=None) -> None:
         print(json.dumps(catalog_stats(kb), ensure_ascii=False, indent=2))
     elif a.action == "prune":
         res = asyncio.run(
-            prune_learned(kb, min_hits=a.min_hits, unused_days=a.unused_days, dry_run=a.dry_run)
+            prune_learned(kb, min_hits=a.min_hits, unused_days=a.unused_days, dry_run=a.dry_run,
+                          common_only=a.common)
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
 
@@ -951,7 +983,7 @@ def upgrade_enrichment_main(argv=None) -> None:
     """CLI entry point for ``docmem upgrade-enrichment``."""
     ap = argparse.ArgumentParser(
         prog="docmem upgrade-enrichment",
-        description="Re-read existing documents and upgrade them to engineering-native enrich/2.",
+        description="Re-read existing documents and upgrade them to engineering-native enrich/3.",
     )
     ap.add_argument("--db", type=Path, required=True)
     ap.add_argument("--api-base", default=None, help="OpenAI-compatible base URL (or DOCMEM_API_BASE)")
@@ -965,7 +997,7 @@ def upgrade_enrichment_main(argv=None) -> None:
         action="store_true",
         help="keep DocEntity nodes graph-only (overrides docmem.json embed_entities)",
     )
-    ap.add_argument("--force", action="store_true", help="re-enrich even documents already on enrich/2")
+    ap.add_argument("--force", action="store_true", help="re-enrich even documents already on enrich/3")
     ap.add_argument("--limit", type=int, default=0, help="upgrade at most N documents (0 = all)")
     ap.add_argument("--dry-run", action="store_true", help="report how many documents would be upgraded")
     a = ap.parse_args(argv)

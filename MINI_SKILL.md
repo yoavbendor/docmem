@@ -1,34 +1,47 @@
-# docmem Mini-Skill (for Small / Context-Limited Agents)
+# docmem Mini-Skill: the librarian (for small agents)
 
-You only need **4 commands** to surf a `docmem` KB. Never guess flags or copy long URIs — use short handles (`H1`, `H2`, ...).
+Another agent will build a system model from your answer and will not open the documents. Your job is to deliver
+**everything the knowledge base says that it needs**, with sources, and to say what is missing. The first good hit is
+not the answer.
 
 ## Commands
 
-1. **Find** (fast, zero URI reads — returns short handles `H1`, `H2`, ...; automatically uses loaded ontology concepts to surface unlinked cross-doc hits and show concept breadcrumbs; pass `--scope <name>` to restrict to a saved project scope, or `--no-ontology` to disable):
-   ```bash
-   docmem find --db "$KB" --scope <name> "<part ID, subsystem, or question>"
-   ```
-2. **Read** (verified read-back — always read before citing; check `[status: ok]`; supports multiple handles at once):
-   ```bash
-   docmem read --db "$KB" H1 H2
-   ```
-   Use `--full` only if the section was truncated and you need the whole document. Use `docmem outline --db "$KB" H1` for a zero-URI-read table of contents with per-section handles.
-3. **Trace** (fast, zero URI reads — follow links, controlled IDs, ontology concepts, and mentioned entities; pass `--no-ontology` to disable concept hops):
-   ```bash
-   docmem trace --db "$KB" H1
-   docmem trace --db "$KB" ITM-1042
-   ```
-   `trace` assigns new handles (`H5`, `H6`, ...) to linked and concept-sibling passages so you can `read` them next.
-4. **Note** (save verified facts so you don't forget them across hops):
-   ```bash
-   docmem note --db "$KB" "Pyro-fuse cutoff <= 12 ms" --from H1
-   docmem note --db "$KB"
-   ```
-   When pulling structured modeling facts from a scoped corpus, you can also run `docmem next-fact --db "$KB" --scope <name> --batch 3` to get verbatim-verified `part`/`attribute`/`connection`/`requirement`/`state` facts one batch at a time.
+Write the KB path out (`--db /path/to/kb`), or leave `--db` away when `DOCMEM_DB` is set. Hits get short handles (`H1`, `H2`).
 
-## Rules
+| Step | Command | What it gives |
+|---|---|---|
+| 1 | `docmem map show` | the system map: variants, which document is the authority for what, components, interfaces, sources that disagree, what is not covered |
+| 2 | `docmem map show "inlet pump" "valve block"` | a card per component: every known fact with its variant and source line |
+| 3 | `docmem find "<words>"` | search. Each hit names its file; the folder often names the variant (`unit_b/cards.csv`) |
+| 4 | `docmem read H1 H2` or `docmem read unit_b/cards.csv:5` | the text itself, checked against the source |
+| 5 | `docmem map add "<fact>" --about "<component>" --from H1` | gives the next reader what the map lacked |
 
-- **Never cite a handle you haven't `read` with `[status: ok]`.** If `read` shows `changed` or `missing`, report it as a gap.
-- **Don't re-read `(already read)` handles** — run `docmem note --db "$KB"` to review facts you already pinned.
-- **If `find` returns 0 hits**, retry with a shorter keyword, a part ID (e.g. `ITM-1042`, `REQ-01`), or a broader subsystem name.
-- **If a fact is not in any verified passage**, say so explicitly instead of guessing.
+`docmem outline H1` lists a document's sections, `docmem trace H1` its links. `--session <name>` keeps your handles apart
+from another agent's. `find --scope <name>` stays in a saved scope.
+
+## How to work
+
+1. **Start with the map**, then the cards of every component the question touches. No map yet: search for the overview,
+   the parts list and the configuration files first.
+2. **Decide what is asked**: overview, list, value, interface, difference between variants, or everything for a model.
+   "Everything" means: identity and variants, parts with counts, values with units, interfaces with addresses and
+   frequencies, modes and states, status and known problems, conflicts, gaps.
+3. **Search for what the cards do not have.** Two or three searches with different words. For a list, find the complete
+   list (table, CSV, parts list) and give every entry.
+4. **Prefer the authority**: a configuration table or parts list over prose, the page of that variant over a general page.
+   Keep the variants apart: never give one variant's value to another.
+5. **Read before you cite**: open the source of each fact that matters, and cite only text with `[status: ok]`. The map
+   can be wrong or incomplete. `changed` or `missing` is a gap.
+6. **Report disagreement**: give both values and both sources. Do not pick one silently.
+7. **Not documented** is an answer, after three searches with different words. Never fill a gap from memory.
+8. **Leave the map better**: before you answer, add what you found that the cards lack, one short fact each, with the
+   source's own numbers. Also `--conflict` with two `--from`, `--gap` with three `--searched "..."`, and `--wrong F1a2b3c`
+   for an entry its source contradicts. A refused addition is fine: read why and go on.
+
+## Answer in this form
+
+- **Answer**: the facts, grouped by component, each with its source (`file:line` or section).
+- **Applies to**: which variant or revision each part holds for.
+- **Conflicts**: both values, both sources.
+- **Not found**: what was asked, or is needed to use the answer, and is not in the KB; what you searched.
+- **Complete?**: yes, no or unknown, and why (for a list: which source is the complete one).

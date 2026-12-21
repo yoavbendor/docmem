@@ -1,6 +1,8 @@
 # Using docmem for engineering research and system modeling
 
-Use this guide when the task is to investigate a system, connect evidence across documents, compare components, or build an evidence-backed technical description or SysML model. For corpus discovery, ingestion, index maintenance, or link changes, follow [builder/AGENTS.md](builder/AGENTS.md). For small or context-limited agents (e.g. Gemma 4 E2B/E4B), use the 4-command [MINI_SKILL.md](MINI_SKILL.md) (`docmem find`, `docmem read`, `docmem trace`, `docmem note`).
+Use this guide when the task is to investigate a system, connect evidence across documents, compare components, or build an evidence-backed technical description or SysML model. For corpus discovery, ingestion, index maintenance, or link changes, follow [builder/AGENTS.md](builder/AGENTS.md). For small agents, and for any agent that answers questions about a KB on behalf of another, use the librarian guide [MINI_SKILL.md](MINI_SKILL.md) (`docmem map`, `find`, `read`, `map add`): it defines what an answer must contain.
+
+Start with `docmem map show` when the KB has a system map: it names the variants, the components, the document that is the authority for each subject, the sources that disagree and what no document covers. `docmem map show "<component>"` lists the known facts with their source lines. Treat both as leads and read the source before citing.
 
 ## Start with the right corpus
 

@@ -14,7 +14,7 @@ import json
 import os
 import re
 
-ENRICH_SCHEMA_VERSION = "enrich/2"
+ENRICH_SCHEMA_VERSION = "enrich/3"
 
 SYSTEM = (
     "You extract a compact engineering knowledge record from document excerpts. Reply with one JSON "
@@ -27,9 +27,11 @@ SYSTEM = (
     '"<entity name>", "p": <passage number>}],\n'
     ' "topics": ["<2 to 5 broad engineering subjects of the document>"]}\n'
     "One summary per section number. Prioritize controlled parts, sub-assemblies, logical parts, "
-    "interfaces, signals, specs, build variants, and key concepts that matter to the text (at most 10), "
-    "and only relations stated in it between those entities (at most 8). Descriptions of at most 8 words. "
-    "Use only the excerpts. Keep the reply short: its length is the main cost.")
+    "interfaces, signals, specs, build variants, and key concepts that matter to the text. When the text "
+    "lists or tabulates parts, give every one of them, and only relations stated in it between those "
+    "entities. Name a thing as the text does, always with its passage numbers. Descriptions of at most 12 "
+    "words, with the main value if one is stated. Use only the excerpts. Keep the reply short: its length "
+    "is the main cost.")
 
 WORD = re.compile(r"\S+")
 
@@ -138,7 +140,16 @@ class Budget:
 
 class Enricher:
     def __init__(self, api_base, api_key, model, concurrency=2, budget=None, json_mode=True,
-                 max_tokens=2000, auth=None):
+                 max_tokens=4000, auth=None):
+        from . import llm
+
+        if llm.command_line() and not (api_base or os.environ.get("DOCMEM_API_BASE")):
+            self.client = llm.CommandChat(model=model)
+            self.model = self.client.model
+            self.sem = asyncio.Semaphore(concurrency)
+            self.budget = budget or Budget()
+            self.version = f"{ENRICH_SCHEMA_VERSION}:{self.model}"
+            return
         from openai import AsyncOpenAI
         import cognee_egress
         from .llm import api_token
@@ -162,7 +173,21 @@ class Enricher:
         self.json_mode, self.max_tokens = json_mode, max_tokens
         self.version = f"{ENRICH_SCHEMA_VERSION}:{self.model}"
 
+    async def close(self):
+        if hasattr(self.client, "close"):
+            await self.client.close()
+
     async def call(self, user: str):
+        from . import llm
+
+        if isinstance(self.client, llm.CommandChat):
+            self.budget.in_flight += 1
+            try:
+                text = await asyncio.to_thread(self.client.complete, SYSTEM, user)
+            finally:
+                self.budget.in_flight -= 1
+            self.budget.calls += 1
+            return llm.parse_json(text)
         kw = {"response_format": {"type": "json_object"}} if self.json_mode else {}
         self.budget.in_flight += 1
         try:
@@ -196,7 +221,7 @@ class Enricher:
                     return None, "budget"
                 try:
                     obj = await self.call(prompt(title, group, passages))
-                    return parse(obj or {}, group), None
+                    return place(parse(obj or {}, group), group, passages), None
                 except ValueError as e:  # unusable reply: at temperature 0 a retry repeats it
                     reason = f"{type(e).__name__}: {e}"[:200]
                     break
@@ -204,6 +229,17 @@ class Enricher:
                     reason = f"{type(e).__name__}: {e}"[:200]
             self.budget.failed += 1
             return None, reason
+
+
+def place(record: dict, group, passages) -> dict:
+    """Give an entity the model left without passage numbers the passages that contain its name: an entity
+    no passage mentions cannot be found."""
+    flat = [i for _, _, idx in group for i in idx]
+    for e in record["entities"]:
+        if not e["passages"]:
+            name = norm(e["name"])
+            e["passages"] = [i for i in flat if name in norm(passages[i]["text"])] or (flat if len(flat) == 1 else [])
+    return record
 
 
 def parse(obj: dict, group):

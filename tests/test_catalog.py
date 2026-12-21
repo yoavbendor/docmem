@@ -1,6 +1,6 @@
 """Tests for the engineering catalog, configurable controlled-part prefixes, demand-driven learned
 index (with automatic scanning on new/re-examined texts, hit counting, and pruning), DocEntity
-embeddings, and in-place enrich/2 upgrade."""
+embeddings, and in-place enrich/3 upgrade."""
 
 import asyncio
 import hashlib
@@ -280,9 +280,9 @@ def test_upgrade_enrichment_rereads_upgrades_to_enrich2_embeds_entities_and_scan
     assert up["learned_links"] >= 1
     assert _run(kb.has_collection(store.ENTITIES))
 
-    # File is marked enrich/2; second run without --force selects 0 docs
+    # File is marked enrich/3; second run without --force selects 0 docs
     f_nodes = _run(store.nodes_of(kb, "DocFile", [doc.resolve().as_uri()]))
-    assert f_nodes[0]["enriched_by"] == "enrich/2:stub-eng"
+    assert f_nodes[0]["enriched_by"] == "enrich/3:stub-eng"
     up2 = _run(catalog.upgrade_enrichment(db, api_base="http://stub", model="stub-eng"))
     assert up2["docs_selected"] == 0
 

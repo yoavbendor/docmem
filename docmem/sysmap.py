@@ -1,0 +1,819 @@
+"""The system map (`docmem map`): what the documents of a KB say about the system, by component.
+
+Search finds passages for someone who already knows what to ask. The map is for the step before: which
+variants and components exist, which document is the authority for what, what is known about each component,
+where sources disagree and what no source covers.
+
+    docmem map build                 read new and changed documents, one model call each, then join them
+    docmem map show                  the overview: short whatever the size of the KB
+    docmem map show "inlet pump"   the card of one component: every fact with its source line
+    docmem map add "..." --about "inlet pump" --from H3      a reader adds what the map lacks
+
+It lives in ``<db>/map``: ``docs/<key>.json`` holds the record of one document (claims and line numbers, no
+passage text), ``joined.json`` what joining them decided (names, variants, conflicts, gaps) and
+``added.jsonl`` what readers added. Three rules keep a growing map from going wrong:
+
+- every number in a claim must be on the lines it cites, else the claim is dropped (`check_numbers`);
+- an addition needs a passage its reader has read back, and is marked stale when that document changes;
+- the map never changes how search ranks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import time
+
+from filelock import FileLock
+
+from . import catalog, store
+
+VERSION = "map/1"
+CHUNK_CHARS = 24_000
+JOIN_NAMES = 250  # component names per joining call
+CONFLICT_CHARS = 24_000
+
+EXTRACT = """You read one technical document for a librarian and record what it says about the system it describes. The lines are numbered. Reply with one JSON object only:
+{"role": "<what this document is, at most 12 words>",
+ "authority_for": ["<what it is the complete or official source of, e.g. 'complete parts list of unit B'; often empty>"],
+ "variants": ["<system variant(s) or revision the document is about; the path often tells; empty if all>"],
+ "components": [{"name": "", "kind": "system|subsystem|assembly|part|software|signal|other", "parent": "<what it is part of, if stated>", "variants": [], "count": <number or null>, "line": <n>}],
+ "facts": [{"about": "<component name>", "attribute": "<short name>", "value": "<value with unit, or a short statement>", "variants": [], "line": <n>}],
+ "interfaces": [{"name": "", "from": "", "to": "", "medium": "<bus, protocol, signal, connector>", "details": "<addresses, frequencies, rates>", "line": <n>}],
+ "open": ["<what the document itself says is undecided, planned or broken>"]}
+Rules:
+- Complete for parts: every row of a table of parts and every item of a parts list is a component, with its properties as facts. Members of a numbered series (Pump 1 to Pump 4) with equal properties may be one component with a count; give their individual addresses in one fact.
+- One fact per stated property: values, counts, materials, part numbers, versions, processors, software, modes and states, limits, status, problems found in use, dates of delivery or operation.
+- Long register, signal or telemetry listings: do not copy each entry. Record what the listing covers, the states and modes it defines, and any entry marked special (only for one variant, override, deprecated).
+- A component name is a short noun phrase as the document uses it, without variant names in it.
+- Give the line a fact stands on. Use only this document. Skip navigation menus, thanks, and legal text."""
+
+JOIN = """You join the component names found in the documents of one technical document collection. Reply with one JSON object only:
+{"system": "<what the system is, two sentences>",
+ "variants": [{"name": "<the name people use>", "aliases": ["<other spellings, folder names>"], "summary": "<at most 25 words>"}],
+ "components": [{"name": "<the best name>", "aliases": ["<every other name in the list for the same thing>"], "parent": "<its parent's best name or empty>"}],
+ "not_covered": ["<a subject an engineer needs to model this system and that no attribute or document in the list covers>"]}
+Rules:
+- Put two names together only when they are certainly the same thing: spelling, abbreviation, singular/plural, code name and display name, members of one numbered series ("valve_1", "Valve 2") under the series name ("Valve").
+- A part and the assembly it sits on stay apart. A variant is not a component.
+- "components" lists only entries that have aliases or a parent. Names already known keep their best name.
+- "not_covered": at most 10, only subjects absent from the whole list, such as mass, power budget, bit rate."""
+
+CONFLICTS = """Each block lists what the documents of one collection state about one component. Every statement has an ID, the variant it applies to, and its document. Find statements that cannot both be true of the same thing in the same variant: different values, processors, counts, versions or states. Reply with one JSON object only:
+{"conflicts": [{"about": "<component>", "ids": ["F1", "F2"], "what": "<the disagreement, at most 25 words, with both values>"}]}
+Not a conflict: different variants, a statement that adds detail to another, the same value in other units or wording, two parts of one component. A small numeric difference for the same quantity is a conflict. Use a document's date or status only to describe a conflict, not to hide it. If there are none, reply {"conflicts": []}."""
+
+
+# ---------------------------------------------------------------- storage
+
+
+def _dir(db) -> Path:
+    return Path(db) / "map"
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _read(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def _lock(db) -> FileLock:
+    _dir(db).mkdir(parents=True, exist_ok=True)
+    return FileLock(str(_dir(db) / ".lock"))
+
+
+def _doc_file(db, uri: str) -> Path:
+    return _dir(db) / "docs" / (hashlib.sha256(uri.encode()).hexdigest()[:20] + ".json")
+
+
+def records(db) -> list[dict]:
+    """The stored records of all documents, ordered by label."""
+    recs = [_read(p, None) for p in sorted((_dir(db) / "docs").glob("*.json"))]
+    return sorted((r for r in recs if r), key=lambda r: r["label"])
+
+
+def added(db) -> list[dict]:
+    p = _dir(db) / "added.jsonl"
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def document_notes(db) -> dict[str, str]:
+    """uri -> what the document is and is the authority for, one line, for search listings."""
+    out = {}
+    for r in records(db):
+        note = r["role"]
+        if r["authority_for"]:
+            note += "; authority for " + ", ".join(r["authority_for"][:2])
+        if note:
+            out[r["uri"]] = note[:180]
+    return out
+
+
+# ---------------------------------------------------------------- one document
+
+
+def numbered_lines(passages: list[dict], rows: bool = False) -> dict[int, str]:
+    """line number -> text of a document's verified passages. In a table (``rows``) each ``Row N:`` has
+    its own number, which is the line of the CSV file."""
+    from .surf import shorten_urls
+
+    out: dict[int, str] = {}
+    for p in passages:
+        if p["status"] != "ok":
+            continue
+        at = int(p.get("line") or 1)
+        for i, text in enumerate(p["text"].split("\n")):
+            m = re.match(r"Row (\d+): ", text) if rows else None
+            text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", shorten_urls(text)).rstrip()
+            if text.strip(" *-+#"):
+                out[int(m.group(1)) if m else at + i] = text
+    return out
+
+
+def _number_forms(text: str) -> list[set[str]]:
+    """For each number of a text the plain values it may stand for: ``0x0C`` is 0xc, ``5.20`` is 5.2,
+    ``1,200`` is 1200 or 1.2."""
+    out = []
+    for m in re.finditer(r"0[xX][0-9a-fA-F]+|\d+(?:[.,]\d+)*", text):
+        t = m.group(0).lower()
+        forms = {hex(int(t, 16))} if t.startswith("0x") else set()
+        for form in () if forms else (t, t.replace(",", ""), t.replace(",", ".")):
+            try:
+                forms.add(f"{float(form):.12g}")
+            except ValueError:  # 1.2.0, a version
+                forms.add(t)
+        out.append(forms)
+    return out
+
+
+def _numbers(text: str) -> set[str]:
+    return set().union(*_number_forms(text))
+
+
+_WORD_NUMBERS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+
+
+def check_numbers(claim: str, source: str) -> str | None:
+    """The first number of ``claim`` that ``source`` does not contain, or None. Only values are checked:
+    a number inside a name (``STM32``) is part of a word and must be there as that word."""
+    have = _numbers(source) | {_WORD_NUMBERS[w] for w in re.findall(r"[a-z]+", source.lower()) if w in _WORD_NUMBERS}
+    squeezed = re.sub(r"[\s_\-]+", "", source.lower())
+    for m in re.finditer(r"[A-Za-z_]*\d[\w.,]*", claim):
+        word = m.group(0).rstrip(".,")
+        named = re.match(r"(?!0[xX])[A-Za-z_]+", word) is not None  # STM32F439: the word itself must be there
+        if named:
+            if re.sub(r"[\s_\-]+", "", word.lower()) not in squeezed:
+                return word
+        elif any(not forms & have for forms in _number_forms(word)):
+            return word
+    return None
+
+
+def _strings(v) -> list[str]:
+    v = v if isinstance(v, list) else [v] if v else []
+    return [re.sub(r"\s+", " ", str(x)).strip() for x in v if str(x).strip()]
+
+
+def _text(v) -> str:
+    return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
+
+
+def checked_record(obj: dict, lines: dict[int, str]) -> dict:
+    """The model's reply cleaned up and held against the document: a claim whose numbers are not on its
+    line moves to the line that has them, or is dropped (counted in ``rejected``)."""
+    out = {"role": _text(obj.get("role")), "authority_for": _strings(obj.get("authority_for")),
+           "variants": _strings(obj.get("variants")), "components": [], "facts": [], "interfaces": [],
+           "open": _strings(obj.get("open")), "rejected": 0}
+    whole = "\n".join(lines.values())
+    order = sorted(lines)
+
+    def near(n: int) -> str:
+        return "\n".join(lines[k] for k in order if abs(k - n) <= 2)
+
+    def place(claim: str, line) -> int | None:
+        try:
+            n = int(line)
+        except (TypeError, ValueError):
+            n = order[0] if order else 1
+        if check_numbers(claim, near(n)) is None and near(n):
+            return n
+        for k in order:
+            if _numbers(claim) and check_numbers(claim, lines[k]) is None:
+                return k
+        # several lines together may carry the claim (a series' addresses): keep the model's line
+        return n if check_numbers(claim, whole) is None and near(n) else None
+
+    for c in obj.get("components") or []:
+        name = _text(c.get("name")) if isinstance(c, dict) else ""
+        if name:
+            count = c.get("count")
+            out["components"].append({
+                "name": name[:80], "kind": _text(c.get("kind")) or "other", "parent": _text(c.get("parent"))[:80],
+                "variants": _strings(c.get("variants")), "line": place("", c.get("line")) or 1,
+                "count": count if isinstance(count, int) and count > 0 else None})
+    for f in obj.get("facts") or []:
+        if not isinstance(f, dict) or not _text(f.get("about")) or not _text(f.get("value")):
+            continue
+        n = place(_text(f["value"]), f.get("line"))
+        if n is None:
+            out["rejected"] += 1
+            continue
+        out["facts"].append({"about": _text(f["about"])[:80], "attribute": _text(f.get("attribute"))[:60],
+                             "value": _text(f["value"])[:300], "variants": _strings(f.get("variants")), "line": n})
+    for i in obj.get("interfaces") or []:
+        if not isinstance(i, dict) or not (_text(i.get("name")) or _text(i.get("medium"))):
+            continue
+        n = place(_text(i.get("details")), i.get("line"))
+        if n is None:
+            out["rejected"] += 1
+            continue
+        out["interfaces"].append({**{k: _text(i.get(k))[:200] for k in ("name", "from", "to", "medium", "details")},
+                                  "line": n})
+    return out
+
+
+def _chunks(lines: dict[int, str]) -> list[list[int]]:
+    out, cur, size = [], [], 0
+    for n in sorted(lines):
+        if cur and size + len(lines[n]) > CHUNK_CHARS:
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(n)
+        size += len(lines[n]) + 7
+    return out + ([cur] if cur else [])
+
+
+def extract(chat, label: str, lines: dict[int, str]) -> dict:
+    """Read one document with the model: one call per `CHUNK_CHARS` of text."""
+    rec: dict = {}
+    parts = _chunks(lines)
+    for i, part in enumerate(parts):
+        head = f"Document: {label}" + (f" (part {i + 1} of {len(parts)})" if len(parts) > 1 else "")
+        body = "\n".join(f"{n}: {lines[n]}" for n in part)
+        got = checked_record(_ask(chat, EXTRACT, f"{head}\n\n{body}"), {n: lines[n] for n in part})
+        if not rec:
+            rec = got
+        else:
+            for k in ("authority_for", "variants", "components", "facts", "interfaces", "open"):
+                rec[k] += [x for x in got[k] if x not in rec[k]]
+            rec["rejected"] += got["rejected"]
+    return rec
+
+
+def _ask(chat, system: str, user: str) -> dict:
+    from .llm import parse_json
+
+    for attempt in range(2):
+        try:
+            obj = parse_json(chat.complete(system, user, 16_000))
+            if isinstance(obj, dict):
+                return obj
+            raise ValueError("the model did not answer with a JSON object")
+        except ValueError:
+            if attempt:
+                raise
+    return {}
+
+
+# ---------------------------------------------------------------- joining
+
+
+def _key(name: str) -> str:
+    """A name without case, punctuation and a trailing number: ``pump_2`` and ``Pump 1`` are ``pump``."""
+    k = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+    return re.sub(r"\s+\d+$", "", k) or k
+
+
+class Joined:
+    """The names, variants, conflicts and gaps on which the records were joined, with lookups."""
+
+    def __init__(self, data: dict):
+        self.data = data
+        self.canon: dict[str, str] = {}
+        for c in data.get("components", []):
+            for n in [c["name"], *c.get("aliases", [])]:
+                self.canon.setdefault(_key(n), c["name"])
+        self.variant: dict[str, str] = {}
+        for v in data.get("variants", []):
+            for n in [v["name"], *v.get("aliases", [])]:
+                self.variant.setdefault(re.sub(r"[^a-z0-9]+", "", n.lower()), v["name"])
+
+    def name(self, raw: str) -> str:
+        return self.canon.get(_key(raw), raw)
+
+    def variants(self, raw: list[str]) -> list[str]:
+        out = []
+        for v in raw:
+            v = self.variant.get(re.sub(r"[^a-z0-9]+", "", v.lower()), v)
+            if v not in out:
+                out.append(v)
+        return out
+
+
+def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> dict[str, dict]:
+    """component name -> {variants, parents, kinds, docs, names, facts, interfaces}, from the records and
+    what readers added. Facts have stable IDs, so a conflict or a correction can name them."""
+    joined = joined or Joined(_read(_dir(db) / "joined.json", {}))
+    out: dict[str, dict] = {}
+    canon_of_key: dict[str, str] = {}
+
+    def card(raw: str) -> dict:
+        name = joined.name(raw)
+        name = canon_of_key.setdefault(_key(name), name)
+        c = out.setdefault(name, {"name": name, "variants": {}, "parent": "", "kind": "", "docs": [], "names": [],
+                                  "facts": [], "interfaces": []})
+        if raw != name and raw not in c["names"]:
+            c["names"].append(raw)
+        return c
+
+    def touch(c: dict, label: str, variants: list[str], count=None):
+        if label not in c["docs"]:
+            c["docs"].append(label)
+        for v in variants:
+            c["variants"][v] = max(c["variants"].get(v) or 0, count or 0)
+
+    parents = {c["name"]: c.get("parent", "") for c in joined.data.get("components", [])}
+    for r in records(db):
+        doc_variants = joined.variants(r["variants"])
+        series: dict[str, int] = {}
+        for x in r["components"]:
+            series[joined.name(x["name"])] = series.get(joined.name(x["name"]), 0) + (x["count"] or 1)
+        for x in r["components"]:
+            c = card(x["name"])
+            n = series[joined.name(x["name"])]
+            touch(c, r["label"], joined.variants(x["variants"]) or doc_variants, n if n > 1 else None)
+            c["kind"] = c["kind"] or x["kind"]
+            c["parent"] = c["parent"] or parents.get(c["name"], "") or (joined.name(x["parent"]) if x["parent"] else "")
+        for f in r["facts"]:
+            c = card(f["about"])
+            vs = joined.variants(f["variants"]) or doc_variants
+            touch(c, r["label"], [])
+            fid = "F" + hashlib.sha256(f"{r['uri']}|{f['about']}|{f['attribute']}|{f['value']}".encode()).hexdigest()[:6]
+            subject = f["about"] if _key(f["about"]) != f["about"].lower() and f["about"] != c["name"] else ""
+            c["facts"].append({"id": fid, "attribute": f["attribute"], "value": f["value"], "variants": vs,
+                               "subject": subject, "source": f"{r['label']}:{f['line']}", "doc": r["label"]})
+        for i in r["interfaces"]:
+            item = {**i, "variants": doc_variants, "source": f"{r['label']}:{i['line']}"}
+            for end in {joined.name(i["from"]), joined.name(i["to"])} - {""}:
+                card(end)["interfaces"].append(item)
+    for a in added(db) if extra is None else extra:
+        if a["kind"] in ("fact", "wrong") and a.get("about"):
+            c = card(a["about"])
+            if a["kind"] == "fact":
+                c["facts"].append({"id": a["id"], "attribute": "", "value": a["text"], "subject": "",
+                                   "variants": joined.variants(a.get("variants") or []),
+                                   "source": ", ".join(s["at"] for s in a["sources"]),
+                                   "doc": a["sources"][0]["label"], "by": "reader", "uris": a["sources"]})
+    return out
+
+
+def _join_names(chat, db, old: dict) -> dict:
+    """One call per `JOIN_NAMES` component names; each sees the names already decided."""
+    recs = records(db)
+    seen: dict[str, dict] = {}
+    for r in recs:
+        for x in r["components"]:
+            e = seen.setdefault(x["name"], {"docs": set(), "attrs": set(), "parent": x["parent"]})
+            e["docs"].add(r["label"])
+        for f in r["facts"]:
+            e = seen.setdefault(f["about"], {"docs": set(), "attrs": set(), "parent": ""})
+            e["docs"].add(r["label"])
+            e["attrs"].add(f["attribute"])
+    names = sorted(seen, key=lambda n: (_key(n), n))
+    docs = "\n".join(f"- {r['label']}: {r['role']}" + (f" [variants: {', '.join(r['variants'])}]" if r["variants"] else "")
+                     for r in recs[:400])
+    data = {"system": old.get("system", ""), "variants": old.get("variants", []),
+            "components": [dict(c) for c in old.get("components", [])], "not_covered": []}
+    for at in range(0, max(1, len(names)), JOIN_NAMES):
+        part = names[at:at + JOIN_NAMES]
+        listing = "\n".join(
+            f"- {n}" + (f" (part of {seen[n]['parent']})" if seen[n]["parent"] else "")
+            + f" | {', '.join(sorted(a for a in seen[n]['attrs'] if a)[:8])} | {', '.join(sorted(seen[n]['docs'])[:4])}"
+            for n in part)
+        known = "\n".join(f"- {c['name']}: {', '.join(c.get('aliases', [])[:6])}" for c in data["components"])
+        obj = _ask(chat, JOIN, f"Documents:\n{docs}\n\nVariants already known: "
+                   f"{', '.join(v['name'] for v in data['variants']) or 'none'}\nNames already known:\n{known or '- none'}\n\n"
+                   f"Component names (name | attributes stated | documents):\n{listing}")
+        data["system"] = _text(obj.get("system")) or data["system"]
+        by_name = {v["name"]: v for v in data["variants"]}
+        for v in obj.get("variants") or []:
+            if isinstance(v, dict) and _text(v.get("name")):
+                e = by_name.setdefault(_text(v["name"]), {"name": _text(v["name"]), "aliases": [], "summary": ""})
+                e["aliases"] = sorted({*e["aliases"], *_strings(v.get("aliases"))} - {e["name"]})
+                e["summary"] = _text(v.get("summary")) or e["summary"]
+        data["variants"] = list(by_name.values())
+        comp = {c["name"]: c for c in data["components"]}
+        for c in obj.get("components") or []:
+            if isinstance(c, dict) and _text(c.get("name")):
+                e = comp.setdefault(_text(c["name"]), {"name": _text(c["name"]), "aliases": [], "parent": ""})
+                e["aliases"] = sorted({*e["aliases"], *_strings(c.get("aliases"))} - {e["name"]})
+                e["parent"] = _text(c.get("parent")) or e.get("parent", "")
+        data["components"] = list(comp.values())
+        data["not_covered"] += [g for g in _strings(obj.get("not_covered")) if g not in data["not_covered"]]
+    return data
+
+
+def _find_conflicts(chat, db, data: dict, old: dict, workers: int) -> list[dict]:
+    """Ask for contradictions within each component stated by two sources or more. Blocks that did not
+    change since the last build keep their answer."""
+    blocks = []
+    for c in cards(db, Joined(data), extra=[]).values():
+        if len({f["source"] for f in c["facts"]}) < 2:
+            continue
+        blocks.append(f"## {c['name']}\n" + "\n".join(
+            f"{f['id']} [{', '.join(f['variants']) or 'variant not stated'}] {f['subject'] + ' ' if f['subject'] else ''}"
+            f"{f['attribute']}: {f['value']} ({f['source']})" for f in c["facts"]))
+    packs, cur = [], ""
+    for b in blocks:
+        if cur and len(cur) + len(b) > CONFLICT_CHARS:
+            packs.append(cur)
+            cur = ""
+        cur += b + "\n\n"
+    packs += [cur] if cur else []
+    cache = old.get("conflict_cache", {})
+    keys = [hashlib.sha256(p.encode()).hexdigest()[:16] for p in packs]
+
+    def run(i):
+        if keys[i] in cache:
+            return cache[keys[i]]
+        got = []
+        known = set(re.findall(r"^(F[0-9a-f]{6}) ", packs[i], re.M))
+        for x in _ask(chat, CONFLICTS, packs[i]).get("conflicts") or []:
+            ids = [f for f in _strings(x.get("ids")) if f in known] if isinstance(x, dict) else []
+            if len(set(ids)) >= 2:
+                got.append({"about": _text(x.get("about")), "ids": ids, "what": _text(x.get("what"))})
+        return got
+
+    with ThreadPoolExecutor(workers) as ex:
+        found = list(ex.map(run, range(len(packs))))
+    data["conflict_cache"] = dict(zip(keys, found))
+    return [c for part in found for c in part]
+
+
+# ---------------------------------------------------------------- build
+
+
+async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, force: bool = False,
+                join: bool = True, log=store.log) -> dict:
+    """Bring the map up to date: read the documents that are new or changed since the last build (those
+    whose path contains ``only``, at most ``limit``), drop those gone, then join. Interrupted, it keeps
+    every document it finished."""
+    from . import documents
+    from .surf import doc_label
+
+    db, t0 = kb.root, time.time()
+    files = [store.node_props(n) for n in await store.nodes_of(
+        kb, "DocFile", [str(r["name"]) for r in kb._rows(kb._nodes, "type = 'DocFile'")])]
+    have = {r["uri"]: r for r in records(db)}
+    st = {"documents": len(files), "read": 0, "unchanged": 0, "removed": 0, "failed": 0, "empty": 0, "claims_rejected": 0}
+    for uri in set(have) - {f["name"] for f in files}:
+        _doc_file(db, uri).unlink(missing_ok=True)
+        st["removed"] += 1
+    todo = []
+    for f in sorted(files, key=lambda f: f["name"]):
+        old = have.get(f["name"])
+        if not force and old and old["sha256"] == f.get("sha256") and old["version"] == VERSION:
+            st["unchanged"] += 1
+        elif only.lower() in f["name"].lower() or only.lower() in str(f.get("title") or "").lower():
+            todo.append(f)
+    todo = todo[:limit] if limit else todo
+    texts = {}
+    for f in todo:
+        d = await documents.document(kb, f["name"])
+        texts[f["name"]] = numbered_lines(d["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in d["passages"]))
+
+    def one(f):
+        lines = texts[f["name"]]
+        label = doc_label(f["name"], str(f.get("title") or ""))
+        base = {"uri": f["name"], "label": label, "sha256": f.get("sha256"), "version": VERSION,
+                "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if sum(map(len, lines.values())) < 40:
+            return {**base, **checked_record({"role": "nearly empty"}, {})}, None
+        try:
+            return {**base, **extract(chat, label, lines)}, None
+        except ValueError as e:
+            return None, f"{label}: {e}"
+
+    with ThreadPoolExecutor(workers) as ex:
+        for f, (rec, err) in zip(todo, ex.map(one, todo)):
+            if rec is None:
+                st["failed"] += 1
+                log(f"docmem map: not read: {err}"[:300])
+                continue
+            _write(_doc_file(db, f["name"]), rec)
+            st["empty" if rec["role"] == "nearly empty" else "read"] += 1
+            st["claims_rejected"] += rec["rejected"]
+            log(f"docmem map: {rec['label']}: {len(rec['components'])} components, {len(rec['facts'])} facts")
+    if join and records(db):
+        old = _read(_dir(db) / "joined.json", {})
+        if st["read"] or st["removed"] or not old or force:
+            data = _join_names(chat, db, {} if force else old)
+            data["conflicts"] = _find_conflicts(chat, db, data, {} if force else old, workers)
+            data["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            with _lock(db):
+                _write(_dir(db) / "joined.json", data)
+    cs = cards(db)
+    st.update(components=len(cs), facts=sum(len(c["facts"]) for c in cs.values()),
+              conflicts=len(_read(_dir(db) / "joined.json", {}).get("conflicts", [])), added=len(added(db)),
+              model_calls=chat.usage["calls"], seconds=round(time.time() - t0, 1))
+    return st
+
+
+# ---------------------------------------------------------------- additions
+
+
+async def add(kb, text: str, *, about: str = "", handles: list[str] = (), session: str = "default",
+              variants: list[str] = (), kind: str = "fact", target: str = "", searched: list[str] = ()) -> dict:
+    """Add what a reader found: a ``fact``, a ``conflict`` (two sources), a ``gap`` (three searches that
+    found nothing) or ``wrong`` (a map entry its source contradicts). Returns {"added": id} or {"error"}."""
+    from . import surf
+
+    text = _text(text)
+    if len(text) < 8:
+        return {"error": "say what the source states in a short sentence"}
+    if len(text) > 400:
+        return {"error": "one fact per addition, at most 400 characters"}
+    if kind in ("fact", "conflict") and not about:
+        return {"error": "--about names the component the statement is about"}
+    if kind == "gap" and len({catalog.norm_term(s) for s in searched if s.strip()}) < 3:
+        return {"error": "a gap needs three different searches that found nothing: --searched \"...\" three times"}
+    if kind == "wrong" and target not in known_ids(kb.root):
+        return {"error": f"--wrong {target}: no such entry in the map (`docmem map show \"<component>\"` lists the IDs)"}
+    need = {"fact": 1, "wrong": 1, "conflict": 2, "gap": 0}[kind]
+    if len(set(handles)) < need:
+        return {"error": f"a {kind} needs {need} --from handle(s) that you have read"}
+    sess = surf.load_session(kb.root, session)
+    sources_, whole = [], ""
+    for h in handles:
+        item = sess["handles"].get(h.upper())
+        if item is None or item.get("status") != "ok" or surf._read_key(item) not in sess["read_keys"]:
+            return {"error": f"{h} has not been read with [status: ok] in this session; run `docmem read {h}` first"}
+        res = await surf.read_target(kb, h.upper(), session=session, raw=True, max_bytes=12_000, no_learn=True)
+        if res["status"] != "ok":
+            return {"error": f"{h} no longer reads back ({res['status']})"}
+        whole += "\n" + res["text"]
+        label = surf.doc_label(item["uri"], item.get("path", ""))
+        sources_.append({"uri": item["uri"], "doc_sha256": item.get("doc_sha256", ""), "label": label,
+                         "at": f"{label}:{item.get('line') or 1}"})
+    if kind != "gap":
+        missing = check_numbers(text, whole)
+        if missing:
+            return {"error": f"{missing!r} is not in the text of {', '.join(handles)}; quote the source's own numbers"}
+    with _lock(kb.root):
+        same = _duplicate(kb.root, text, about, kind, target)
+        if same:
+            return {"error": f"already in the map: {same}"}
+        rec = {"id": "A" + hashlib.sha256(f"{kind}|{about}|{text}".encode()).hexdigest()[:6], "kind": kind,
+               "about": about, "text": text, "variants": list(variants), "sources": sources_, "target": target,
+               "searched": list(searched), "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        with (_dir(kb.root) / "added.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return {"added": rec["id"], "kind": kind, "about": about}
+
+
+def known_ids(db) -> set[str]:
+    return {f["id"] for c in cards(db).values() for f in c["facts"]} | {a["id"] for a in added(db)}
+
+
+def _duplicate(db, text: str, about: str, kind: str, target: str) -> str:
+    """An entry that already says this: for a fact, one on the same card with the same numbers and most of
+    the same words."""
+    def words(t):
+        return {w for w in re.findall(r"[a-z0-9][a-z0-9.\-]*", t.lower()) if len(w) > 2}
+
+    mine = words(text)
+    if kind != "fact":
+        for a in added(db):
+            if a["kind"] == kind and (a.get("target") or "") == target and len(mine & words(a["text"])) > 0.7 * len(mine):
+                return a["text"]
+        return ""
+    name, c = find_card(cards(db), about)
+    for f in (c or {"facts": []})["facts"]:
+        theirs = words(f"{f['attribute']} {f['value']}")
+        if _numbers(text) == _numbers(f["value"]) and theirs and len(mine & theirs) >= 0.7 * min(len(mine), len(theirs)):
+            return f"{f['id']} {name} {f['attribute']}: {f['value']}"
+    return ""
+
+
+async def stale_ids(kb) -> set[str]:
+    """Additions whose source document has changed or left the KB since."""
+    adds = added(kb.root)
+    uris = sorted({s["uri"] for a in adds for s in a["sources"]})
+    now = {n["name"]: n.get("sha256") for n in (await store.nodes_of(kb, "DocFile", uris) if uris else [])}
+    return {a["id"] for a in adds
+            if any(s["uri"] not in now or (s["doc_sha256"] and now[s["uri"]] != s["doc_sha256"]) for s in a["sources"])}
+
+
+# ---------------------------------------------------------------- showing
+
+
+def find_card(cs: dict[str, dict], query: str) -> tuple[str, dict | None]:
+    """The card a name means: exact, by any of its names, else the one whose name holds all its words."""
+    k = _key(query)
+    for name, c in cs.items():
+        if k in {_key(name), *(_key(n) for n in c["names"])}:
+            return name, c
+    words = set(k.split())
+    fits = [(len(_key(n).split()), -len(c["facts"]), n) for n, c in cs.items()
+            if words and any(words <= set(_key(x).split()) for x in [n, *c["names"]])]
+    if fits:
+        name = min(fits)[2]
+        return name, cs[name]
+    return query, None
+
+
+def _variants(vs: dict[str, int]) -> str:
+    return ", ".join(v + (f" ×{n}" if n else "") for v, n in sorted(vs.items()))
+
+
+def _cut(items: list, n: int, more: str) -> list[str]:
+    return items[:n] + ([f"- … {len(items) - n} more: {more}"] if len(items) > n else [])
+
+
+def render(db, stale: set[str] = frozenset()) -> str:
+    """The overview. Every section has a cap, so it stays a page however far the map grows; the rest is
+    in the cards."""
+    data = _read(_dir(db) / "joined.json", {})
+    joined = Joined(data)
+    recs, cs, adds = records(db), cards(db, joined), added(db)
+    if not recs:
+        return "No system map yet. `docmem map build` makes one (one model call per document)."
+    facts = {f["id"]: f for c in cs.values() for f in c["facts"]}
+    wrong = {a["target"] for a in adds if a["kind"] == "wrong"}
+    out = ["# System map", data.get("system") or "", "", "## Variants"]
+    out += [f"- **{v['name']}**: {v['summary']}" for v in data.get("variants", [])] or ["- none named"]
+    out += ["", "## Documents (what each is the authority for)"]
+    docs = sorted((r for r in recs if r["role"] != "nearly empty"),
+                  key=lambda r: (not r["authority_for"], -len(r["facts"])))
+    out += _cut([f"- `{r['label']}`: {r['role']}"
+                 + (f" **Authority for: {'; '.join(r['authority_for'][:3])}.**" if r["authority_for"] else "")
+                 for r in docs], 40, "`docmem documents`")
+    out += ["", "## Components (`docmem map show \"<name>\"` gives the facts and sources)"]
+    main = sorted((c for c in cs.values() if c["kind"] != "system"), key=lambda c: (-len(c["docs"]), -len(c["facts"])))
+    out += _cut([f"- {c['name']}" + (f" [{_variants(c['variants'])}]" if c["variants"] else "")
+                 + (f", in {c['parent']}" if c["parent"] and c["parent"] != c["name"] else "")
+                 + f": {len(c['facts'])} facts" for c in main if c["facts"] or c["variants"]], 60,
+                "`docmem map show --all`")
+    seen, links = set(), []
+    for r in recs:
+        for i in r["interfaces"]:
+            k = (_key(i["name"] or i["medium"]), joined.name(i["from"]), joined.name(i["to"]))
+            if k not in seen:
+                seen.add(k)
+                ends = " → ".join(x for x in (joined.name(i["from"]), joined.name(i["to"])) if x)
+                links.append(f"- {i['name'] or i['medium']}: {ends}" + (f" ({i['details']})" if i["details"] else "")
+                             + f" `{r['label']}:{i['line']}`")
+    out += ["", "## Interfaces"] + (_cut(links, 25, "in the component cards") or ["- none stated"])
+    out += ["", "## Sources that disagree"]
+    conf = []
+    for c in data.get("conflicts", []):
+        src = [facts[i]["source"] for i in c["ids"] if i in facts and i not in wrong]
+        if len(src) >= 2:
+            conf.append(f"- **{c['about']}**: {c['what']} (`{'` vs `'.join(dict.fromkeys(src))}`)")
+    conf += [f"- **{a['about']}**: {a['text']} (`{'` vs `'.join(s['at'] for s in a['sources'])}`)"
+             for a in adds if a["kind"] == "conflict" and a["id"] not in stale | wrong]
+    out += _cut(conf, 20, "in the component cards") or ["- none found"]
+    out += ["", "## Not covered (search before you rely on this)"]
+    gaps = [f"- {g}" for g in data.get("not_covered", [])]
+    gaps += [f"- {a['text']} (reader searched: {'; '.join(a['searched'][:4])}) {a['id']}"
+             for a in adds if a["kind"] == "gap" and a["id"] not in wrong]
+    out += _cut(gaps, 20, "`docmem map show --all`") or ["- nothing recorded"]
+    said_open = [f"- {o} (`{r['label']}`)" for r in recs for o in r["open"]]
+    if said_open:
+        out += ["", "## Open or broken, according to the documents"] + _cut(said_open, 15, "in the documents")
+    n = sum(a["id"] not in stale for a in adds)
+    out += ["", f"Built from {len(recs)} documents; {len(facts)} facts, {n} additions by readers"
+            + (f", {len(stale)} stale" if stale else "") + "."]
+    return "\n".join(out)
+
+
+def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
+    data = _read(_dir(db) / "joined.json", {})
+    cs = cards(db, Joined(data))
+    name, c = find_card(cs, query)
+    if c is None:
+        words = set(_key(query).split())
+        near = [n for n in cs if words & set(_key(n).split())][:8]
+        return f"No component {query!r} in the map." + (f" Close: {', '.join(near)}." if near else "") + \
+            " Use `docmem find`, and `docmem map add` for what you find."
+    adds = added(db)
+    wrong = {a["target"]: a for a in adds if a["kind"] == "wrong"}
+    out = [f"# {name}"]
+    if c["names"]:
+        out.append(f"Also called: {', '.join(c['names'][:12])}")
+    if c["variants"]:
+        out.append(f"In variants: {_variants(c['variants'])}")
+    if c["parent"] and c["parent"] != name:
+        out.append(f"Part of: {c['parent']}")
+    parts = [n for n, x in cs.items() if x["parent"] == name and n != name]
+    if parts:
+        out.append(f"Has parts: {', '.join(parts[:20])}")
+    out += ["", "## Facts (ID, statement, [variant], source)"]
+    for f in sorted(c["facts"], key=lambda f: (f["attribute"].lower(), f["value"])):
+        mark = ""
+        if f["id"] in wrong:
+            mark = f" **REPORTED WRONG: {wrong[f['id']]['text']}**"
+        elif f["id"] in stale:
+            mark = " **STALE: its document changed, read it again**"
+        out.append(f"- {f['id']} " + (f"{f['subject']}: " if f["subject"] else "")
+                   + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
+                   + (f" [{', '.join(f['variants'])}]" if f["variants"] else "") + f" `{f['source']}`" + mark)
+    if c["interfaces"]:
+        out += ["", "## Interfaces"] + [
+            f"- {i['name'] or i['medium']}: {i['from']} → {i['to']}" + (f", {i['medium']}" if i["name"] and i["medium"] else "")
+            + (f" ({i['details']})" if i["details"] else "") + f" `{i['source']}`" for i in c["interfaces"]]
+    ids = {f["id"] for f in c["facts"]}
+    conf = [f"- {x['what']} ({', '.join(x['ids'])})" for x in data.get("conflicts", []) if ids & set(x["ids"])]
+    conf += [f"- {a['text']} (`{'` vs `'.join(s['at'] for s in a['sources'])}`)" for a in adds
+             if a["kind"] == "conflict" and find_card(cs, a["about"])[0] == name and a["id"] not in stale]
+    if conf:
+        out += ["", "## Sources that disagree"] + conf
+    out += ["", f"Sources: {', '.join(f'`{d}`' for d in c['docs'])}. Check a fact with `docmem read <source>`, for example "
+            f"`docmem read {c['facts'][0]['source'].split(', ')[0]}`." if c["facts"] else ""]
+    return "\n".join(out)
+
+
+def main(argv=None) -> None:
+    from .surf import DEFAULT_SESSION, add_db_argument
+
+    ap = argparse.ArgumentParser(prog="docmem map", description=__doc__.split("\n\n")[0],
+                                 epilog="The model is DOCMEM_API_BASE/DOCMEM_MODEL, or the command in DOCMEM_LLM_CMD.")
+    sub = ap.add_subparsers(dest="action", required=True)
+    b = sub.add_parser("build", help="read new and changed documents and join them into the map")
+    add_db_argument(b)
+    b.add_argument("--workers", type=int, default=4, help="model calls at a time (default 4)")
+    b.add_argument("--only", default="", help="only documents whose path or title contains this text")
+    b.add_argument("--limit", type=int, default=0, help="read at most N documents now (the next build goes on)")
+    b.add_argument("--force", action="store_true", help="read unchanged documents again and join from nothing")
+    b.add_argument("--model")
+    b.add_argument("--api-base")
+    b.add_argument("--api-key")
+    s = sub.add_parser("show", help="the overview, or the card of one component")
+    add_db_argument(s)
+    s.add_argument("component", nargs="*", help="component names; none = the overview")
+    s.add_argument("--all", action="store_true", help="list every component name")
+    d = sub.add_parser("add", help="add something you read that the map lacks")
+    add_db_argument(d)
+    d.add_argument("text", help="one short statement with the source's own numbers")
+    d.add_argument("--about", default="", help="the component it is about")
+    d.add_argument("--from", dest="handles", action="append", default=[], help="a handle you read (repeatable)")
+    d.add_argument("--variant", action="append", default=[], help="variant it applies to (repeatable)")
+    d.add_argument("--session", default=DEFAULT_SESSION)
+    what = d.add_mutually_exclusive_group()
+    what.add_argument("--conflict", action="store_true", help="two sources disagree (give both with --from)")
+    what.add_argument("--gap", action="store_true", help="no document covers this (give three --searched)")
+    what.add_argument("--wrong", default="", metavar="ID", help="this map entry is wrong according to --from")
+    d.add_argument("--searched", action="append", default=[], help="a query that found nothing (repeatable)")
+    a = ap.parse_args(argv)
+    store.configure(a.db)
+    kb = store.kb_()
+    if a.action == "build":
+        from . import llm, sources
+
+        sources.enable_disk_cache(a.db)
+        chat = llm.open_chat(a.api_base, a.api_key, a.model)
+        print(json.dumps(asyncio.run(build(kb, chat, workers=a.workers, only=a.only, limit=a.limit, force=a.force))))
+    elif a.action == "show":
+        stale = asyncio.run(stale_ids(kb))
+        if a.all:
+            print("\n".join(f"{c['name']}: {len(c['facts'])} facts" for c in cards(a.db).values()))
+        else:
+            print("\n\n".join(render_card(a.db, c, stale) for c in a.component) or render(a.db, stale))
+    else:
+        from . import sources
+
+        sources.enable_disk_cache(a.db)
+        handles = [h for x in a.handles for h in re.split(r"[ ,]+", x) if h]
+        kind = "conflict" if a.conflict else "gap" if a.gap else "wrong" if a.wrong else "fact"
+        res = asyncio.run(add(kb, a.text, about=a.about, handles=handles, session=a.session, variants=a.variant,
+                              kind=kind, target=a.wrong, searched=a.searched))
+        if "error" in res:
+            raise SystemExit(f"Not added: {res['error']}")
+        print(f"Added to the map as {res['added']} ({res['kind']}" + (f", {res['about']})" if res["about"] else ")"))
+
+
+if __name__ == "__main__":
+    main()

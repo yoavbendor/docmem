@@ -44,13 +44,14 @@ USAGE = """usage: docmem <command> ...
   concepts   a document's concepts with scores, or the top levels of the concept tree
   wiki-categories  the Wikipedia category tree of the indexed articles as a SKOS file (dump read, no LLM)
   upgrade-hierarchy  add or refresh multi-level atomic unit and section/page centroid embeddings in place
-  upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/2
+  upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/3
   catalog    fast zero-URI-read catalog lookup and demand-driven learned index management
   find       small-agent zero-URI-read search returning short handles (H1, H2, ...)
   read       read and verify one or more sections/documents by short handle (H1 H2 ...), passage ID, or URI
   outline    zero-URI-read table of contents for a document (assigns short handles H... to each section)
   trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
   note       pin or list verified facts with citations in a lightweight research session
+  map        the system map: build it from the documents, show the overview or a component's card, add to it
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
   next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
   models     inspect or pre-download the bundled Apache 2.0 local Gemma 4 E2B weights
@@ -78,7 +79,7 @@ _COMMAND_HINTS = {
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "outline", "trace", "note", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
+    "find", "read", "outline", "trace", "note", "map", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "topology",
     "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
@@ -115,6 +116,8 @@ def main():
         from .surf import trace_main as m
     elif cmd == "note":
         from .surf import note_main as m
+    elif cmd == "map":
+        from .sysmap import main as m
     elif cmd == "scope":
         from .facts import scope_main as m
     elif cmd == "next-fact":
