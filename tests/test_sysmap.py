@@ -172,3 +172,14 @@ def test_db_may_come_before_the_command(rig, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["docmem", *argv])
         cli.main()
         assert "# Power Distribution Unit" in capsys.readouterr().out
+
+
+def test_readers_can_start_a_map_before_any_build(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    assert "No system map yet" in sysmap.render(db)
+    h = _run(surf.find(kb, "CAB-204", session="r", no_learn=True))["hits"][0]["handle"]
+    _run(surf.read_target(kb, h, session="r", no_learn=True))
+    assert "added" in _run(sysmap.add(kb, "CAB-204 connects to the MulticamSplitter", about="Camera cable", handles=[h], session="r"))
+    text = sysmap.render(db)
+    assert "- Camera cable: 1 facts" in text and "only from what readers added" in text
+    assert "CAB-204 connects" in sysmap.render_card(db, "camera cable")

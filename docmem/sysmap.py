@@ -395,13 +395,15 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
             for end in {joined.name(i["from"]), joined.name(i["to"])} - {""}:
                 card(end)["interfaces"].append(item)
     for a in added(db) if extra is None else extra:
-        if a["kind"] in ("fact", "wrong") and a.get("about"):
+        if a["kind"] == "fact" and a.get("about"):
             c = card(a["about"])
-            if a["kind"] == "fact":
-                c["facts"].append({"id": a["id"], "attribute": "", "value": a["text"], "subject": "",
-                                   "variants": joined.variants(a.get("variants") or []),
-                                   "source": ", ".join(s["at"] for s in a["sources"]),
-                                   "doc": a["sources"][0]["label"], "by": "reader", "uris": a["sources"]})
+            for v in joined.variants(a.get("variants") or [], known=True):
+                c["variants"].setdefault(v, 0)
+            for src in a["sources"]:
+                touch(c, src["label"], [])
+            c["facts"].append({"id": a["id"], "attribute": "", "value": a["text"], "subject": "",
+                               "variants": joined.variants(a.get("variants") or []),
+                               "source": ", ".join(s["at"] for s in a["sources"]), "doc": a["sources"][0]["label"]})
     return out
 
 
@@ -697,8 +699,8 @@ def render(db, stale: set[str] = frozenset()) -> str:
     data = _read(_dir(db) / "joined.json", {})
     joined = Joined(data)
     recs, cs, adds = records(db), cards(db, joined), added(db)
-    if not recs:
-        return "No system map yet. `docmem map build` makes one (one model call per document)."
+    if not recs and not adds:
+        return "No system map yet. `docmem map build` makes one (one model call per document); until then `docmem map add` starts one."
     facts = {f["id"]: f for c in cs.values() for f in c["facts"]}
     wrong = {a["target"] for a in adds if a["kind"] == "wrong"}
     out = ["# System map", data.get("system") or "", "", "## Variants"]
@@ -715,7 +717,7 @@ def render(db, stale: set[str] = frozenset()) -> str:
         out.append(f"- no facts in: {', '.join(bare[:12])}" + (f" and {len(bare) - 12} more" if len(bare) > 12 else ""))
     out += ["", "## Components (`docmem map show \"<name>\"` gives the facts and sources)"]
     main = [cs[n] for n in dict.fromkeys(joined.name(n) for n in data.get("main", [])) if n in cs]
-    others = sorted((c for c in cs.values() if c not in main and c["kind"] not in ("system", "signal", "")),
+    others = sorted((c for c in cs.values() if c not in main and (c["kind"] not in ("system", "signal", "") or not recs)),
                     key=lambda c: (-len(c["docs"]), -len(c["facts"])))
     out += [f"- {c['name']}" + (f" [{_variants(c['variants'])}]" if c["variants"] else "")
             + (f", in {c['parent']}" if c["parent"] and c["parent"] != c["name"] else "")
@@ -751,6 +753,8 @@ def render(db, stale: set[str] = frozenset()) -> str:
     if said_open:
         out += ["", "## Open or broken, according to the documents"] + _cut(said_open, 15, "in the documents")
     n = sum(a["id"] not in stale for a in adds)
+    if not recs:
+        out[1] = "Made only from what readers added; `docmem map build` reads all documents."
     out += ["", f"Built from {len(recs)} documents; {len(facts)} facts, {n} additions by readers"
             + (f", {len(stale)} stale" if stale else "") + "."]
     return "\n".join(out)
