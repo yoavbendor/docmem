@@ -63,7 +63,7 @@ Rules:
 - Put two names together only when they are certainly the same thing: spelling, abbreviation, singular/plural, code name and display name, members of one numbered series ("valve_1", "Valve 2") under the series name ("Valve").
 - A part and the assembly it sits on stay apart. A variant is not a component.
 - Variants are versions of the whole system. Leave out strings that are file names, shared bases, missions or part revisions.
-- "components" lists only entries that have aliases or a parent. Names already known keep their best name."""
+- "components" lists only entries that have aliases or a parent. Names already known keep their best name; if two known names mean the same thing, give one of them with the other among its aliases."""
 
 OVERVIEW = """You write the first page of a system map from the records of all documents in one technical collection. Reply with one JSON object only:
 {"system": "<what the system is and how it is built, three sentences>",
@@ -423,10 +423,26 @@ def _names(db) -> dict[str, dict]:
     return seen
 
 
+def _absorb(entries: list[dict]) -> list[dict]:
+    """Entries of which one names another among its aliases become one entry."""
+    out: list[dict] = []
+    for e in entries:
+        host = next((o for o in out if e["name"] in o["aliases"] or o["name"] in e["aliases"]), None)
+        if host is None:
+            out.append(e)
+        else:
+            host["aliases"] = sorted({*host["aliases"], *e["aliases"], e["name"]} - {host["name"]})
+            for k, v in e.items():
+                host[k] = host.get(k) or v
+    return out
+
+
 def _join_names(chat, db, old: dict) -> dict:
     """One call per `JOIN_NAMES` component names; each sees the names already decided."""
     recs, seen = records(db), _names(db)
     names = sorted((n for n in seen if seen[n]["kinds"] != {"signal"}), key=lambda n: (_key(n), n))
+    if len(names) <= JOIN_NAMES:  # one call sees all names: join afresh, or early names stay split for ever
+        old = {}
     raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
     where = {v: sorted({r["label"] for r in recs if v in r["variants"]})[:3] for v in raw}
     data = {"variants": [dict(v) for v in old.get("variants", [])],
@@ -449,7 +465,7 @@ def _join_names(chat, db, old: dict) -> dict:
                     e = by_name.setdefault(_text(x["name"]), {"name": _text(x["name"]), "aliases": [], keep: ""})
                     e["aliases"] = sorted({*e["aliases"], *_strings(x.get("aliases"))} - {e["name"]})
                     e[keep] = _text(x.get(keep)) or e.get(keep, "")
-            data[kind] = list(by_name.values())
+            data[kind] = _absorb(list(by_name.values()))
     return data
 
 

@@ -186,3 +186,10 @@ def test_readers_can_start_a_map_before_any_build(tmp_path, monkeypatch):
     assert "- Camera cable: 1 facts" in text and "only from what readers added" in text
     assert "Only what readers" in sysmap.render_card(db, "camera cable")
     assert "CAB-204 connects" in sysmap.render_card(db, "camera cable")
+
+
+def test_a_later_join_can_merge_names_that_were_split():
+    got = sysmap._absorb([{"name": "Inlet pump", "aliases": ["pump in"], "parent": ""}, {"name": "Valve", "aliases": [], "parent": ""},
+                          {"name": "Pump, inlet", "aliases": ["Inlet pump", "P1"], "parent": "Rig"}])
+    assert got == [{"name": "Inlet pump", "aliases": ["P1", "Pump, inlet", "pump in"], "parent": "Rig"},
+                   {"name": "Valve", "aliases": [], "parent": ""}]
