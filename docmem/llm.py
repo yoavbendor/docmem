@@ -111,13 +111,16 @@ class CommandChat:
 
 
 def parse_json(text: str):
-    """The first JSON object or array in a model's reply (which may be fenced or followed by prose)."""
+    """The first JSON object or array in a model's reply (which may be fenced or followed by prose). A long
+    object that breaks off or is malformed is an error; a piece from its inside is never the answer."""
     decoder = json.JSONDecoder()
     for m in re.finditer(r"[{\[]", text):
         try:
             return decoder.raw_decode(text[m.start():])[0]
-        except json.JSONDecodeError:
-            continue
+        except json.JSONDecodeError as e:
+            if e.pos > 40:
+                near = text[m.start():][max(0, e.pos - 60):e.pos + 20]
+                raise ValueError(f"the model's JSON is malformed ({e.msg}) near {near!r}") from None
     raise ValueError(f"the model did not answer with JSON: {text[:200]!r}")
 
 

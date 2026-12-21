@@ -34,36 +34,46 @@ from filelock import FileLock
 
 from . import catalog, store
 
-VERSION = "map/1"
+VERSION = "map/2"
 CHUNK_CHARS = 24_000
 JOIN_NAMES = 250  # component names per joining call
 CONFLICT_CHARS = 24_000
 
 EXTRACT = """You read one technical document for a librarian and record what it says about the system it describes. The lines are numbered. Reply with one JSON object only:
 {"role": "<what this document is, at most 12 words>",
- "authority_for": ["<what it is the complete or official source of, e.g. 'complete parts list of unit B'; often empty>"],
- "variants": ["<system variant(s) or revision the document is about; the path often tells; empty if all>"],
+ "authority_for": ["<only if it is the complete list or official definition of something: what, e.g. 'complete parts list of unit B'; else empty>"],
+ "variants": ["<variant or version of the whole system this document is limited to; its folder often tells; empty when it holds for all or is a shared base>"],
  "components": [{"name": "", "kind": "system|subsystem|assembly|part|software|signal|other", "parent": "<what it is part of, if stated>", "variants": [], "count": <number or null>, "line": <n>}],
  "facts": [{"about": "<component name>", "attribute": "<short name>", "value": "<value with unit, or a short statement>", "variants": [], "line": <n>}],
  "interfaces": [{"name": "", "from": "", "to": "", "medium": "<bus, protocol, signal, connector>", "details": "<addresses, frequencies, rates>", "line": <n>}],
- "open": ["<what the document itself says is undecided, planned or broken>"]}
+ "open": ["<what the document says is undecided, planned, failed or broken in the system>"]}
 Rules:
+- A component is something an engineer would draw as a block: equipment, a part, a program. A register, data field, message, file, class or setting is not a component: record it as a fact about the component it belongs to, often the one subject of the whole document.
 - Complete for parts: every row of a table of parts and every item of a parts list is a component, with its properties as facts. Members of a numbered series (Pump 1 to Pump 4) with equal properties may be one component with a count; give their individual addresses in one fact.
+- An interface joins two things, or leaves the system. A message or register definition alone is a fact.
 - One fact per stated property: values, counts, materials, part numbers, versions, processors, software, modes and states, limits, status, problems found in use, dates of delivery or operation.
-- Long register, signal or telemetry listings: do not copy each entry. Record what the listing covers, the states and modes it defines, and any entry marked special (only for one variant, override, deprecated).
-- A component name is a short noun phrase as the document uses it, without variant names in it.
+- Long register, signal or telemetry listings: do not copy each entry. Use a few facts that say what the listing covers (which quantities, units, rates), the states and modes it defines, and any entry marked special (only for one variant, override, deprecated).
+- A component name is a short noun phrase as the document uses it, without variant names in it. A part's revision (v2.1) is a fact, not a variant.
 - Give the line a fact stands on. Use only this document. Skip navigation menus, thanks, and legal text."""
 
 JOIN = """You join the component names found in the documents of one technical document collection. Reply with one JSON object only:
-{"system": "<what the system is, two sentences>",
- "variants": [{"name": "<the name people use>", "aliases": ["<other spellings, folder names>"], "summary": "<at most 25 words>"}],
- "components": [{"name": "<the best name>", "aliases": ["<every other name in the list for the same thing>"], "parent": "<its parent's best name or empty>"}],
- "not_covered": ["<a subject an engineer needs to model this system and that no attribute or document in the list covers>"]}
+{"variants": [{"name": "<the name people use>", "aliases": ["<every string of the variant list that means it>"], "summary": "<at most 25 words>"}],
+ "components": [{"name": "<the best name>", "aliases": ["<every other name in the list for the same thing>"], "parent": "<its parent's best name or empty>"}]}
 Rules:
 - Put two names together only when they are certainly the same thing: spelling, abbreviation, singular/plural, code name and display name, members of one numbered series ("valve_1", "Valve 2") under the series name ("Valve").
 - A part and the assembly it sits on stay apart. A variant is not a component.
-- "components" lists only entries that have aliases or a parent. Names already known keep their best name.
-- "not_covered": at most 10, only subjects absent from the whole list, such as mass, power budget, bit rate."""
+- Variants are versions of the whole system. Leave out strings that are file names, shared bases, missions or part revisions.
+- "components" lists only entries that have aliases or a parent. Names already known keep their best name."""
+
+OVERVIEW = """You write the first page of a system map from the records of all documents in one technical collection. Reply with one JSON object only:
+{"system": "<what the system is and how it is built, three sentences>",
+ "main": ["<component names from the list, most important first, at most 45: what a block diagram of the system would show>"],
+ "key_documents": [{"document": "<label from the list>", "for": "<what to use it for, at most 15 words>"}],
+ "not_covered": ["<a subject an engineer needs to model this system that no document or attribute in the lists covers>"]}
+Rules:
+- "main": equipment, parts and programs. No registers, messages, files or settings.
+- "key_documents": at most 15, best first. Name the complete parts list of each variant, each variant's own page, and the definition of each main component. Leave out index and navigation pages.
+- "not_covered": at most 8, only subjects absent from the lists, such as mass, power budget, bit rate."""
 
 CONFLICTS = """Each block lists what the documents of one collection state about one component. Every statement has an ID, the variant it applies to, and its document. Find statements that cannot both be true of the same thing in the same variant: different values, processors, counts, versions or states. Reply with one JSON object only:
 {"conflicts": [{"about": "<component>", "ids": ["F1", "F2"], "what": "<the disagreement, at most 25 words, with both values>"}]}
@@ -266,12 +276,12 @@ def _chunks(lines: dict[int, str]) -> list[list[int]]:
     return out + ([cur] if cur else [])
 
 
-def extract(chat, label: str, lines: dict[int, str]) -> dict:
+def extract(chat, label: str, lines: dict[int, str], others: str = "") -> dict:
     """Read one document with the model: one call per `CHUNK_CHARS` of text."""
     rec: dict = {}
     parts = _chunks(lines)
     for i, part in enumerate(parts):
-        head = f"Document: {label}" + (f" (part {i + 1} of {len(parts)})" if len(parts) > 1 else "")
+        head = f"Other documents of the collection, for orientation: {others}\n\n" * bool(others) + f"Document: {label}" + (f" (part {i + 1} of {len(parts)})" if len(parts) > 1 else "")
         body = "\n".join(f"{n}: {lines[n]}" for n in part)
         got = checked_record(_ask(chat, EXTRACT, f"{head}\n\n{body}"), {n: lines[n] for n in part})
         if not rec:
@@ -324,11 +334,13 @@ class Joined:
     def name(self, raw: str) -> str:
         return self.canon.get(_key(raw), raw)
 
-    def variants(self, raw: list[str]) -> list[str]:
+    def variants(self, raw: list[str], known: bool = False) -> list[str]:
+        """The best names of the variants; with ``known`` only those the join recognised as variants."""
         out = []
         for v in raw:
-            v = self.variant.get(re.sub(r"[^a-z0-9]+", "", v.lower()), v)
-            if v not in out:
+            best = self.variant.get(re.sub(r"[^a-z0-9]+", "", v.lower()))
+            v = best or ("" if known and self.variant else v)
+            if v and v not in out:
                 out.append(v)
         return out
 
@@ -357,22 +369,25 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
 
     parents = {c["name"]: c.get("parent", "") for c in joined.data.get("components", [])}
     for r in records(db):
-        doc_variants = joined.variants(r["variants"])
+        doc_variants = joined.variants(r["variants"], known=True)
         series: dict[str, int] = {}
         for x in r["components"]:
             series[joined.name(x["name"])] = series.get(joined.name(x["name"]), 0) + (x["count"] or 1)
         for x in r["components"]:
             c = card(x["name"])
             n = series[joined.name(x["name"])]
-            touch(c, r["label"], joined.variants(x["variants"]) or doc_variants, n if n > 1 else None)
+            touch(c, r["label"], joined.variants(x["variants"], known=True) or doc_variants, n if n > 1 else None)
             c["kind"] = c["kind"] or x["kind"]
             c["parent"] = c["parent"] or parents.get(c["name"], "") or (joined.name(x["parent"]) if x["parent"] else "")
+        members: dict[str, set[str]] = {}  # the numbered members of a series this document names
+        for f in r["facts"]:
+            members.setdefault(_key(f["about"]), set()).add(re.sub(r"[^a-z0-9]+", " ", f["about"].lower()).strip())
         for f in r["facts"]:
             c = card(f["about"])
             vs = joined.variants(f["variants"]) or doc_variants
             touch(c, r["label"], [])
             fid = "F" + hashlib.sha256(f"{r['uri']}|{f['about']}|{f['attribute']}|{f['value']}".encode()).hexdigest()[:6]
-            subject = f["about"] if _key(f["about"]) != f["about"].lower() and f["about"] != c["name"] else ""
+            subject = f["about"] if len(members[_key(f["about"])]) > 1 and re.search(r"\d$", f["about"]) else ""
             c["facts"].append({"id": fid, "attribute": f["attribute"], "value": f["value"], "variants": vs,
                                "subject": subject, "source": f"{r['label']}:{f['line']}", "doc": r["label"]})
         for i in r["interfaces"]:
@@ -390,50 +405,69 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
     return out
 
 
-def _join_names(chat, db, old: dict) -> dict:
-    """One call per `JOIN_NAMES` component names; each sees the names already decided."""
-    recs = records(db)
+def _names(db) -> dict[str, dict]:
+    """Every component name of the records with its documents, attributes, parent and kinds."""
     seen: dict[str, dict] = {}
-    for r in recs:
+    for r in records(db):
         for x in r["components"]:
-            e = seen.setdefault(x["name"], {"docs": set(), "attrs": set(), "parent": x["parent"]})
+            e = seen.setdefault(x["name"], {"docs": set(), "attrs": set(), "parent": "", "kinds": set()})
             e["docs"].add(r["label"])
+            e["kinds"].add(x["kind"])
+            e["parent"] = e["parent"] or x["parent"]
         for f in r["facts"]:
-            e = seen.setdefault(f["about"], {"docs": set(), "attrs": set(), "parent": ""})
+            e = seen.setdefault(f["about"], {"docs": set(), "attrs": set(), "parent": "", "kinds": set()})
             e["docs"].add(r["label"])
             e["attrs"].add(f["attribute"])
-    names = sorted(seen, key=lambda n: (_key(n), n))
-    docs = "\n".join(f"- {r['label']}: {r['role']}" + (f" [variants: {', '.join(r['variants'])}]" if r["variants"] else "")
-                     for r in recs[:400])
-    data = {"system": old.get("system", ""), "variants": old.get("variants", []),
-            "components": [dict(c) for c in old.get("components", [])], "not_covered": []}
+    return seen
+
+
+def _join_names(chat, db, old: dict) -> dict:
+    """One call per `JOIN_NAMES` component names; each sees the names already decided."""
+    recs, seen = records(db), _names(db)
+    names = sorted((n for n in seen if seen[n]["kinds"] != {"signal"}), key=lambda n: (_key(n), n))
+    raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
+    where = {v: sorted({r["label"] for r in recs if v in r["variants"]})[:3] for v in raw}
+    data = {"variants": [dict(v) for v in old.get("variants", [])],
+            "components": [dict(c) for c in old.get("components", [])]}
     for at in range(0, max(1, len(names)), JOIN_NAMES):
-        part = names[at:at + JOIN_NAMES]
         listing = "\n".join(
             f"- {n}" + (f" (part of {seen[n]['parent']})" if seen[n]["parent"] else "")
             + f" | {', '.join(sorted(a for a in seen[n]['attrs'] if a)[:8])} | {', '.join(sorted(seen[n]['docs'])[:4])}"
-            for n in part)
+            for n in names[at:at + JOIN_NAMES])
         known = "\n".join(f"- {c['name']}: {', '.join(c.get('aliases', [])[:6])}" for c in data["components"])
-        obj = _ask(chat, JOIN, f"Documents:\n{docs}\n\nVariants already known: "
-                   f"{', '.join(v['name'] for v in data['variants']) or 'none'}\nNames already known:\n{known or '- none'}\n\n"
-                   f"Component names (name | attributes stated | documents):\n{listing}")
-        data["system"] = _text(obj.get("system")) or data["system"]
-        by_name = {v["name"]: v for v in data["variants"]}
-        for v in obj.get("variants") or []:
-            if isinstance(v, dict) and _text(v.get("name")):
-                e = by_name.setdefault(_text(v["name"]), {"name": _text(v["name"]), "aliases": [], "summary": ""})
-                e["aliases"] = sorted({*e["aliases"], *_strings(v.get("aliases"))} - {e["name"]})
-                e["summary"] = _text(v.get("summary")) or e["summary"]
-        data["variants"] = list(by_name.values())
-        comp = {c["name"]: c for c in data["components"]}
-        for c in obj.get("components") or []:
-            if isinstance(c, dict) and _text(c.get("name")):
-                e = comp.setdefault(_text(c["name"]), {"name": _text(c["name"]), "aliases": [], "parent": ""})
-                e["aliases"] = sorted({*e["aliases"], *_strings(c.get("aliases"))} - {e["name"]})
-                e["parent"] = _text(c.get("parent")) or e.get("parent", "")
-        data["components"] = list(comp.values())
-        data["not_covered"] += [g for g in _strings(obj.get("not_covered")) if g not in data["not_covered"]]
+        obj = _ask(chat, JOIN, "Variant strings found (documents limited to them):\n"
+                   + ("\n".join(f"- {v} ({', '.join(where[v])})" for v in raw[:200]) or "- none")
+                   + f"\n\nVariants already known: {', '.join(v['name'] for v in data['variants']) or 'none'}"
+                   + f"\nNames already known:\n{known or '- none'}\n\n"
+                   + f"Component names (name | attributes stated | documents):\n{listing}")
+        for kind, keep in (("variants", "summary"), ("components", "parent")):
+            by_name = {e["name"]: e for e in data[kind]}
+            for x in obj.get(kind) or []:
+                if isinstance(x, dict) and _text(x.get("name")):
+                    e = by_name.setdefault(_text(x["name"]), {"name": _text(x["name"]), "aliases": [], keep: ""})
+                    e["aliases"] = sorted({*e["aliases"], *_strings(x.get("aliases"))} - {e["name"]})
+                    e[keep] = _text(x.get(keep)) or e.get(keep, "")
+            data[kind] = list(by_name.values())
     return data
+
+
+def _overview(chat, db, data: dict) -> dict:
+    """What matters in the whole collection: one call over the documents' roles and the largest cards."""
+    cs = [c for c in cards(db, Joined(data), extra=[]).values() if c["kind"] != "signal"]
+    cs.sort(key=lambda c: (-len(c["docs"]), -len(c["facts"])))
+    recs = sorted(records(db), key=lambda r: -len(r["facts"]))
+    docs = "\n".join(f"- {r['label']}: {r['role']}; {len(r['facts'])} facts" + (f"; for {', '.join(r['variants'])}" if r["variants"] else "")
+                     + (f"; authority for {'; '.join(r['authority_for'][:2])}" if r["authority_for"] else "") for r in recs[:200])
+    comps = "\n".join(f"- {c['name']} ({c['kind'] or 'other'}; {_variants(c['variants']) or 'variant not stated'}): "
+                      f"{', '.join(sorted({f['attribute'] for f in c['facts'] if f['attribute']})[:8])}" for c in cs[:300])
+    obj = _ask(chat, OVERVIEW, f"Variants:\n" + "\n".join(f"- {v['name']}: {v['summary']}" for v in data["variants"])
+               + f"\n\nDocuments:\n{docs}\n\nComponents (kind; variants): attributes stated\n{comps}")
+    labels, names = {r["label"] for r in recs}, {c["name"] for c in cs}
+    return {"system": _text(obj.get("system")), "main": [n for n in _strings(obj.get("main")) if n in names],
+            "key_documents": [{"document": _text(d.get("document")).strip("`"), "for": _text(d.get("for"))}
+                              for d in obj.get("key_documents") or []
+                              if isinstance(d, dict) and _text(d.get("document")).strip("`") in labels],
+            "not_covered": _strings(obj.get("not_covered"))}
 
 
 def _find_conflicts(chat, db, data: dict, old: dict, workers: int) -> list[dict]:
@@ -500,6 +534,7 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
         elif only.lower() in f["name"].lower() or only.lower() in str(f.get("title") or "").lower():
             todo.append(f)
     todo = todo[:limit] if limit else todo
+    others = ", ".join(doc_label(f["name"], str(f.get("title") or "")) for f in files[:150])
     texts = {}
     for f in todo:
         d = await documents.document(kb, f["name"])
@@ -513,7 +548,7 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
         if sum(map(len, lines.values())) < 40:
             return {**base, **checked_record({"role": "nearly empty"}, {})}, None
         try:
-            return {**base, **extract(chat, label, lines)}, None
+            return {**base, **extract(chat, label, lines, others)}, None
         except ValueError as e:
             return None, f"{label}: {e}"
 
@@ -531,6 +566,9 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
         old = _read(_dir(db) / "joined.json", {})
         if st["read"] or st["removed"] or not old or force:
             data = _join_names(chat, db, {} if force else old)
+            log(f"docmem map: names joined, {len(data['variants'])} variants ({time.time() - t0:.0f} s)")
+            data.update(_overview(chat, db, data))
+            log(f"docmem map: overview written, looking for conflicts ({time.time() - t0:.0f} s)")
             data["conflicts"] = _find_conflicts(chat, db, data, {} if force else old, workers)
             data["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             with _lock(db):
@@ -666,22 +704,30 @@ def render(db, stale: set[str] = frozenset()) -> str:
     out = ["# System map", data.get("system") or "", "", "## Variants"]
     out += [f"- **{v['name']}**: {v['summary']}" for v in data.get("variants", [])] or ["- none named"]
     out += ["", "## Documents (what each is the authority for)"]
-    docs = sorted((r for r in recs if r["role"] != "nearly empty"),
-                  key=lambda r: (not r["authority_for"], -len(r["facts"])))
-    out += _cut([f"- `{r['label']}`: {r['role']}"
-                 + (f" **Authority for: {'; '.join(r['authority_for'][:3])}.**" if r["authority_for"] else "")
-                 for r in docs], 40, "`docmem documents`")
+    by_label = {r["label"]: r for r in recs}
+    key = data.get("key_documents", [])
+    out += [f"- `{d['document']}`: {by_label[d['document']]['role'] if d['document'] in by_label else ''}. **Use for: {d['for']}**" for d in key]
+    rest = [r for r in recs if r["label"] not in {d["document"] for d in key} and r["role"] != "nearly empty"]
+    out += _cut([f"- `{r['label']}`: {r['role']}" for r in sorted(rest, key=lambda r: -len(r["facts"])) if r["facts"]], 30,
+                "`docmem documents`")
+    bare = [f"`{r['label']}`" for r in rest if not r["facts"]]
+    if bare:
+        out.append(f"- no facts in: {', '.join(bare[:12])}" + (f" and {len(bare) - 12} more" if len(bare) > 12 else ""))
     out += ["", "## Components (`docmem map show \"<name>\"` gives the facts and sources)"]
-    main = sorted((c for c in cs.values() if c["kind"] != "system"), key=lambda c: (-len(c["docs"]), -len(c["facts"])))
-    out += _cut([f"- {c['name']}" + (f" [{_variants(c['variants'])}]" if c["variants"] else "")
-                 + (f", in {c['parent']}" if c["parent"] and c["parent"] != c["name"] else "")
-                 + f": {len(c['facts'])} facts" for c in main if c["facts"] or c["variants"]], 60,
-                "`docmem map show --all`")
+    main = [cs[n] for n in dict.fromkeys(joined.name(n) for n in data.get("main", [])) if n in cs]
+    others = sorted((c for c in cs.values() if c not in main and c["kind"] not in ("system", "signal", "")),
+                    key=lambda c: (-len(c["docs"]), -len(c["facts"])))
+    out += [f"- {c['name']}" + (f" [{_variants(c['variants'])}]" if c["variants"] else "")
+            + (f", in {c['parent']}" if c["parent"] and c["parent"] != c["name"] else "")
+            + f": {len(c['facts'])} facts" for c in main or others[:45]]
+    if main and others:
+        out.append(f"- also: {', '.join(c['name'] for c in others[:40])}"
+                   + (f" and {len(others) - 40} more (`docmem map show --all`)" if len(others) > 40 else ""))
     seen, links = set(), []
     for r in recs:
         for i in r["interfaces"]:
             k = (_key(i["name"] or i["medium"]), joined.name(i["from"]), joined.name(i["to"]))
-            if k not in seen:
+            if k not in seen and i["from"] and i["to"]:  # one end only: in the card of that component
                 seen.add(k)
                 ends = " → ".join(x for x in (joined.name(i["from"]), joined.name(i["to"])) if x)
                 links.append(f"- {i['name'] or i['medium']}: {ends}" + (f" ({i['details']})" if i["details"] else "")
@@ -731,16 +777,26 @@ def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
     parts = [n for n, x in cs.items() if x["parent"] == name and n != name]
     if parts:
         out.append(f"Has parts: {', '.join(parts[:20])}")
+    words = set(_key(name).split())
+    like = [f"{n} ({len(x['facts'])})" for n, x in cs.items() if n != name and n not in parts and x["facts"]
+            and (words <= set(_key(n).split()) or set(_key(n).split()) <= words)]
+    if like:
+        out.append(f"See also the cards: {', '.join(like[:8])}")
     out += ["", "## Facts (ID, statement, [variant], source)"]
+    groups: dict[tuple, list[dict]] = {}
     for f in sorted(c["facts"], key=lambda f: (f["attribute"].lower(), f["value"])):
+        groups.setdefault((f["attribute"].lower(), f["value"], f["id"] in wrong, f["id"] in stale), []).append(f)
+    for same in groups.values():  # one line for a value that several documents, variants or members share
+        f = same[0]
         mark = ""
         if f["id"] in wrong:
             mark = f" **REPORTED WRONG: {wrong[f['id']]['text']}**"
         elif f["id"] in stale:
             mark = " **STALE: its document changed, read it again**"
-        out.append(f"- {f['id']} " + (f"{f['subject']}: " if f["subject"] else "")
-                   + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
-                   + (f" [{', '.join(f['variants'])}]" if f["variants"] else "") + f" `{f['source']}`" + mark)
+        vs = list(dict.fromkeys(v for x in same for v in x["variants"]))
+        who = sorted({re.sub(r"[_\s]+", " ", x["subject"]).capitalize() for x in same if x["subject"]})
+        out.append(f"- {f['id']} " + (f"{', '.join(who)}: " if who else "") + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
+                   + (f" [{', '.join(vs)}]" if vs else "") + " `" + "`, `".join(dict.fromkeys(x["source"] for x in same)) + "`" + mark)
     if c["interfaces"]:
         out += ["", "## Interfaces"] + [
             f"- {i['name'] or i['medium']}: {i['from']} → {i['to']}" + (f", {i['medium']}" if i["name"] and i["medium"] else "")
@@ -787,7 +843,11 @@ def main(argv=None) -> None:
     what.add_argument("--gap", action="store_true", help="no document covers this (give three --searched)")
     what.add_argument("--wrong", default="", metavar="ID", help="this map entry is wrong according to --from")
     d.add_argument("--searched", action="append", default=[], help="a query that found nothing (repeatable)")
-    a = ap.parse_args(argv)
+    a, rest = ap.parse_known_args(argv)
+    if rest and (a.action != "show" or any(x.startswith("-") for x in rest)):
+        ap.error(f"unrecognized arguments: {' '.join(rest)}")
+    if rest:  # argparse closes the optional names at the first option: `show --db KB "inlet pump"`
+        a.component += rest
     store.configure(a.db)
     kb = store.kb_()
     if a.action == "build":

@@ -97,7 +97,17 @@ def main():
     if not args or args[0] in ("-h", "--help"):
         print(USAGE)
         return
+    lead = []  # `docmem --db KB find ...` means `docmem find --db KB ...`
+    while args and (args[0] == "--db" and len(args) > 1 or args[0].startswith("--db=")):
+        n = 2 if args[0] == "--db" else 1
+        lead, args = lead + args[:n], args[n:]
+    if not args:
+        print(USAGE)
+        return
     cmd, argv = args[0], args[1:]
+    if lead:  # a sub-action (`map show`) keeps its place before the options
+        at = 1 if cmd in ("map", "catalog", "scope") and argv and not argv[0].startswith("-") else 0
+        argv = argv[:at] + lead + argv[at:]
     db_hint = trace_log.extract_db_arg(argv)
     if trace_level > 0:
         trace_log.configure(

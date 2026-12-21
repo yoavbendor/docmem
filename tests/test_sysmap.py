@@ -22,9 +22,11 @@ class FakeChat:
         if system == sysmap.EXTRACT:
             return json.dumps(self.extract(user))
         if system == sysmap.JOIN:
-            return json.dumps({"system": "A pump test rig.", "variants": [{"name": "Rig A", "aliases": ["rig_a"], "summary": "x"}],
-                               "components": [{"name": "Power Distribution Unit", "aliases": ["PDU"]}],
-                               "not_covered": ["mass"]})
+            return json.dumps({"variants": [{"name": "Rig A", "aliases": ["rig_a"], "summary": "x"}],
+                               "components": [{"name": "Power Distribution Unit", "aliases": ["PDU"]}]})
+        if system == sysmap.OVERVIEW:
+            return json.dumps({"system": "A pump test rig.", "main": ["Camera cable", "invented thing"], "not_covered": ["mass"],
+                               "key_documents": [{"document": "corpus/pdu.md", "for": "fault isolation"}]})
         ids = [ln.split()[0] for ln in user.splitlines() if ln.startswith("F") and "rating" in ln]
         return json.dumps({"conflicts": [{"about": "Camera cable", "ids": ids, "what": "4.5 A against 5 A"},
                                          {"about": "x", "ids": ["Fffffff", "F000000"], "what": "invented"}]})
@@ -34,7 +36,7 @@ class FakeChat:
         def line(word):
             return next((int(x.split(":")[0]) for x in user.splitlines() if word in x and x[0].isdigit()), 1)
 
-        if "pdu" in user.splitlines()[0]:
+        if "Document: corpus/pdu" in user:
             return {"role": "PDU description", "authority_for": ["fault isolation"], "variants": ["rig_a"],
                     "components": [{"name": "PDU", "kind": "assembly", "line": 1}],
                     "facts": [{"about": "PDU", "attribute": "cutoff", "value": "12 ms", "line": 99},
@@ -77,7 +79,7 @@ def test_build_drops_unsupported_claims_and_moves_lines(rig):
 def test_the_overview_lists_documents_components_and_gaps(rig):
     _, db, _, _, _ = rig
     text = sysmap.render(db)
-    assert "**Authority for: fault isolation.**" in text and "Camera cable" in text and "- mass" in text
+    assert "**Use for: fault isolation**" in text and "Camera cable" in text and "- mass" in text
     assert "invented" not in text  # a conflict whose IDs do not exist is dropped
 
 
@@ -153,6 +155,20 @@ def test_a_command_can_be_the_model(monkeypatch):
     chat = llm.open_chat()
     assert chat.complete("system", '{"a": 1} and more') == 'system\n\n{"a": 1} and more'
     assert chat.complete_json("s", '```json\n{"a": 1}\n``` done') == {"a": 1}
+    with pytest.raises(ValueError, match="malformed"):  # never a piece from inside a broken object
+        llm.parse_json('{"facts": [{"about": "pump", "value": "a long enough value"}, {"about": "pump", "val')
     monkeypatch.setenv("DOCMEM_LLM_CMD", "false")
     with pytest.raises(ValueError, match="exit 1"):
         llm.open_chat().complete("s", "u")
+
+
+def test_db_may_come_before_the_command(rig, monkeypatch, capsys):
+    from docmem import __main__ as cli
+
+    _, db, kb, _, _ = rig
+    monkeypatch.setattr(sysmap.store, "configure", lambda *a, **k: None)
+    monkeypatch.setattr(sysmap.store, "kb_", lambda: kb)
+    for argv in (["--db", str(db), "map", "show", "PDU"], ["map", "show", f"--db={db}", "PDU"], [f"--db={db}", "map", "show", "PDU"]):
+        monkeypatch.setattr("sys.argv", ["docmem", *argv])
+        cli.main()
+        assert "# Power Distribution Unit" in capsys.readouterr().out

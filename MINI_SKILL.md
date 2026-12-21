@@ -6,7 +6,8 @@ not the answer.
 
 ## Commands
 
-Write the KB path out (`--db /path/to/kb`), or leave `--db` away when `DOCMEM_DB` is set. Hits get short handles (`H1`, `H2`).
+Add the KB path to every command, written out: `docmem find "relief valve" --db /path/to/kb`. Leave `--db` away only when
+`DOCMEM_DB` is already set. Run one plain `docmem` command at a time, without pipes, `cd` or variables; output is short. Hits get short handles (`H1`, `H2`).
 
 | Step | Command | What it gives |
 |---|---|---|
