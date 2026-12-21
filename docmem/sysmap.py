@@ -589,7 +589,7 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
               variants: list[str] = (), kind: str = "fact", target: str = "", searched: list[str] = ()) -> dict:
     """Add what a reader found: a ``fact``, a ``conflict`` (two sources), a ``gap`` (three searches that
     found nothing) or ``wrong`` (a map entry its source contradicts). Returns {"added": id} or {"error"}."""
-    from . import surf
+    from . import documents, surf
 
     text = _text(text)
     if len(text) < 8:
@@ -616,12 +616,18 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
             return {"error": f"{h} no longer reads back ({res['status']})"}
         whole += "\n" + res["text"]
         label = surf.doc_label(item["uri"], item.get("path", ""))
+        doc = await documents.document(kb, item["uri"])
+        lines = numbered_lines(doc["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in doc["passages"]))
         sources_.append({"uri": item["uri"], "doc_sha256": item.get("doc_sha256", ""), "label": label,
-                         "at": f"{label}:{item.get('line') or 1}"})
+                         "at": f"{label}:{_best_line(text, lines, res['text']) or item.get('line') or 1}"})
     if kind != "gap":
         missing = check_numbers(text, whole)
         if missing:
             return {"error": f"{missing!r} is not in the text of {', '.join(handles)}; quote the source's own numbers"}
+    if not variants and sources_:  # a document limited to one variant speaks for that variant
+        own = [set(Joined(_read(_dir(kb.root) / "joined.json", {})).variants(r["variants"], known=True))
+               for s in sources_ for r in [_read(_doc_file(kb.root, s["uri"]), {"variants": []})]]
+        variants = sorted(set.union(*own)) if all(own) else []
     with _lock(kb.root):
         same = _duplicate(kb.root, text, about, kind, target)
         if same:
@@ -634,6 +640,22 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
     return {"added": rec["id"], "kind": kind, "about": about}
 
 
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9][a-z0-9.\-]*", text.lower()) if len(w) > 2}
+
+
+def _best_line(claim: str, lines: dict[int, str], shown: str) -> int | None:
+    """The line, among those the reader was shown, that shares most numbers and words with the claim."""
+    mine, nums = _words(claim), _numbers(claim)
+    best, at = 1, None
+    for n, line in lines.items():
+        if line.strip() in shown:
+            score = len(mine & _words(line)) + 2 * len(nums & _numbers(line))
+            if score > best:
+                best, at = score, n
+    return at
+
+
 def known_ids(db) -> set[str]:
     return {f["id"] for c in cards(db).values() for f in c["facts"]} | {a["id"] for a in added(db)}
 
@@ -641,20 +663,22 @@ def known_ids(db) -> set[str]:
 def _duplicate(db, text: str, about: str, kind: str, target: str) -> str:
     """An entry that already says this: for a fact, one on the same card with the same numbers and most of
     the same words."""
-    def words(t):
-        return {w for w in re.findall(r"[a-z0-9][a-z0-9.\-]*", t.lower()) if len(w) > 2}
-
-    mine = words(text)
+    mine = _words(text)
     if kind != "fact":
         for a in added(db):
-            if a["kind"] == kind and (a.get("target") or "") == target and len(mine & words(a["text"])) > 0.7 * len(mine):
+            if a["kind"] == kind and (a.get("target") or "") == target and len(mine & _words(a["text"])) > 0.7 * len(mine):
                 return a["text"]
         return ""
     name, c = find_card(cards(db), about)
     for f in (c or {"facts": []})["facts"]:
-        theirs = words(f"{f['attribute']} {f['value']}")
+        theirs = _words(f"{f['attribute']} {f['value']}")
         if _numbers(text) == _numbers(f["value"]) and theirs and len(mine & theirs) >= 0.7 * min(len(mine), len(theirs)):
             return f"{f['id']} {name} {f['attribute']}: {f['value']}"
+    if c and mine:  # said piece by piece on the card
+        card = render_card(db, name)
+        nums = set().union(*(_numbers(ln) for ln in card.splitlines()))
+        if _numbers(text) <= nums and len(mine & _words(card)) >= 0.85 * len(mine):
+            return f"the card of {name} states all of this already"
     return ""
 
 
@@ -778,6 +802,8 @@ def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
         out.append(f"In variants: {_variants(c['variants'])}")
     if c["parent"] and c["parent"] != name:
         out.append(f"Part of: {c['parent']}")
+    if all(f["id"].startswith("A") for f in c["facts"]):
+        out.append("**Only what readers happened to add. Search for the rest, and for sources that disagree.**")
     parts = [n for n, x in cs.items() if x["parent"] == name and n != name]
     if parts:
         out.append(f"Has parts: {', '.join(parts[:20])}")
