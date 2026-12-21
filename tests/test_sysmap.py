@@ -112,7 +112,7 @@ def test_a_reader_adds_only_what_was_read_and_is_supported(rig):
     assert "added" in add("Carries 24V power to the MulticamSplitter")
     assert "already in the map" in add("Carries 24V power to the MulticamSplitter")["error"]
     assert "`corpus/harness.md:5`" in sysmap.render_card(db, "camera cable").split("Carries 24V")[1].splitlines()[0]
-    assert "states all of this already" in add("Camera cable rating 4.5 A, camera power on CAB-204")["error"]
+    assert "states all of this already" in add("Rating 4.5 A; carries 24V power to the MulticamSplitter")["error"]
     assert "three different searches" in add("mass is not documented", kind="gap", handles=[], searched=["mass", "Mass "])["error"]
     assert "added" in add("mass is not documented", kind="gap", handles=[], searched=["mass", "weight", "kg"])
     assert "needs 2" in add("two ratings", kind="conflict")["error"]
