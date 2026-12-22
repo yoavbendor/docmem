@@ -36,8 +36,19 @@ jobs:
           path: ~/.cache/huggingface/hub
           key: hf-bge-small-en-v1.5
 
+      # nanolance is a private repository. The token is handed to git by a helper, for this step only: it is not
+      # in a URL, a file or the log.
       - name: Build nanolance and install docmem
+        env:
+          NANOLANCE_TOKEN: ${{ secrets.ALL_YOAVS_PROJECTS_READ }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$NANOLANCE_TOKEN"; }; f'
         run: |
+          if [ -z "$NANOLANCE_TOKEN" ]; then
+            echo "::error::The secret ALL_YOAVS_PROJECTS_READ is not set for this repository; CI needs it to download nanolance."
+            exit 1
+          fi
           bash tools/work/setup.sh
           uv pip install --python .venv/bin/python pytest
 
