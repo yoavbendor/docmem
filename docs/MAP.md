@@ -131,3 +131,5 @@ Delete `<KB>/map` to start again: the documents and the index are untouched, but
 - The model decides what is a component and which names are the same. Look at the overview once after a build.
 - Two builds of the same documents differ in wording and grouping.
 - "Not covered" and "disagree" are leads, not proof.
+- On well-written articles, where search alone finds most facts, the map saves commands but does not make broad answers
+  better ([results on 401 articles](eval/2026-12-22-map-at-scale/RESULTS.md)).
