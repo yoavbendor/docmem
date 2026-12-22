@@ -29,19 +29,26 @@ def api_token(api_key: str | None, auth: str | None = None) -> str:
     return api_key or os.environ.get("DOCMEM_API_KEY") or "none"
 
 
+def ca_context():
+    """TLS settings that trust the certificate authorities in DOCMEM_CA_BUNDLE; None when it is not set."""
+    ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
+    if not ca_bundle:
+        return None
+    if not os.path.isfile(ca_bundle):
+        raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
+    import ssl
+
+    return ssl.create_default_context(cafile=ca_bundle)
+
+
 def openai_client(api_base: str, api_key: str | None, role: str, auth: str | None = None):
     """An OpenAI client for ``api_base``, checked against the egress policy under ``role``."""
-    from openai import OpenAI
+    from openai import DefaultHttpxClient, OpenAI
 
     cognee_egress.check_url(api_base, role=role, method="POST")  # no-op without a policy
-    http_client = None
-    ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
-    if ca_bundle:
-        import httpx
-
-        if not os.path.isfile(ca_bundle):
-            raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
-        http_client = httpx.Client(verify=ca_bundle)
+    tls = ca_context()
+    # openai's own client class: it is built on whichever HTTP library this openai release uses (httpx, later httpx2)
+    http_client = DefaultHttpxClient(verify=tls) if tls else None
     return OpenAI(base_url=api_base, api_key=api_token(api_key, auth=auth),
                   http_client=http_client)
 

@@ -150,22 +150,17 @@ class Enricher:
             self.budget = budget or Budget()
             self.version = f"{ENRICH_SCHEMA_VERSION}:{self.model}"
             return
-        from openai import AsyncOpenAI
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
         import cognee_egress
-        from .llm import api_token
+        from .llm import api_token, ca_context
 
         api_base = api_base or os.environ.get("DOCMEM_API_BASE")
         self.model = model or os.environ.get("DOCMEM_MODEL")
         if not api_base or not self.model:
             raise SystemExit("docmem: --enrich needs --api-base and --model (or DOCMEM_API_BASE, DOCMEM_MODEL)")
         cognee_egress.check_url(api_base, role="llm", method="POST")
-        http_client = None
-        ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
-        if ca_bundle:
-            import httpx
-            if not os.path.isfile(ca_bundle):
-                raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
-            http_client = httpx.AsyncClient(verify=ca_bundle)
+        tls = ca_context()
+        http_client = DefaultAsyncHttpxClient(verify=tls) if tls else None
         self.client = AsyncOpenAI(base_url=api_base, api_key=api_token(api_key, auth=auth),
                                   timeout=600, http_client=http_client)
         self.sem = asyncio.Semaphore(concurrency)

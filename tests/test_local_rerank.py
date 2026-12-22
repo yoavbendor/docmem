@@ -49,16 +49,15 @@ def test_local_auth_environment_never_uses_api_key(monkeypatch):
 
 
 def test_context_overflow_explains_options_without_discarding_sources():
-    import httpx
     import pytest
     from openai import BadRequestError
     from types import SimpleNamespace
     from docmem.llm import Chat
 
-    request = httpx.Request('POST', 'http://localhost/v1/chat/completions')
-    response = httpx.Response(400, request=request)
+    error = BadRequestError.__new__(BadRequestError)  # its constructor wants a response of openai's own HTTP library
+    Exception.__init__(error, 'maximum context length is 4096')
     def create(**kwargs):
-        raise BadRequestError('maximum context length is 4096', response=response, body=None)
+        raise error
     chat = object.__new__(Chat)
     chat.model = 'test-model'
     chat.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
