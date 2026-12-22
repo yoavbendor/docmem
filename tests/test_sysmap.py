@@ -232,6 +232,12 @@ def test_a_section_in_full_and_only_the_entries_with_some_words(rig, monkeypatch
     assert "rating" in sysmap.render_card(db, "camera cable", words="Ratings mass")
     card = sysmap.render_card(db, "camera cable", words="colour")
     assert "0 of 1" in card and "4.5 A" not in card.split("## Facts")[1].split("## Sources that")[0]
+    f = next(f for f in (sysmap._dir(db) / "docs").glob("*.json") if "Camera cable" in f.read_text())
+    r = json.loads(f.read_text())
+    r["components"][0]["parent"] = "Power Distribution Unit"
+    f.write_text(json.dumps(r))
+    assert "- Camera cable: rating: 4.5 A" in sysmap.render_card(db, "pdu", words="rating")
+    assert "Camera cable: rating" not in sysmap.render_card(db, "pdu")
     sysmap.main(["show", "--db", str(db), "--list", "components"])
     assert "Power Distribution Unit" in capsys.readouterr().out
     with pytest.raises(SystemExit):
@@ -246,3 +252,11 @@ def test_the_join_sees_which_variants_belong_to_one_component(rig):
     f.write_text(json.dumps(r))
     sysmap._join_names(chat, db, {})
     assert f"- Mk 3 (only of {r['components'][0]['name']})" in chat.asked[-1][1]
+
+
+def test_a_long_section_comes_in_pages(rig, monkeypatch):
+    _, db, *_ = rig
+    monkeypatch.setattr(sysmap, "PAGE_CHARS", 40)
+    one, two = (sysmap.render(db, only="documents", page=n) for n in (1, 2))
+    assert "(page 1 of 2)" in one and "--page 2" in one and "(page 2 of 2)" in two and "Next:" not in two
+    assert ("corpus/pdu.md" in one) != ("corpus/pdu.md" in two)

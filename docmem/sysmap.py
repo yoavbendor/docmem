@@ -40,6 +40,7 @@ JOIN_NAMES = 250  # component names per joining call
 CONFLICT_CHARS = 24_000
 TRIAGE_FROM = 60  # a collection this large is sorted before it is read
 TRIAGE_DOCS = 150
+PAGE_CHARS = 20_000  # of a section shown in full: what an agent's tool returns in one piece
 LONG_CARD = 80  # facts from which a card says how to get only some of them
 
 EXTRACT = """You read one technical document for a librarian and record what it says about the system it describes. The lines are numbered. Reply with one JSON object only:
@@ -847,7 +848,7 @@ def _having(lines: list[str], words: str) -> list[str]:
     return sorted((ln for ln in lines if n[ln]), key=lambda ln: -n[ln])
 
 
-def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "") -> str:
+def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "", page: int = 1) -> str:
     """The overview, or with ``only`` one of `LISTS` in full (with ``words``: the entries that have them). Every section has a cap, so it stays a page however far the map grows; the rest is
     in the cards."""
     data = _read(_dir(db) / "joined.json", {})
@@ -911,7 +912,18 @@ def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "") -
         full |= {"components": [f"- {c['name']}: {len(c['facts'])} facts" for c in cs.values()],
                  "interfaces": links, "conflicts": conf, "gaps": gaps, "open": said_open}
         some = _having(full[only], words)
-        return "\n".join([f"# {only}: {len(some)}" + (f" of {len(full[only])}, those with {words!r}" if words else ""), *some])
+        pages, size = [[]], 0
+        for ln in some:
+            if size + len(ln) > PAGE_CHARS and pages[-1]:
+                pages.append([])
+                size = 0
+            pages[-1].append(ln)
+            size += len(ln) + 1
+        page = min(max(page, 1), len(pages))
+        head = f"# {only}: {len(some)}" + (f" of {len(full[only])}, those with {words!r}" if words else "")
+        more = f"Next: the same command with `--page {page + 1}`" + ("" if words else ", or `--words \"<words>\"` for fewer") + "."
+        return "\n".join([head + (f" (page {page} of {len(pages)})" if len(pages) > 1 else ""), *pages[page - 1],
+                          *([more] if page < len(pages) else [])])
     n = sum(a["id"] not in stale for a in adds)
     if not recs:
         out[1] = "Made only from what readers added; `docmem map build` reads all documents."
@@ -972,6 +984,12 @@ def render_card(db, query: str, stale: set[str] = frozenset(), words: str = "") 
     if len(some) > LONG_CARD:
         out.append(f"{len(some)} facts. `docmem map show \"{name}\" --words \"mass thrust\"` gives only those with one of the words.")
     out += some
+    if words:  # the mass of an assembly is often stated for its parts
+        of_parts = [f"- {n}: " + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
+                    + (f" [{', '.join(f['variants'])}]" if f["variants"] else "") + f" `{f['source']}`"
+                    for n in parts for f in cs[n]["facts"] if f["id"] not in stale | set(wrong)]
+        of_parts = _having(of_parts, words)
+        out += ["", "## The same words in the cards of its parts", *_cut(of_parts, 40, "in the cards of the parts")] if of_parts else []
     if c["interfaces"]:
         links = [
             f"- {i['name'] or i['medium']}: {i['from']} → {i['to']}" + (f", {i['medium']}" if i["name"] and i["medium"] else "")
@@ -1012,6 +1030,7 @@ def main(argv=None) -> None:
     s.add_argument("component", nargs="*", help="component names; none = the overview")
     s.add_argument("--list", default="", choices=LISTS, help="one section of the overview in full")
     s.add_argument("--words", default="", help="only entries that have one of these words (with a component or --list)")
+    s.add_argument("--page", type=int, default=1, help="page of a long --list")
     s.add_argument("--all", action="store_true", help="the same as --list components")
     d = sub.add_parser("add", help="add something you read that the map lacks")
     add_db_argument(d)
@@ -1044,7 +1063,7 @@ def main(argv=None) -> None:
         if a.words and not (a.component or a.list or a.all):
             ap.error("--words needs a component or --list")
         if a.list or a.all:
-            print(render(a.db, stale, a.list or "components", a.words))
+            print(render(a.db, stale, a.list or "components", a.words, a.page))
         else:
             print("\n\n".join(render_card(a.db, c, stale, a.words) for c in a.component) or render(a.db, stale))
     else:

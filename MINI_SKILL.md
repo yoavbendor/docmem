@@ -12,8 +12,8 @@ Add the KB path to every command, written out: `docmem find "relief valve" --db 
 | Step | Command | What it gives |
 |---|---|---|
 | 1 | `docmem map show` | the system map: variants, which document is the authority for what, components, interfaces, sources that disagree, what is not covered |
-| 2 | `docmem map show "inlet pump" "valve block"` | a card per component: every known fact with its variant and source line. A long card: add `--words "mass thrust"` for the facts with one of these words |
-| 2 | `docmem map show --list open --words "valve"` | one section of the map in full: `documents`, `components`, `interfaces`, `conflicts`, `gaps`, `open` (failures and undecided points). Use it for questions across many documents |
+| 2 | `docmem map show "inlet pump" "valve block"` | a card per component: every known fact with its variant and source line. A long card: add `--words "mass thrust"` for the facts of it and of its parts with one of these words |
+| 2 | `docmem map show --list open --words "valve"` | one section of the map in full: `documents`, `components`, `interfaces`, `conflicts`, `gaps`, `open` (failures and undecided points); a long one comes in pages (`--page 2`). Use it for questions across many documents |
 | 3 | `docmem find "<words>"` | search. Each hit names its file; the folder often names the variant (`unit_b/cards.csv`) |
 | 4 | `docmem read H1 H2` or `docmem read unit_b/cards.csv:5` | the text itself, checked against the source |
 | 5 | `docmem map add "<fact>" --about "<component>" --from H1` | gives the next reader what the map lacked |
