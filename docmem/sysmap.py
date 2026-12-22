@@ -175,18 +175,29 @@ def numbered_lines(passages: list[dict], rows: bool = False) -> dict[int, str]:
     return out
 
 
+_THOUSANDS_RE = re.compile(r"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+
 def _number_forms(text: str) -> list[set[str]]:
     """For each number of a text the plain values it may stand for: ``0x0C`` is 0xc, ``5.20`` is 5.2,
-    ``1,200`` is 1200 or 1.2."""
+    ``1,200`` is 1200 (not 1.2); ``1,25`` (not a 3-digit thousands group) is 1.25."""
     out = []
-    for m in re.finditer(r"0[xX][0-9a-fA-F]+|\d+(?:[.,]\d+)*", text):
+    for m in re.finditer(r"0[xX][0-9a-fA-F]+|(?<![A-Za-z0-9_.])-\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*", text):
         t = m.group(0).lower()
         forms = {hex(int(t, 16))} if t.startswith("0x") else set()
-        for form in () if forms else (t, t.replace(",", ""), t.replace(",", ".")):
-            try:
-                forms.add(f"{float(form):.12g}")
-            except ValueError:  # 1.2.0, a version
-                forms.add(t)
+        if not forms:
+            if "," in t:
+                candidates = (t.replace(",", ""),) if _THOUSANDS_RE.match(t) else (t.replace(",", "."),)
+            else:
+                candidates = (t,)
+            for form in candidates:
+                try:
+                    val = float(form)
+                    if val == 0:
+                        val = 0.0
+                    forms.add(f"{val:.12g}")
+                except ValueError:  # 1.2.0, a version
+                    forms.add(t)
         out.append(forms)
     return out
 
@@ -199,16 +210,36 @@ _WORD_NUMBERS = {w: str(i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())}
 
 
-def check_numbers(claim: str, source: str) -> str | None:
-    """The first number of ``claim`` that ``source`` does not contain, or None. Only values are checked:
-    a number inside a name (``STM32``) is part of a word and must be there as that word."""
+def number_index(source: str) -> tuple[set[str], str]:
+    """Precompute the numbers and squeezed text of ``source`` for repeated ``check_numbers`` calls."""
     have = _numbers(source) | {_WORD_NUMBERS[w] for w in re.findall(r"[a-z]+", source.lower()) if w in _WORD_NUMBERS}
     squeezed = re.sub(r"[\s_\-]+", "", source.lower())
-    for m in re.finditer(r"[A-Za-z_]*\d[\w.,]*", claim):
+    return have, squeezed
+
+
+def check_numbers(
+    claim: str,
+    source: str,
+    *,
+    have: set[str] | None = None,
+    squeezed: str | None = None,
+    source_low: str | None = None,
+) -> str | None:
+    """The first number of ``claim`` that ``source`` does not contain, or None. Only values are checked:
+    a number inside a name (``STM32``) is part of a word and must be there as that word."""
+    if have is None or squeezed is None:
+        have, squeezed = number_index(source)
+    for m in re.finditer(r"(?<![A-Za-z0-9_.])-[0-9][\w.,]*|[A-Za-z_]*\d[\w.,]*", claim):
         word = m.group(0).rstrip(".,")
         named = re.match(r"(?!0[xX])[A-Za-z_]+", word) is not None  # STM32F439: the word itself must be there
         if named:
-            if re.sub(r"[\s_\-]+", "", word.lower()) not in squeezed:
+            token = re.sub(r"[\s_\-]+", "", word.lower())
+            if token not in squeezed:
+                return word
+            if source_low is None:
+                source_low = source.lower()
+            pat = r"(?<![a-z0-9])" + r"[\s_-]*".join(map(re.escape, token)) + r"(?![a-z0-9]|_[a-z0-9]|\.\d)"
+            if re.search(pat, source_low) is None:
                 return word
         elif any(not forms & have for forms in _number_forms(word)):
             return word
@@ -389,7 +420,8 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
         for v in variants:
             c["variants"][v] = max(c["variants"].get(v) or 0, count or 0)
 
-    parents = {c["name"]: c.get("parent", "") for c in joined.data.get("components", [])}
+    parents = {joined.name(c["name"]): joined.name(c["parent"])
+               for c in joined.data.get("components", []) if c.get("parent")}
     for r in records(db):
         doc_variants = joined.variants(r["variants"], known=True)
         series: dict[str, int] = {}
@@ -408,7 +440,9 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
             c = card(f["about"])
             vs = joined.variants(f["variants"]) or doc_variants
             touch(c, r["label"], [])
-            fid = "F" + hashlib.sha256(f"{r['uri']}|{f['about']}|{f['attribute']}|{f['value']}".encode()).hexdigest()[:6]
+            fid = "F" + hashlib.sha256(
+                f"{r['uri']}|{f['line']}|{','.join(vs)}|{f['about']}|{f['attribute']}|{f['value']}".encode()
+            ).hexdigest()[:10]
             subject = f["about"] if len(members[_stem(f["about"])]) > 1 and re.search(r"\d$", f["about"]) else ""
             c["facts"].append({"id": fid, "attribute": f["attribute"], "value": f["value"], "variants": vs,
                                "subject": subject, "source": f"{r['label']}:{f['line']}", "doc": r["label"]})
@@ -562,7 +596,7 @@ def _find_conflicts(chat, db, data: dict, old: dict, workers: int) -> list[dict]
         if keys[i] in cache:
             return cache[keys[i]]
         got = []
-        known = set(re.findall(r"^(F[0-9a-f]{6}) ", packs[i], re.M))
+        known = set(re.findall(r"^(F[0-9a-f]{6,10}) ", packs[i], re.M))
         for x in _ask(chat, CONFLICTS, packs[i]).get("conflicts") or []:
             ids = [f for f in _strings(x.get("ids")) if f in known] if isinstance(x, dict) else []
             if len(set(ids)) >= 2:
@@ -612,14 +646,55 @@ async def _triage(kb, chat, files: list[dict], about: str, log) -> dict[str, str
     return kept
 
 
+def _auth_errors() -> tuple[type[BaseException], ...]:
+    errs: list[type[BaseException]] = []
+    for mod_name in ("openai", "anthropic"):
+        try:
+            mod = __import__(mod_name)
+        except ImportError:
+            continue
+        for attr in ("AuthenticationError", "PermissionDeniedError", "CredentialsError"):
+            cls = getattr(mod, attr, None)
+            if isinstance(cls, type) and issubclass(cls, BaseException):
+                errs.append(cls)
+    return tuple(errs)
+
+
+def _transient_errors() -> tuple[type[BaseException], ...]:
+    from . import sources
+
+    errs: list[type[BaseException]] = [ValueError, OSError, TimeoutError, ConnectionError, sources.SourceUnavailable]
+    try:
+        import http.client
+
+        errs.append(http.client.HTTPException)
+    except ImportError:
+        pass
+    for mod_name in ("openai", "anthropic"):
+        try:
+            mod = __import__(mod_name)
+        except ImportError:
+            continue
+        cls = getattr(mod, "APIError", None)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            errs.append(cls)
+    return tuple(errs)
+
+
 async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, force: bool = False,
                 join: bool = True, about: str = "", every: bool = False, log=store.log) -> dict:
     """Bring the map up to date: read the documents that are new or changed since the last build (those
     whose path contains ``only``, at most ``limit``), drop those gone, then join. Interrupted, it keeps
     every document it finished. A large collection is first sorted (`_triage`), and only documents about its
     subject are read, unless ``every``."""
-    from . import documents
+    from . import documents, sources
+    from .local_llm import LocalChat
     from .surf import doc_label
+
+    if isinstance(chat, LocalChat):
+        workers = 1
+    workers = max(1, workers)
+    sources.begin_query()
 
     db, t0 = kb.root, time.time()
     files = [store.node_props(n) for n in await store.nodes_of(
@@ -644,6 +719,8 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
     todo = todo[:limit] if limit else todo
     others = ", ".join(doc_label(f["name"], str(f.get("title") or "")) for f in files[:150])
     texts: dict[str, dict[int, str]] = {}
+    auth_errs = _auth_errors()
+    transient_errs = _transient_errors()
 
     def one(f):
         lines = texts.pop(f["name"])
@@ -654,7 +731,9 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
             return {**base, **checked_record({"role": "nearly empty"}, {})}, None
         try:
             return {**base, **extract(chat, label, lines, others)}, None
-        except ValueError as e:
+        except auth_errs:
+            raise
+        except transient_errs as e:
             return None, f"{label}: {e}"
 
     todo.sort(key=lambda f: -int(f.get("size") or 0))  # the long ones first, so that none is left to run alone
@@ -665,10 +744,25 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
         while queue or waiting:
             while queue and len(waiting) < 2 * workers:  # texts are loaded as they are needed
                 f = queue.pop(0)
-                d = await documents.document(kb, f["name"])
-                texts[f["name"]] = numbered_lines(
+                label = doc_label(f["name"], str(f.get("title") or ""))
+                try:
+                    d = await documents.document(kb, f["name"])
+                except (ValueError, OSError, sources.SourceUnavailable) as e:
+                    done += 1
+                    st["failed"] += 1
+                    log(f"docmem map: not read: {label}: {e}"[:300])
+                    continue
+                lines = numbered_lines(
                     d["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in d["passages"]))
+                if not lines and any(p.get("status") == "unavailable" for p in d["passages"]):
+                    done += 1
+                    st["failed"] += 1
+                    log(f"docmem map: not read: {label}: source unavailable"[:300])
+                    continue
+                texts[f["name"]] = lines
                 waiting[ex.submit(one, f)] = f
+            if not waiting:
+                continue
             for job in wait(waiting, return_when=FIRST_COMPLETED).done:
                 f, (rec, err) = waiting.pop(job), job.result()
                 done += 1
@@ -681,8 +775,12 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
                 st["claims_rejected"] += rec["rejected"]
                 log(f"docmem map: [{done}/{len(todo)}] {rec['label']}: {len(rec['components'])} components, {len(rec['facts'])} facts")
     if join and records(db):
-        old = _read(_dir(db) / "joined.json", {})
-        if st["read"] or st["removed"] or not old or force:
+        joined_path = _dir(db) / "joined.json"
+        old = _read(joined_path, {})
+        docs_newer = bool(old) and joined_path.exists() and any(
+            p.stat().st_mtime_ns > joined_path.stat().st_mtime_ns for p in (_dir(db) / "docs").glob("*.json")
+        )
+        if st["read"] or st["removed"] or not old or force or docs_newer:
             data = _join_names(chat, db, {} if force else old)
             log(f"docmem map: names joined, {len(data['variants'])} variants ({time.time() - t0:.0f} s)")
             data.update(_overview(chat, db, data))
@@ -690,7 +788,7 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
             data["conflicts"] = _find_conflicts(chat, db, data, {} if force else old, workers)
             data["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             with _lock(db):
-                _write(_dir(db) / "joined.json", data)
+                _write(joined_path, data)
     cs = cards(db)
     st.update(components=len(cs), facts=sum(len(c["facts"]) for c in cs.values()),
               conflicts=len(_read(_dir(db) / "joined.json", {}).get("conflicts", [])), added=len(added(db)),
@@ -705,7 +803,7 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
               variants: list[str] = (), kind: str = "fact", target: str = "", searched: list[str] = ()) -> dict:
     """Add what a reader found: a ``fact``, a ``conflict`` (two sources), a ``gap`` (three searches that
     found nothing) or ``wrong`` (a map entry its source contradicts). Returns {"added": id} or {"error"}."""
-    from . import documents, surf
+    from . import documents, sources, surf
 
     text = _text(text)
     if len(text) < 8:
@@ -719,15 +817,17 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
     if kind == "wrong" and target not in known_ids(kb.root):
         return {"error": f"--wrong {target}: no such entry in the map (`docmem map show \"<component>\"` lists the IDs)"}
     need = {"fact": 1, "wrong": 1, "conflict": 2, "gap": 0}[kind]
-    if len(set(handles)) < need:
+    handles = list(dict.fromkeys(h.upper() for h in handles))
+    if len(handles) < need:
         return {"error": f"a {kind} needs {need} --from handle(s) that you have read"}
     sess = surf.load_session(kb.root, session)
+    sources.begin_query()
     sources_, whole = [], ""
     for h in handles:
-        item = sess["handles"].get(h.upper())
+        item = sess["handles"].get(h)
         if item is None or item.get("status") != "ok" or surf._read_key(item) not in sess["read_keys"]:
             return {"error": f"{h} has not been read with [status: ok] in this session; run `docmem read {h}` first"}
-        res = await surf.read_target(kb, h.upper(), session=session, raw=True, max_bytes=12_000, no_learn=True)
+        res = await surf.read_target(kb, h, session=session, full=True, raw=True, max_bytes=10_000_000, no_learn=True)
         if res["status"] != "ok":
             return {"error": f"{h} no longer reads back ({res['status']})"}
         whole += "\n" + res["text"]
@@ -748,7 +848,7 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
         same = _duplicate(kb.root, text, about, kind, target)
         if same:
             return {"error": f"already in the map: {same}"}
-        rec = {"id": "A" + hashlib.sha256(f"{kind}|{about}|{text}".encode()).hexdigest()[:6], "kind": kind,
+        rec = {"id": "A" + hashlib.sha256(f"{kind}|{about}|{target}|{text}".encode()).hexdigest()[:10], "kind": kind,
                "about": about, "text": text, "variants": list(variants), "sources": sources_, "target": target,
                "searched": list(searched), "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         with (_dir(kb.root) / "added.jsonl").open("a", encoding="utf-8") as f:
@@ -788,7 +888,7 @@ def _duplicate(db, text: str, about: str, kind: str, target: str) -> str:
     name, c = find_card(cards(db), about)
     for f in (c or {"facts": []})["facts"]:
         theirs = _words(f"{f['attribute']} {f['value']}")
-        if _numbers(text) == _numbers(f["value"]) and theirs and len(mine & theirs) >= 0.7 * min(len(mine), len(theirs)):
+        if _numbers(text) == _numbers(f["value"]) and mine and theirs and len(mine & theirs) >= 0.7 * min(len(mine), len(theirs)):
             return f"{f['id']} {name} {f['attribute']}: {f['value']}"
     if c and mine:  # said piece by piece on the card
         card = render_card(db, name)
@@ -999,7 +1099,8 @@ def render_card(db, query: str, stale: set[str] = frozenset(), words: str = "") 
     ids = {f["id"] for f in c["facts"]}
     conf = [f"- {x['what']} ({', '.join(x['ids'])})" for x in data.get("conflicts", []) if ids & set(x["ids"])]
     conf += [f"- {a['text']} (`{'` vs `'.join(s['at'] for s in a['sources'])}`)" for a in adds
-             if a["kind"] == "conflict" and find_card(cs, a["about"])[0] == name and a["id"] not in stale]
+             if a["kind"] == "conflict" and find_card(cs, a["about"])[0] == name
+             and a["id"] not in stale and a["id"] not in wrong]
     if conf:
         out += ["", "## Sources that disagree"] + conf
     out += ["", f"Sources: {', '.join(f'`{d}`' for d in c['docs'])}. Check a fact with `docmem read <source>`, for example "

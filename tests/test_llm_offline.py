@@ -244,3 +244,38 @@ def test_ca_bundle_is_trusted_by_both_clients(monkeypatch, tmp_path):
             llm.openai_client(base, "k", "llm").with_options(max_retries=0).models.list()
     finally:
         server.shutdown()
+
+
+def test_chat_complete_is_thread_safe_for_usage_and_temperature():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    chat = llm.Chat("http://llm.invalid/v1", "test-key", "pump-model")
+    lock = threading.Lock()
+    state = {"rejected_once": False, "seen_temp_false": False}
+
+    def create(**kwargs):
+        with lock:
+            if "temperature" in kwargs and not state["rejected_once"]:
+                state["rejected_once"] = True
+                raise _bad_request("temperature is not supported")
+        return _reply("ok", prompt=3, completion=2)
+
+    chat.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(lambda _: chat.complete("s", "u"), range(40)))
+    assert results == ["ok"] * 40
+    assert chat._send_temperature is False
+    assert chat.usage == {"calls": 40, "prompt_tokens": 120, "completion_tokens": 80}
+
+
+def test_command_chat_complete_is_thread_safe_for_usage(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.delenv("DOCMEM_API_BASE", raising=False)
+    chat = llm.CommandChat(command="cat")
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(lambda i: chat.complete("s", f"u{i}"), range(18)))
+    assert len(results) == 18
+    assert chat.usage["calls"] == 18
+

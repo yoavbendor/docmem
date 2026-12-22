@@ -15,6 +15,7 @@ Execution order (one clear path, zero silent fallbacks on external API errors):
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from typing import Any
@@ -206,55 +208,57 @@ class LocalChat:
         self._delegate = None
         self._llama = None
         self.backend = "uninitialized"
+        self._lock = threading.Lock()
 
     def _ensure_ready(self) -> None:
-        if self._delegate is not None or self._llama is not None:
-            return
+        with getattr(self, "_lock", None) or nullcontext():
+            if self._delegate is not None or self._llama is not None:
+                return
 
-        # 1. Reuse an already-running warm loopback Gemma 4 server (Ollama / llama-server)
-        found = detect_loopback_server(self.model)
-        if found is not None:
-            base, served_id = found
-            from .llm import Chat
+            # 1. Reuse an already-running warm loopback Gemma 4 server (Ollama / llama-server)
+            found = detect_loopback_server(self.model)
+            if found is not None:
+                base, served_id = found
+                from .llm import Chat
 
-            self._delegate = Chat(base, "none", served_id, auth="local")
-            self.model = served_id
-            self.backend = f"loopback:{base}"
-            trace_log.emit("local_llm.init", min_level=1, mode="loopback", base=base, model=served_id)
-            return
+                self._delegate = Chat(base, "none", served_id, auth="local")
+                self.model = served_id
+                self.backend = f"loopback:{base}"
+                trace_log.emit("local_llm.init", min_level=1, mode="loopback", base=base, model=served_id)
+                return
 
-        # 2. In-process llama-cpp-python with automatic Apache 2.0 GGUF download + GPU preference
-        try:
-            import llama_cpp  # type: ignore[import-not-found]
-        except ImportError:
-            raise SystemExit(
-                "docmem: no external API (DOCMEM_API_BASE) configured and no local Gemma 4 runtime found.\n"
-                "Install the batteries-included local runner:\n"
-                '  uv pip install "docmem[local-llm]"\n'
-                "Or start Ollama locally (`ollama pull gemma4:e2b`), or set DOCMEM_API_BASE + DOCMEM_MODEL."
-            ) from None
+            # 2. In-process llama-cpp-python with automatic Apache 2.0 GGUF download + GPU preference
+            try:
+                import llama_cpp  # type: ignore[import-not-found]
+            except ImportError:
+                raise SystemExit(
+                    "docmem: no external API (DOCMEM_API_BASE) configured and no local Gemma 4 runtime found.\n"
+                    "Install the batteries-included local runner:\n"
+                    '  uv pip install "docmem[local-llm]"\n'
+                    "Or start Ollama locally (`ollama pull gemma4:e2b`), or set DOCMEM_API_BASE + DOCMEM_MODEL."
+                ) from None
 
-        weights = ensure_weights()
-        hw = detect_gpu(llama_cpp_mod=llama_cpp)
-        self.backend = f"inprocess:{hw['backend']}"
-        n_threads = max(1, (os.cpu_count() or 2) - 1)
-        self._llama = llama_cpp.Llama(
-            model_path=str(weights),
-            n_ctx=self.n_ctx,
-            n_gpu_layers=hw["n_gpu_layers"],
-            n_threads=n_threads,
-            verbose=False,
-        )
-        trace_log.emit(
-            "local_llm.init",
-            min_level=1,
-            mode="inprocess",
-            backend=hw["backend"],
-            n_gpu_layers=hw["n_gpu_layers"],
-            free_vram_mib=hw["free_vram_mib"],
-            n_ctx=self.n_ctx,
-            model_path=str(weights),
-        )
+            weights = ensure_weights()
+            hw = detect_gpu(llama_cpp_mod=llama_cpp)
+            self.backend = f"inprocess:{hw['backend']}"
+            n_threads = max(1, (os.cpu_count() or 2) - 1)
+            self._llama = llama_cpp.Llama(
+                model_path=str(weights),
+                n_ctx=self.n_ctx,
+                n_gpu_layers=hw["n_gpu_layers"],
+                n_threads=n_threads,
+                verbose=False,
+            )
+            trace_log.emit(
+                "local_llm.init",
+                min_level=1,
+                mode="inprocess",
+                backend=hw["backend"],
+                n_gpu_layers=hw["n_gpu_layers"],
+                free_vram_mib=hw["free_vram_mib"],
+                n_ctx=self.n_ctx,
+                model_path=str(weights),
+            )
 
     def complete(
         self,
@@ -264,9 +268,11 @@ class LocalChat:
         reasoning_effort: str | None = None,
     ) -> str:
         self._ensure_ready()
+        lock = getattr(self, "_lock", None) or nullcontext()
         if self._delegate is not None:
             out = self._delegate.complete(system, user, max_tokens=max_tokens, reasoning_effort=reasoning_effort)
-            self.usage = dict(self._delegate.usage)
+            with lock:
+                self.usage = dict(self._delegate.usage)
             return out
 
         kwargs: dict[str, Any] = {
@@ -275,11 +281,12 @@ class LocalChat:
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
-        res = self._llama.create_chat_completion(**kwargs)
-        self.usage["calls"] += 1
-        u = res.get("usage") or {}
-        self.usage["prompt_tokens"] += int(u.get("prompt_tokens") or 0)
-        self.usage["completion_tokens"] += int(u.get("completion_tokens") or 0)
+        with lock:
+            res = self._llama.create_chat_completion(**kwargs)
+            self.usage["calls"] += 1
+            u = res.get("usage") or {}
+            self.usage["prompt_tokens"] += int(u.get("prompt_tokens") or 0)
+            self.usage["completion_tokens"] += int(u.get("completion_tokens") or 0)
         choices = res.get("choices") or [{}]
         text = str((choices[0].get("message") or {}).get("content") or "").strip()
         if not text:

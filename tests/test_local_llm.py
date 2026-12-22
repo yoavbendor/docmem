@@ -150,3 +150,53 @@ def test_models_status_cli(capsys, monkeypatch):
     data = json.loads(capsys.readouterr().out)
     assert data["default_model"] == "gemma4:e2b"
     assert data["license"] == "Apache-2.0"
+
+
+def test_local_chat_serializes_init_and_completion(tmp_path, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    weights = tmp_path / "gemma-4-E2B-it-Q4_K_M.gguf"
+    weights.write_bytes(b"fake-gguf")
+    monkeypatch.setenv("DOCMEM_LOCAL_MODEL_PATH", str(weights))
+    monkeypatch.setenv("DOCMEM_LOCAL_INPROCESS", "1")
+    monkeypatch.setattr(local_llm, "_cuda_free_vram_mib", lambda: None)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    state = {"inits": 0, "active": 0, "max_active": 0}
+    probe_lock = threading.Lock()
+
+    class _FakeLlama:
+        def __init__(self, **kw):
+            with probe_lock:
+                state["inits"] += 1
+            time.sleep(0.02)
+
+        def create_chat_completion(self, **kw):
+            with probe_lock:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            try:
+                time.sleep(0.005)
+                return {
+                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+                }
+            finally:
+                with probe_lock:
+                    state["active"] -= 1
+
+    fake_mod = types.ModuleType("llama_cpp")
+    fake_mod.Llama = _FakeLlama
+    fake_mod.llama_supports_gpu_offload = lambda: False
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake_mod)
+
+    lc = local_llm.LocalChat()
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        out = list(ex.map(lambda _: lc.complete("s", "u"), range(12)))
+    assert out == ["ok"] * 12
+    assert state["inits"] == 1
+    assert state["max_active"] == 1
+    assert lc.usage == {"calls": 12, "prompt_tokens": 48, "completion_tokens": 24}
+

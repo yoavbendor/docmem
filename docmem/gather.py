@@ -50,22 +50,68 @@ class Picker:
 
     def pick(self, title: str, items: list[str], task: str, most: int = 25) -> list[int]:
         """Indexes of the picked items. A reply cut off in the middle still counts up to there."""
+        from . import llm
+
         if not items:
             return []
         listing = "\n".join(f"{i}. {x[:LINE_CHARS]}" for i, x in enumerate(items, 1))
         reply = self._ask(f"{title}\n{listing}\n\nRequest: {self.request}\n\n{task} At most {most}. "
                           'Reply with JSON only: {"pick": [numbers]}', 200)
-        _, found, rest = reply.partition("[")
-        if not found:
-            self.failed += bool(reply)
+        if not reply:
             return []
-        nums = [int(x) - 1 for x in re.findall(r"-?\d+", rest.split("]")[0])]
+        nums: list[int] | None = None
+        if "{" in reply or reply.lstrip().startswith(("[", "```")):
+            snippet = reply[reply.find("{"):] if "{" in reply else reply
+            try:
+                obj = llm.parse_json(snippet)
+                if isinstance(obj, dict):
+                    raw = obj.get("pick")
+                    if not isinstance(raw, list):
+                        self.failed += 1
+                        return []
+                    nums = [int(x) - 1 for x in raw if isinstance(x, (int, float)) and not isinstance(x, bool)]
+                elif isinstance(obj, list):
+                    nums = [int(x) - 1 for x in obj if isinstance(x, (int, float)) and not isinstance(x, bool)]
+                else:
+                    self.failed += 1
+                    return []
+            except ValueError:
+                pass
+        if nums is None:
+            m = re.search(r'"pick"\s*:\s*\[([^\]]*)', reply)
+            if m:
+                rest = m.group(1)
+            elif "[" in reply and "{" not in reply and reply.lstrip().startswith("["):
+                rest = reply.partition("[")[2].split("]")[0]
+            else:
+                self.failed += 1
+                return []
+            nums = [int(x) - 1 for x in re.findall(r"-?\d+", rest)]
         return [i for i in dict.fromkeys(nums) if 0 <= i < len(items)][:most]
 
     def searches(self) -> list[str]:
+        from . import llm
+
         reply = self._ask(f"Request: {self.request}\n\nWrite three short searches, 2 to 5 words each, for different parts "
                           'of what is asked. Reply with JSON only: {"searches": ["", "", ""]}', 200)
-        found = re.findall(r'"([^"]{3,80})"', reply.partition("[")[2])
+        if not reply:
+            return []
+        found: list[str] | None = None
+        if "{" in reply or reply.lstrip().startswith(("[", "```")):
+            snippet = reply[reply.find("{"):] if "{" in reply else reply
+            try:
+                obj = llm.parse_json(snippet)
+                raw = obj.get("searches") if isinstance(obj, dict) else obj if isinstance(obj, list) else None
+                if isinstance(raw, list):
+                    found = [str(x).strip() for x in raw if isinstance(x, str) and 3 <= len(x.strip()) <= 80]
+                else:
+                    return []
+            except ValueError:
+                pass
+        if found is None:
+            m = re.search(r'"searches"\s*:\s*\[(.*)', reply, re.S)
+            rest = m.group(1) if m else (reply.partition("[")[2] if reply.lstrip().startswith("[") else "")
+            found = re.findall(r'"([^"]{3,80})"', rest)
         return list(dict.fromkeys(found))[:3]
 
 
@@ -134,7 +180,7 @@ def _merged(items: list[dict]) -> list[dict]:
             if x["source"] not in by[text]["source"].split(", "):
                 by[text]["source"] += f", {x['source']}"
         else:
-            by[text] = {"text": text, "source": x["source"]}
+            by[text] = {**x, "text": text}
     return list(by.values())
 
 
@@ -176,18 +222,26 @@ def _named(cs: dict, names: list[str], request: str, variants: set[str]) -> list
     """Components that the request names. A variant's name or an unimportant card is no help here."""
     words = f" {sysmap._key(request)} "
     hits = [n for n in names if sysmap._key(n) not in variants and cs[n]["facts"]
-            and any(len(sysmap._key(x)) > 2 and f" {sysmap._key(x)}" in words for x in [n, *cs[n]["names"]])]
+            and any(len(sysmap._key(x)) > 2 and f" {sysmap._key(x)} " in words for x in [n, *cs[n]["names"]])]
     return sorted(hits, key=lambda n: -len(cs[n]["facts"]))[:4]
 
 
 def _card(db, name: str) -> list[dict]:
     out = []
+    in_conflicts = False
     for ln in sysmap.render_card(db, name).splitlines():
+        if ln.startswith("## "):
+            in_conflicts = ln.strip() == "## Sources that disagree"
+            continue
         m = re.match(r"- (?:[AF][0-9a-f]+ )?(.*)", ln)
         if m:
             src = re.findall(r"`([^`]+)`", m.group(1))
-            text = re.sub(r"\s*`[^`]+`,?", "", m.group(1)).strip()
-            out.append({"text": f"{name}: {text}", "source": ", ".join(src) or f"map card {name}"})
+            text = re.sub(r"\s*\(`[^`]+`(?:\s+vs\s+`[^`]+`)+\)", "", m.group(1))
+            text = re.sub(r"\s*`[^`]+`,?", "", text).strip()
+            item = {"text": f"{name}: {text}", "source": ", ".join(src) or f"map card {name}"}
+            if in_conflicts:
+                item["conflict"] = True
+            out.append(item)
     return out
 
 
@@ -220,11 +274,17 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
         "Pick the numbers of the documents to open. To compare versions, pick the list of each version. None if none fits.",
         MAX_DOCUMENTS)]
     tables: dict[str, dict] = {}
+    fully_opened: set[str] = set()
+    loaded_sources: set[str] = set()
     for label in opened:
-        ls = (await _lines(kb, uris[label], label))[:DOCUMENT_LINES]
-        tables[label] = table(ls)
-        if tables[label] and len(ls) <= SHORT_TABLE:
-            whole += ls
+        all_ls = await _lines(kb, uris[label], label)
+        tables[label] = table(all_ls)
+        ls = all_ls[:DOCUMENT_LINES]
+        if len(all_ls) <= DOCUMENT_LINES:
+            fully_opened.add(label)
+        loaded_sources.update(x["source"] for x in ls)
+        if tables[label] and len(all_ls) <= SHORT_TABLE:
+            whole += all_ls
         else:
             offered += ls
     log(f"documents: {', '.join(opened) or 'none'}")
@@ -244,20 +304,30 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
     seen: set = set()
     for h in hits:
         key = (h["uri"], h["path"])
-        if key in seen or h["doc"] in opened or len(seen) >= MAX_PASSAGES:
+        if key in seen or h["doc"] in fully_opened or len(seen) >= MAX_PASSAGES:
             continue
+        sec_lines = await _lines(kb, h["uri"], h["doc"], h["path"])
+        if h["doc"] in opened:
+            sec_lines = [x for x in sec_lines if x["source"] not in loaded_sources]
+            if not sec_lines:
+                continue
         seen.add(key)
-        offered += (await _lines(kb, h["uri"], h["doc"], h["path"]))[:100]
+        offered += sec_lines[:100]
+        loaded_sources.update(x["source"] for x in sec_lines[:100])
     for n in chosen:
         offered += _card(kb.root, n)
     offered += [{"text": f"{v['name']}: {v['summary']}", "source": "map, variants"} for v in data.get("variants", []) if v.get("summary")]
+
+    whole_sources = {x["source"] for x in whole}
 
     # which lines: every list once, then the picked ones against each other
     def select(items: list[dict], task: str, most: int, size: int) -> list[dict]:
         out = []
         for part in _chunks(items, size):
+            n_whole = sum(1 for x in part if any(s in whole_sources for s in x["source"].split(", ")))
+            cap = min(len(part), most + n_whole) if n_whole else most
             title = "Lines from " + ", ".join(dict.fromkeys(_documents(x["source"]) for x in part))[:300] + ":"
-            out += [part[i] for i in ask.pick(title, [x["text"] for x in part], task, most)]
+            out += [part[i] for i in ask.pick(title, [x["text"] for x in part], task, cap)]
         return out
 
     total = len(offered) + len(whole)
@@ -270,9 +340,8 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
         if len(kept) > FINAL:
             kept = select(kept, "Pick the numbers of the facts that directly answer the request or a part of it. Leave out facts "
                           "that only mention its words. None if none does.", 15, 30)
-    ids = {x["text"] for x in kept}
-    conflicts = [x for n in chosen for x in _card(kb.root, n) if x["source"].startswith("map card") and x["text"] in ids]
-    return {"request": request, "facts": [x for x in kept if x not in conflicts], "compared": compared, "conflicts": conflicts,
+    conflicts = [x for x in kept if x.get("conflict")]
+    return {"request": request, "facts": [x for x in kept if not x.get("conflict")], "compared": compared, "conflicts": conflicts,
             "components": chosen, "documents": opened, "searches": searches[1:], "offered": total, "selected_first": first,
             "calls": ask.calls, "failed_calls": ask.failed, "seconds": round(time.monotonic() - began, 1)}
 
@@ -316,6 +385,7 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     store.configure(a.db)
     sources.enable_disk_cache(a.db)
+    sources.begin_query()
     chat = llm.open_chat(a.api_base, a.api_key, a.model, llm_preset=a.llm)
     log = None if a.quiet else lambda *x: print("docmem gather:", *x, file=sys.stderr, flush=True)
     res = asyncio.run(gather(store.kb_(), chat, a.request, session=a.session, scope=a.scope, log=log))
