@@ -193,3 +193,29 @@ def test_a_later_join_can_merge_names_that_were_split():
                           {"name": "Pump, inlet", "aliases": ["Inlet pump", "P1"], "parent": "Rig"}])
     assert got == [{"name": "Inlet pump", "aliases": ["P1", "Pump, inlet", "pump in"], "parent": "Rig"},
                    {"name": "Valve", "aliases": [], "parent": ""}]
+
+
+def test_numbers_tell_things_apart_unless_joined_as_a_series():
+    j = sysmap.Joined({"components": [{"name": "Pump", "aliases": ["pump_1", "Pump 2"]}, {"name": "Mission 11", "aliases": ["M-11"]}]})
+    assert j.name("Pump 7") == "Pump" and j.name("Mission 12") == "Mission 12" and j.name("m 11") == "Mission 11"
+
+
+def test_a_large_collection_is_sorted_and_off_topic_documents_are_not_read(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    monkeypatch.setattr(sysmap, "TRIAGE_FROM", 2)
+    chat, asked = FakeChat(), []
+
+    def complete(system, user, *a, **k):
+        if system != sysmap.TRIAGE:
+            return FakeChat.complete(chat, system, user)
+        asked.append(user)
+        n = next(x.split(".")[0] for x in user.splitlines() if "pdu" in x)
+        return json.dumps({"subject": "the test rig", "read": [int(n)], "background": []})
+
+    chat.complete = complete
+    st = _run(sysmap.build(kb, chat, workers=1, log=lambda *a: None))
+    assert "Camera Bus" in asked[0]
+    assert (st["read"], st["not_read"]) == (1, 1) and "1 documents on other subjects" in sysmap.render(db)
+    _run(sysmap.build(kb, chat, workers=1, log=lambda *a: None))
+    assert len(asked) == 1  # the decision is kept
+    assert _run(sysmap.build(kb, chat, workers=1, every=True, log=lambda *a: None))["read"] == 1

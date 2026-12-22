@@ -813,6 +813,8 @@ The JSON contains reachable indexed documents with their hop distances, directed
 
 ### The system map (`docmem map`)
 
+What the map and its cards are, how they are built and where they help: [docs/MAP.md](docs/MAP.md).
+
 Search helps a reader who knows what to ask. The system map helps before that: which variants and components the
 documents describe, which document is the authority for what, what is known about each component, where sources
 disagree and what no source covers.

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -38,6 +38,8 @@ VERSION = "map/2"
 CHUNK_CHARS = 24_000
 JOIN_NAMES = 250  # component names per joining call
 CONFLICT_CHARS = 24_000
+TRIAGE_FROM = 60  # a collection this large is sorted before it is read
+TRIAGE_DOCS = 150
 
 EXTRACT = """You read one technical document for a librarian and record what it says about the system it describes. The lines are numbered. Reply with one JSON object only:
 {"role": "<what this document is, at most 12 words>",
@@ -55,6 +57,15 @@ Rules:
 - Long register, signal or telemetry listings: do not copy each entry. Use a few facts that say what the listing covers (which quantities, units, rates), the states and modes it defines, and any entry marked special (only for one variant, override, deprecated).
 - A component name is a short noun phrase as the document uses it, without variant names in it. A part's revision (v2.1) is a fact, not a variant.
 - Give the line a fact stands on. Use only this document. Skip navigation menus, thanks, and legal text."""
+
+TRIAGE = """You choose which documents of a collection to read in full for a map of one technical system. You see each document's name and its section headings. Reply with one JSON object only:
+{"subject": "<the system the collection is about, at most 20 words>",
+ "read": [<numbers of the documents that describe the system: its parts, vehicles, equipment, software, ground equipment, missions or versions, tests, interfaces, operation>],
+ "background": [<numbers of documents with general knowledge or neighbouring systems>]}
+Rules:
+- Every number you leave out counts as off topic: people, places, politics, companies, films, books, general science.
+- When a subject is given, judge by it and repeat it.
+- When you cannot tell what a document is, put it under "read"."""
 
 JOIN = """You join the component names found in the documents of one technical document collection. Reply with one JSON object only:
 {"variants": [{"name": "<the name people use>", "aliases": ["<every string of the variant list that means it>"], "summary": "<at most 25 words>"}],
@@ -312,8 +323,13 @@ def _ask(chat, system: str, user: str) -> dict:
 
 
 def _key(name: str) -> str:
-    """A name without case, punctuation and a trailing number: ``pump_2`` and ``Pump 1`` are ``pump``."""
-    k = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+    """A name without case and punctuation: ``inlet_pump`` and ``Inlet Pump`` are the same."""
+    return re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+
+
+def _stem(name: str) -> str:
+    """The key of a series member without its number: ``pump_2`` and ``Pump 1`` give ``pump``."""
+    k = _key(name)
     return re.sub(r"\s+\d+$", "", k) or k
 
 
@@ -326,13 +342,17 @@ class Joined:
         for c in data.get("components", []):
             for n in [c["name"], *c.get("aliases", [])]:
                 self.canon.setdefault(_key(n), c["name"])
+        # "Pump 1" joined under "Pump" makes a series: "Pump 7" belongs to it too. Numbers that nobody joined
+        # tell things apart (Mission 11, Mission 12).
+        self.series = {_stem(n): c["name"] for c in data.get("components", []) for n in c.get("aliases", [])
+                       if _stem(n) != _key(n) and _stem(n) == _key(c["name"])}
         self.variant: dict[str, str] = {}
         for v in data.get("variants", []):
             for n in [v["name"], *v.get("aliases", [])]:
                 self.variant.setdefault(re.sub(r"[^a-z0-9]+", "", n.lower()), v["name"])
 
     def name(self, raw: str) -> str:
-        return self.canon.get(_key(raw), raw)
+        return self.canon.get(_key(raw)) or self.series.get(_stem(raw)) or raw
 
     def variants(self, raw: list[str], known: bool = False) -> list[str]:
         """The best names of the variants; with ``known`` only those the join recognised as variants."""
@@ -381,13 +401,13 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
             c["parent"] = c["parent"] or parents.get(c["name"], "") or (joined.name(x["parent"]) if x["parent"] else "")
         members: dict[str, set[str]] = {}  # the numbered members of a series this document names
         for f in r["facts"]:
-            members.setdefault(_key(f["about"]), set()).add(re.sub(r"[^a-z0-9]+", " ", f["about"].lower()).strip())
+            members.setdefault(_stem(f["about"]), set()).add(re.sub(r"[^a-z0-9]+", " ", f["about"].lower()).strip())
         for f in r["facts"]:
             c = card(f["about"])
             vs = joined.variants(f["variants"]) or doc_variants
             touch(c, r["label"], [])
             fid = "F" + hashlib.sha256(f"{r['uri']}|{f['about']}|{f['attribute']}|{f['value']}".encode()).hexdigest()[:6]
-            subject = f["about"] if len(members[_key(f["about"])]) > 1 and re.search(r"\d$", f["about"]) else ""
+            subject = f["about"] if len(members[_stem(f["about"])]) > 1 and re.search(r"\d$", f["about"]) else ""
             c["facts"].append({"id": fid, "attribute": f["attribute"], "value": f["value"], "variants": vs,
                                "subject": subject, "source": f"{r['label']}:{f['line']}", "doc": r["label"]})
         for i in r["interfaces"]:
@@ -423,6 +443,19 @@ def _names(db) -> dict[str, dict]:
     return seen
 
 
+def _to_join(names: list[str], seen: dict[str, dict]) -> list[str]:
+    """In a large collection, the names that can have a twin, the most used first: names of several documents,
+    abbreviations, and names that share a rare word with another. The others stay as they are."""
+    by_word: dict[str, set[str]] = {}
+    for n in names:
+        for w in set(_key(n).split()):
+            by_word.setdefault(w, set()).add(n)
+    twin = [n for n in names if len(seen[n]["docs"]) > 1 or re.fullmatch(r"[A-Z][A-Z0-9/\-]{1,7}", n)
+            or any(1 < len(by_word[w]) <= 12 for w in _key(n).split() if len(w) > 2)]
+    twin.sort(key=lambda n: (-len(seen[n]["docs"]), -len(seen[n]["attrs"]), n))
+    return twin
+
+
 def _absorb(entries: list[dict]) -> list[dict]:
     """Entries of which one names another among its aliases become one entry."""
     out: list[dict] = []
@@ -440,7 +473,11 @@ def _absorb(entries: list[dict]) -> list[dict]:
 def _join_names(chat, db, old: dict) -> dict:
     """One call per `JOIN_NAMES` component names; each sees the names already decided."""
     recs, seen = records(db), _names(db)
-    names = sorted((n for n in seen if seen[n]["kinds"] != {"signal"}), key=lambda n: (_key(n), n))
+    names = [n for n in seen if seen[n]["kinds"] != {"signal"}]
+    if len(names) > JOIN_NAMES:
+        names = _to_join(names, seen)
+    names[:JOIN_NAMES] = sorted(names[:JOIN_NAMES], key=lambda n: (_key(n), n))  # the main names decide first
+    names[JOIN_NAMES:] = sorted(names[JOIN_NAMES:], key=lambda n: (_key(n), n))
     if len(names) <= JOIN_NAMES:  # one call sees all names: join afresh, or early names stay split for ever
         old = {}
     raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
@@ -452,7 +489,10 @@ def _join_names(chat, db, old: dict) -> dict:
             f"- {n}" + (f" (part of {seen[n]['parent']})" if seen[n]["parent"] else "")
             + f" | {', '.join(sorted(a for a in seen[n]['attrs'] if a)[:8])} | {', '.join(sorted(seen[n]['docs'])[:4])}"
             for n in names[at:at + JOIN_NAMES])
-        known = "\n".join(f"- {c['name']}: {', '.join(c.get('aliases', [])[:6])}" for c in data["components"])
+        words = {w for n in names[at:at + JOIN_NAMES] for w in _key(n).split() if len(w) > 2}
+        near = [c for i, c in enumerate(data["components"])
+                if i < 100 or words & {w for n in [c["name"], *c.get("aliases", [])] for w in _key(n).split()}]
+        known = "\n".join(f"- {c['name']}: {', '.join(c.get('aliases', [])[:6])}" for c in near[:300])
         obj = _ask(chat, JOIN, "Variant strings found (documents limited to them):\n"
                    + ("\n".join(f"- {v} ({', '.join(where[v])})" for v in raw[:200]) or "- none")
                    + f"\n\nVariants already known: {', '.join(v['name'] for v in data['variants']) or 'none'}"
@@ -528,11 +568,46 @@ def _find_conflicts(chat, db, data: dict, old: dict, workers: int) -> list[dict]
 # ---------------------------------------------------------------- build
 
 
+async def _triage(kb, chat, files: list[dict], about: str, log) -> dict[str, str]:
+    """uri -> read | background | off, decided from names and headings, `TRIAGE_DOCS` documents per call.
+    Kept in ``triage.json``; only documents it does not know yet are judged, unless the subject changed."""
+    from .surf import doc_label
+
+    path = _dir(kb.root) / "triage.json"
+    old = _read(path, {})
+    if about and about != old.get("subject"):
+        old = {"subject": about}
+    kept = {f["name"]: old["documents"][f["name"]] for f in files if f["name"] in old.get("documents", {})}
+    subject, new = old.get("subject", ""), [f for f in files if f["name"] not in kept]
+    if new:
+        heads: dict[str, list[tuple]] = {}
+        wanted = {f["name"] for f in new}
+        for n in map(store.node_props, await store.nodes_of(kb, "DocSection", sorted(wanted))):
+            path_ = str(n.get("path") or "").split(" › ")
+            if len(path_) == 2:  # the chapters; the title is in the label
+                heads.setdefault(n["name"], []).append((int(n.get("offset") or 0), path_[1]))
+        for at in range(0, len(new), TRIAGE_DOCS):
+            part = new[at:at + TRIAGE_DOCS]
+            listing = "\n".join(f"{i}. {doc_label(f['name'], str(f.get('title') or ''))}: {', '.join(h for _, h in sorted(heads.get(f['name'], []))[:10])[:260]}"
+                                for i, f in enumerate(part, 1))
+            obj = _ask(chat, TRIAGE, f"Subject: {subject or 'not given, infer it'}\n\nDocuments:\n{listing}")
+            subject = subject or _text(obj.get("subject"))
+            nums = {k: {int(x) for x in obj.get(k) or [] if str(x).isdigit()} for k in ("read", "background")}
+            for i, f in enumerate(part, 1):
+                kept[f["name"]] = "read" if i in nums["read"] else "background" if i in nums["background"] else "off"
+        with _lock(kb.root):
+            _write(path, {"subject": subject, "documents": kept})
+        n = list(kept.values())
+        log(f"docmem map: subject: {subject}; {n.count('read')} documents to read, {n.count('background')} background, {n.count('off')} off topic")
+    return kept
+
+
 async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, force: bool = False,
-                join: bool = True, log=store.log) -> dict:
+                join: bool = True, about: str = "", every: bool = False, log=store.log) -> dict:
     """Bring the map up to date: read the documents that are new or changed since the last build (those
     whose path contains ``only``, at most ``limit``), drop those gone, then join. Interrupted, it keeps
-    every document it finished."""
+    every document it finished. A large collection is first sorted (`_triage`), and only documents about its
+    subject are read, unless ``every``."""
     from . import documents
     from .surf import doc_label
 
@@ -544,22 +619,24 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
     for uri in set(have) - {f["name"] for f in files}:
         _doc_file(db, uri).unlink(missing_ok=True)
         st["removed"] += 1
+    sort = await _triage(kb, chat, files, about, log) if (about or len(files) >= TRIAGE_FROM) and not every else {}
+    if sort:
+        st["not_read"] = sum(sort[f["name"]] != "read" for f in files)
     todo = []
     for f in sorted(files, key=lambda f: f["name"]):
         old = have.get(f["name"])
         if not force and old and old["sha256"] == f.get("sha256") and old["version"] == VERSION:
             st["unchanged"] += 1
+        elif sort.get(f["name"], "read") != "read":
+            continue
         elif only.lower() in f["name"].lower() or only.lower() in str(f.get("title") or "").lower():
             todo.append(f)
     todo = todo[:limit] if limit else todo
     others = ", ".join(doc_label(f["name"], str(f.get("title") or "")) for f in files[:150])
-    texts = {}
-    for f in todo:
-        d = await documents.document(kb, f["name"])
-        texts[f["name"]] = numbered_lines(d["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in d["passages"]))
+    texts: dict[str, dict[int, str]] = {}
 
     def one(f):
-        lines = texts[f["name"]]
+        lines = texts.pop(f["name"])
         label = doc_label(f["name"], str(f.get("title") or ""))
         base = {"uri": f["name"], "label": label, "sha256": f.get("sha256"), "version": VERSION,
                 "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -570,16 +647,29 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
         except ValueError as e:
             return None, f"{label}: {e}"
 
+    todo.sort(key=lambda f: -int(f.get("size") or 0))  # the long ones first, so that none is left to run alone
+    done = 0
     with ThreadPoolExecutor(workers) as ex:
-        for f, (rec, err) in zip(todo, ex.map(one, todo)):
-            if rec is None:
-                st["failed"] += 1
-                log(f"docmem map: not read: {err}"[:300])
-                continue
-            _write(_doc_file(db, f["name"]), rec)
-            st["empty" if rec["role"] == "nearly empty" else "read"] += 1
-            st["claims_rejected"] += rec["rejected"]
-            log(f"docmem map: {rec['label']}: {len(rec['components'])} components, {len(rec['facts'])} facts")
+        waiting: dict = {}
+        queue = list(todo)
+        while queue or waiting:
+            while queue and len(waiting) < 2 * workers:  # texts are loaded as they are needed
+                f = queue.pop(0)
+                d = await documents.document(kb, f["name"])
+                texts[f["name"]] = numbered_lines(
+                    d["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in d["passages"]))
+                waiting[ex.submit(one, f)] = f
+            for job in wait(waiting, return_when=FIRST_COMPLETED).done:
+                f, (rec, err) = waiting.pop(job), job.result()
+                done += 1
+                if rec is None:
+                    st["failed"] += 1
+                    log(f"docmem map: not read: {err}"[:300])
+                    continue
+                _write(_doc_file(db, f["name"]), rec)
+                st["empty" if rec["role"] == "nearly empty" else "read"] += 1
+                st["claims_rejected"] += rec["rejected"]
+                log(f"docmem map: [{done}/{len(todo)}] {rec['label']}: {len(rec['components'])} components, {len(rec['facts'])} facts")
     if join and records(db):
         old = _read(_dir(db) / "joined.json", {})
         if st["read"] or st["removed"] or not old or force:
@@ -716,6 +806,9 @@ def find_card(cs: dict[str, dict], query: str) -> tuple[str, dict | None]:
     for name, c in cs.items():
         if k in {_key(name), *(_key(n) for n in c["names"])}:
             return name, c
+    for name, c in cs.items():
+        if _stem(query) == _key(name) and any(_stem(n) == _key(name) for n in c["names"]):
+            return name, c
     words = set(k.split())
     fits = [(len(_key(n).split()), -len(c["facts"]), n) for n, c in cs.items()
             if words and any(words <= set(_key(x).split()) for x in [n, *c["names"]])]
@@ -795,6 +888,9 @@ def render(db, stale: set[str] = frozenset()) -> str:
     n = sum(a["id"] not in stale for a in adds)
     if not recs:
         out[1] = "Made only from what readers added; `docmem map build` reads all documents."
+    left = [u for u, k in _read(_dir(db) / "triage.json", {}).get("documents", {}).items() if k != "read"]
+    if left:
+        out += ["", f"{len(left)} documents on other subjects are not in this map; `docmem find` searches them too."]
     out += ["", f"Built from {len(recs)} documents; {len(facts)} facts, {n} additions by readers"
             + (f", {len(stale)} stale" if stale else "") + "."]
     return "\n".join(out)
@@ -869,6 +965,9 @@ def main(argv=None) -> None:
     b.add_argument("--workers", type=int, default=4, help="model calls at a time (default 4)")
     b.add_argument("--only", default="", help="only documents whose path or title contains this text")
     b.add_argument("--limit", type=int, default=0, help="read at most N documents now (the next build goes on)")
+    b.add_argument("--about", default="", help="the system the map is about; documents on other subjects are not read "
+                   f"(a collection of {TRIAGE_FROM} documents or more is sorted anyway, the subject inferred)")
+    b.add_argument("--every", action="store_true", help="read every document, whatever its subject")
     b.add_argument("--force", action="store_true", help="read unchanged documents again and join from nothing")
     b.add_argument("--model")
     b.add_argument("--api-base")
@@ -901,7 +1000,8 @@ def main(argv=None) -> None:
 
         sources.enable_disk_cache(a.db)
         chat = llm.open_chat(a.api_base, a.api_key, a.model)
-        print(json.dumps(asyncio.run(build(kb, chat, workers=a.workers, only=a.only, limit=a.limit, force=a.force))))
+        print(json.dumps(asyncio.run(build(kb, chat, workers=a.workers, only=a.only, limit=a.limit, force=a.force,
+                                           about=a.about, every=a.every))))
     elif a.action == "show":
         stale = asyncio.run(stale_ids(kb))
         if a.all:
