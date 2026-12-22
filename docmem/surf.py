@@ -475,8 +475,9 @@ async def _resolve_target(kb, target: str, session: str) -> tuple[str, dict | No
             "extractor": p.get("extractor", ""),
             "doc_sha256": p.get("doc_sha256", ""),
         }
-    # `unit_b/cards.csv:5`, as the system map cites it: the passage that holds that line
-    m = re.match(r"^(.+?):(\d+)$", t)
+    # As the system map names sources: `unit_b/cards.csv:5` is the passage that holds that line,
+    # `unit_b/cards.csv` (or a title) the whole document
+    m = re.match(r"^(.+?)(?::(\d+))?$", t)
     if m:
         uris = [str(r["name"]) for r in kb._rows(kb._nodes, "type = 'DocFile'")]
         tail = m.group(1).lstrip("/")
@@ -486,9 +487,10 @@ async def _resolve_target(kb, target: str, session: str) -> tuple[str, dict | No
             found = [n["name"] for n in titles if n.get("title") == m.group(1)]
         if len(found) == 1:
             ps = sorted(await store.nodes_of(kb, "DocPassage", found), key=lambda x: int(x.get("line") or 0))
-            at = [p for p in ps if int(p.get("line") or 0) <= int(m.group(2))] or ps[:1]
+            at = [p for p in ps if int(p.get("line") or 0) <= int(m.group(2) or 0)] or ps[:1]
             if at:
-                return await _resolve_target(kb, str(at[-1]["id"]), session)
+                label, item = await _resolve_target(kb, str(at[-1]["id"]), session)
+                return label, item and {**item, "whole": m.group(2) is None}
     return t, None
 
 
@@ -535,7 +537,7 @@ async def read_target(
     no_learn: bool = False,
 ) -> dict:
     """Read and verify the enclosing section (or full document with ``full=True``) for a handle,
-    passage ID, or URI. Marks the source as read in the session and records verified hits."""
+    passage ID, or URI; a document's name as the map gives it means the whole document. Marks the source as read in the session and records verified hits."""
     label, item = await _resolve_target(kb, target, session)
     if item is None:
         return {"error": f"Unknown handle/URI/passage_id: {target!r}", "target": target}
@@ -544,7 +546,7 @@ async def read_target(
     uri = item["uri"]
     title = _short_doc(uri, item.get("path", ""))
 
-    if full:
+    if full or item.get("whole"):
         passages = sorted(await store.nodes_of(kb, "DocPassage", [uri]), key=lambda x: x.get("offset", 0))
         chunks = []
         status = "ok"

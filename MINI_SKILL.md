@@ -15,7 +15,7 @@ Add the KB path to every command, written out: `docmem find "relief valve" --db 
 | 2 | `docmem map show "inlet pump" "valve block"` | a card per component: every known fact with its variant and source line. A long card: add `--words "mass thrust"` for the facts of it and of its parts with one of these words |
 | 2 | `docmem map show --list open --words "valve"` | one section of the map in full: `documents`, `components`, `interfaces`, `conflicts`, `gaps`, `open` (failures and undecided points); a long one comes in pages (`--page 2`). Use it for questions across many documents |
 | 3 | `docmem find "<words>"` | search. Each hit names its file; the folder often names the variant (`unit_b/cards.csv`) |
-| 4 | `docmem read H1 H2` or `docmem read unit_b/cards.csv:5` | the text itself, checked against the source |
+| 4 | `docmem read H1 H2` or `docmem read unit_b/cards.csv:5` | the text itself, checked against the source. `docmem read unit_b/cards.csv` gives the whole document: use it for a complete list, and read the list of each variant to compare them |
 | 5 | `docmem map add "<fact>" --about "<component>" --from H1` | gives the next reader what the map lacked |
 
 `docmem outline H1` lists a document's sections, `docmem trace H1` its links. `--session <name>` keeps your handles apart

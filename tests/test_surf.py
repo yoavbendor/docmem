@@ -190,3 +190,14 @@ def test_read_shortens_long_urls_and_takes_a_cited_line(tmp_path, monkeypatch):
     rd = _run(surf.read_target(kb, "corpus/pic.md:5", session="u", no_learn=True))
     assert rd["status"] == "ok" and "90 rpm" in rd["text"] and "https://img.example.org/…" in rd["text"]
     assert url in _run(surf.read_target(kb, "corpus/pic.md:5", session="u", no_learn=True, raw=True))["text"]
+
+
+def test_a_document_name_opens_the_whole_document(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    (tmp_path / "corpus" / "two.md").write_text("# Two\n\n## First\n\nThe rotor is red.\n\n## Second\n\nThe stator is blue.\n")
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(tmp_path / "corpus"), a_idx))
+    whole = _run(surf.read_target(kb, "corpus/two.md", session="w", no_learn=True))
+    assert whole["status"] == "ok" and "red" in whole["text"] and "blue" in whole["text"]
+    assert "blue" not in _run(surf.read_target(kb, "corpus/two.md:5", session="w", no_learn=True))["text"]
+    assert "error" in _run(surf.read_target(kb, "corpus/none.md", session="w", no_learn=True))
