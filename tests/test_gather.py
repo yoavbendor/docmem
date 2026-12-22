@@ -108,3 +108,16 @@ def test_a_row_shared_by_several_tables_is_one_line():
     ("List all pumps with their addresses.", False), ("How is the valve block connected?", False)])
 def test_a_comparison_is_recognised_by_its_words(request_, yes):
     assert bool(gather.COMPARING.search(request_)) is yes
+
+
+def test_every_query_gets_its_share_of_the_lines():
+    import numpy as np
+
+    class Kb:
+        async def embed_text(self, texts):  # the first letter is the subject
+            return [np.eye(26)[ord(t[0]) - 97] + 0.01 for t in texts]
+
+    items = [{"text": f"pump fact {i}", "source": f"doc:{i}"} for i in range(50)]
+    items += [{"text": f"fan fact {i}", "source": f"doc:{i + 50}"} for i in range(8)]
+    got = _run(gather._nearest(Kb(), ["pump", "fan"], items, 20))
+    assert len(got) == 20 and sum(x["text"].startswith("fan") for x in got) >= 8

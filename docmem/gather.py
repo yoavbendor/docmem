@@ -103,24 +103,25 @@ async def _lines(kb, uri: str, label: str, path: str | None = None) -> list[dict
 
 
 async def _nearest(kb, queries: list[str], items: list[dict], n: int) -> list[dict]:
-    """The ``n`` lines nearest to one of the queries, and the best three of every source, in their old order."""
+    """``n`` lines in their old order: the best three of every source, then each query's nearest in turn. Every part of
+    a request gets its share, not only the part with the most text about it."""
     if len(items) <= n:
         return items
     import numpy as np
 
     vecs = np.asarray(await kb.embed_text([*queries, *(x["text"] for x in items)]), dtype=np.float32)
     vecs /= np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-9
-    near = (vecs[len(queries):] @ vecs[:len(queries)].T).max(axis=1)
-    order, taken, per = list(np.argsort(-near)), set(), {}
-    for i in order:
-        doc = items[i]["source"].rsplit(":", 1)[0]
-        if per.setdefault(doc, 0) < 3:
+    near = vecs[len(queries):] @ vecs[:len(queries)].T
+    taken, per = set(), {}
+    for i in np.argsort(-near.max(axis=1)):
+        doc = _documents(items[i]["source"])
+        if per.setdefault(doc, 0) < 3 and len(taken) < n:
             per[doc] += 1
             taken.add(int(i))
-    for i in order:
-        if len(taken) >= n:
-            break
-        taken.add(int(i))
+    for ranked in zip(*(np.argsort(-near[:, q]) for q in range(len(queries)))):
+        for i in ranked:
+            if len(taken) < n:
+                taken.add(int(i))
     return [x for i, x in enumerate(items) if i in taken]
 
 
@@ -260,7 +261,7 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
         return out
 
     total = len(offered) + len(whole)
-    offered = _merged(whole + await _nearest(kb, searches, offered, NEAREST))
+    offered = _merged(whole + await _nearest(kb, [*searches, *(f"{n}: {request}" for n in chosen)], offered, NEAREST))
     log(f"{total} lines found, the nearest {len(offered)} to select from")
     kept = select(offered, "Pick the numbers of all lines that state something the request asks for, also lines that disagree "
                   "with each other. None if no line does.", 25, CHUNK_LINES)
