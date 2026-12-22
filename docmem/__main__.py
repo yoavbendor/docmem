@@ -52,6 +52,7 @@ USAGE = """usage: docmem <command> ...
   trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
   note       pin or list verified facts with citations in a lightweight research session
   map        the system map: build it from the documents, show the overview or a component's card, add to it
+  gather     collect the facts for a request with sources; made for small local models, which only pick from lists
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
   next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
   models     inspect or pre-download the bundled Apache 2.0 local Gemma 4 E2B weights
@@ -79,7 +80,7 @@ _COMMAND_HINTS = {
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "outline", "trace", "note", "map", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
+    "find", "read", "outline", "trace", "note", "map", "gather", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "topology",
     "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
@@ -128,6 +129,8 @@ def main():
         from .surf import note_main as m
     elif cmd == "map":
         from .sysmap import main as m
+    elif cmd == "gather":
+        from .gather import main as m
     elif cmd == "scope":
         from .facts import scope_main as m
     elif cmd == "next-fact":
