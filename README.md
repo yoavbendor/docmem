@@ -927,6 +927,18 @@ Run the local Ollama Gemma 4 evaluation harness with:
 .venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
 ```
 
+### A small local model as librarian (`docmem gather`)
+
+```bash
+docmem gather --db "$KB" "Which RF links does unit B have, at which frequencies?"
+```
+
+Code searches, opens the documents the map names as authorities, compares tables and prints the facts with file and line.
+The model only picks numbers from lists, so it cannot change a value. Local Gemma 4 E2B finds about 70% of the expected
+facts this way, against about 22% as a free agent ([results](docs/eval/2026-12-22-gather/RESULTS.md)). A stronger model
+does better as a free agent with [`MINI_SKILL.md`](MINI_SKILL.md). Build the [system map](docs/MAP.md) first: `gather` works without
+it, but then has only search. For a llama.cpp server set `DOCMEM_API_BASE=http://127.0.0.1:8001/v1` and `DOCMEM_MODEL`.
+
 ### Batteries-included local Gemma 4 E2B default (`docmem models`)
 
 When no external LLM (`DOCMEM_API_BASE` / `--api-base`) is configured, `docmem ask`, `docmem next-fact`, and `docmem improve` automatically default to local **`gemma4:e2b`** (Apache 2.0):

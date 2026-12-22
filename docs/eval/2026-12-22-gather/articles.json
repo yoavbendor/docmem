@@ -1,0 +1,113 @@
+[
+ {
+  "id": "a_elements",
+  "q": "What are the main elements of the Apollo flight system and how do they fit together?",
+  "facts": [
+   "command module and service module (CSM)",
+   "lunar module with descent and ascent stage",
+   "Saturn V launch vehicle with three stages",
+   "launch escape system",
+   "lunar module rides in the adapter below the CSM and is extracted by transposition and docking"
+  ]
+ },
+ {
+  "id": "a_jclass",
+  "q": "What hardware did the J-class missions have that the earlier landing missions did not have?",
+  "facts": [
+   "J-class missions are Apollo 15, 16 and 17",
+   "Lunar Roving Vehicle",
+   "Scientific Instrument Module (SIM bay) in the service module",
+   "extended lunar module / longer surface stay (about three days)",
+   "A7LB suits"
+  ]
+ },
+ {
+  "id": "a_engines",
+  "q": "What are the thrust and propellants of the lunar module descent engine and ascent engine?",
+  "facts": [
+   "descent engine 10,125 lbf (about 45 kN; values 9,870 to 10,500 lbf also acceptable)",
+   "descent engine is throttleable",
+   "ascent engine about 3,500 lbf (about 16 kN)",
+   "Aerozine 50 and nitrogen tetroxide"
+  ]
+ },
+ {
+  "id": "a_blocks",
+  "q": "What is the difference between the Block I and Block II command and service module?",
+  "facts": [
+   "Block II was designed for use with the lunar module (docking)",
+   "Block I was for uncrewed flights and one crewed earth orbit flight (Apollo 1)",
+   "weight reduction in Block II",
+   "Block II revised after the Apollo 1 fire (e.g. outward opening hatch)",
+   "first crewed Block II flight was Apollo 7"
+  ]
+ },
+ {
+  "id": "a_stages",
+  "q": "List every stage of the Saturn V with its engine type, engine count, propellants and manufacturer.",
+  "facts": [
+   "S-IC: five F-1 engines",
+   "S-IC: RP-1 and liquid oxygen",
+   "S-IC built by Boeing",
+   "S-II: five J-2 engines",
+   "S-II: liquid hydrogen and liquid oxygen",
+   "S-II built by North American Aviation",
+   "S-IVB: one J-2 engine",
+   "S-IVB built by Douglas",
+   "instrument unit designed by IBM / MSFC"
+  ]
+ },
+ {
+  "id": "a_sivb",
+  "q": "Which launch vehicles use the S-IVB stage, in which position, and how do its versions differ?",
+  "facts": [
+   "second stage of the Saturn IB",
+   "third stage of the Saturn V",
+   "200 series is for the Saturn IB and 500 series for the Saturn V",
+   "the 500 series can restart in orbit, the 200 series is not restarted",
+   "interstage flared on the 500 series"
+  ]
+ },
+ {
+  "id": "a_agc",
+  "q": "Give the word length, memory sizes, clock and circuit technology of the Apollo Guidance Computer, and say where it is installed.",
+  "facts": [
+   "16-bit words (15 data bits and parity)",
+   "2,048 words of erasable core memory",
+   "36,864 words of core rope memory",
+   "2.048 MHz crystal clock (1.024 MHz)",
+   "integrated circuits with NOR gates (4,100 in Block I or 2,800 in Block II)",
+   "installed in the command module and the lunar module"
+  ]
+ },
+ {
+  "id": "a_lrv",
+  "q": "What are the mass, payload, power source and builder of the Lunar Roving Vehicle, and which missions used it?",
+  "facts": [
+   "462 lb / 210 kg",
+   "payload 970 lb (or 1,080 lb / 490 kg)",
+   "batteries",
+   "Boeing",
+   "Apollo 15, 16 and 17"
+  ]
+ },
+ {
+  "id": "a_csmpower",
+  "q": "What are the electrical power sources of the command and service module?",
+  "facts": [
+   "fuel cells in the service module",
+   "three fuel cells",
+   "fuel cells use hydrogen and oxygen",
+   "batteries in the command module"
+  ]
+ },
+ {
+  "id": "a_lmmass",
+  "q": "What did the lunar module weigh? Give the mass per version if it differs.",
+  "facts": [
+   "ascent stage 10,300 lb gross (or 4,740 lb dry)",
+   "descent stage 22,783 lb including propellant",
+   "extended lunar module over 36,200 lb"
+  ]
+ }
+]
