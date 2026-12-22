@@ -940,6 +940,9 @@ that was never read. It found 94-98% of the expected facts for about one cent an
 ([results, and the rules for your own harness](docs/eval/2026-12-22-haiku-harness/RESULTS.md)). `--effort high` takes about
 twice the money and time (97-100%), `--json` returns the lookups and token counts too. Without a `claude-` model it uses `DOCMEM_API_BASE`/`DOCMEM_MODEL` or `DOCMEM_LLM_CMD`.
 
+**For Haiku use the Anthropic API**, and unset `DOCMEM_API_BASE`: when it is set, it wins, also for a `claude-` model. How the harness
+works, and how to merge one of your own into it: [docs/HARNESS.md](docs/HARNESS.md).
+
 ### A small local model as librarian (`docmem gather`)
 
 ```bash

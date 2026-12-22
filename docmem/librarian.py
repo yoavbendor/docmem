@@ -7,8 +7,13 @@ it opens with the system map, supplies the database and the session, runs severa
 rewrites the conversation, and sends an answer back once when it has numbers that were never read. A general "check your answer
 again" is left out on purpose: in our tests it found nothing more and made the model doubt what it had right.
 
-The model is Claude over the Anthropic API (``--model claude-...``; ANTHROPIC_API_KEY or the SDK's other sign-ins), or
-any other chat endpoint: DOCMEM_API_BASE/DOCMEM_MODEL, or the command in DOCMEM_LLM_CMD."""
+WHICH ROUTE. For Claude Haiku (and every other Claude) use the Anthropic API: ``--model claude-...`` with ANTHROPIC_API_KEY or
+the SDK's other sign-ins, and DOCMEM_API_BASE and DOCMEM_LLM_CMD *not* set, because those win. Any other model: DOCMEM_API_BASE/DOCMEM_MODEL
+(an OpenAI-compatible server) or the command in DOCMEM_LLM_CMD. A small local model does better with ``docmem gather``.
+
+HOW IT IS BUILT. `answer` is the loop and knows nothing about providers. `Library` runs the lookups. `Claude` and `Text` are the
+two ways to talk to a model; both have ``say``, ``results``, ``turn`` and ``usage``. To add a provider, or to bring in a harness of your
+own, write a third such class and choose it in `main`. The guide with the rules to keep: docs/HARNESS.md."""
 
 import argparse
 import asyncio
@@ -20,12 +25,15 @@ import time
 
 from . import store, surf, sysmap
 
+# Guards against a run that never ends, not a schedule: Haiku usually needs 3 to 12 turns.
 MAX_TURNS = 30          # turns with lookups before the model must answer
 RESULT_CHARS = 16000    # one lookup's result
 READ_BYTES = 12000      # one opened section or document
 MAX_TOKENS = 16000      # per turn; thinking counts toward it
 MAX_FLAGGED = 12        # lines with unread numbers named in the check
 
+# The system prompt, the same for every route. It says what a complete answer is and leaves the order of work to the model. In our
+# tests such a guide was worth 4-5 points over two lines of instruction. It must not change during a run (see `Claude`).
 RULES = """You are the librarian of a technical knowledge base. Another agent will build a system model from your answer and \
 will not open the documents. Deliver everything the knowledge base says that it needs, with sources, and say what is \
 missing. The first good hit is not the answer.
@@ -49,6 +57,8 @@ Answer in this form: **Answer** (the facts, grouped by component, each with its 
 **Applies to** (which variant or revision each part holds for), **Conflicts**, **Not found** (and what you searched), \
 **Complete?** (yes, no or unknown, and why)."""
 
+# Few tools, each taking a list, so that one turn can do many lookups. Paths, sessions and scopes are not arguments: a model
+# copies a placeholder like <KB> literally, so `Library` fills them in.
 TEXTS = {"type": "array", "items": {"type": "string"}}
 TOOLS = [
     {"name": "map", "description": "Cards of the system map: every known fact of a component with its variant and source line. "
@@ -68,13 +78,16 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"targets": TEXTS}, "required": ["targets"], "additionalProperties": False}},
 ]
 
+# Sent back at most once, and only when code found a concrete problem. The word KEEP saves writing the whole answer again.
 CHECK = """Before this answer is final: these lines have a number that no lookup returned.
 {flagged}Open their source, or correct or remove them; a number you worked out yourself may stay if the line says so. Then give the \
 complete final answer again, without a word about what you changed. If nothing changes, reply with the single word KEEP."""
 
 
 class Library:
-    """The three lookups. Everything they returned is kept, to check the answer against."""
+    """The three lookups. Everything they returned is kept, to check the answer against.
+
+    The same for every provider; a new provider should not need changes here."""
 
     def __init__(self, kb, session: str, scope: str | None = None):
         self.kb, self.session, self.scope = kb, session, scope
@@ -96,6 +109,7 @@ class Library:
         problem = _problem(name, args)
         if problem:
             return problem, True
+        # A model that is stuck repeats itself. Saying so costs a few tokens; the same result again costs thousands.
         key = json.dumps([name, args], sort_keys=True)
         if key in self.done:
             return "You already ran this lookup; its result is above. Try other words or another source.", True
@@ -104,7 +118,7 @@ class Library:
             text = await getattr(self, "_" + name)(**args)
         except (ValueError, OSError, KeyError) as e:
             return f"{name} failed: {e}", True
-        if len(text) > RESULT_CHARS:
+        if len(text) > RESULT_CHARS:  # say that it was cut, or the model takes the part for the whole
             text = text[:RESULT_CHARS] + "\n[cut here; ask for less at a time, or use `words` or `page`]"
         return self._keep(text), False
 
@@ -144,8 +158,15 @@ def _problem(name: str, args) -> str | None:
 
 
 class Claude:
-    """Claude over the Anthropic API with its own tool calls. The conversation only grows: earlier turns, thinking blocks
-    included, go back unchanged, so the model keeps its reasoning and the prompt cache holds."""
+    """Claude over the Anthropic API with its own tool calls. This is the route for Haiku.
+
+    The conversation only grows, and `system` and `tools` never change. Two things depend on that:
+
+    - Reasoning. Haiku 5.5 thinks between lookups and returns that as thinking blocks. They must go back unchanged, and one is valid only
+      while everything before it is unchanged; after an edit the API can refuse the request.
+    - Cost. The prompt cache holds for an unchanged beginning, and a cached token costs a tenth.
+
+    So do not shorten or summarise earlier turns here. Haiku 5.5 has a window of 1M tokens; a question uses a small part of it."""
 
     def __init__(self, model: str, effort: str = "medium", client=None):
         if client is None:
@@ -164,6 +185,7 @@ class Claude:
         self.messages.append({"role": "user", "content": text})
 
     def results(self, results: list[tuple[str, str, bool]], note: str = "") -> None:
+        # All results of a turn go in one message, results first and text after: the API requires that order.
         content = [{"type": "tool_result", "tool_use_id": i, "content": text, "is_error": bad} for i, text, bad in results]
         self.messages.append({"role": "user", "content": content + ([{"type": "text", "text": note}] if note else [])})
 
@@ -171,6 +193,9 @@ class Claude:
         """(text, calls as (id, tool, arguments), why it stopped)."""
         import anthropic
 
+        # Not sent on purpose: temperature, top_p, top_k and a thinking budget. Haiku 5.5 refuses them; `effort` is the control.
+        # `tools` is sent also when the model must answer now, with tool_choice "none": leaving it out would change the
+        # beginning of the request and lose the cache. MAX_TOKENS covers thinking and text together.
         try:
             r = self.client.messages.create(
                 model=self.model, max_tokens=MAX_TOKENS, system=RULES, tools=TOOLS, messages=self.messages,
@@ -185,15 +210,20 @@ class Claude:
         self.usage["turns"] += 1
         for k in self.usage.keys() - {"turns"}:
             self.usage[k] += getattr(r.usage, k, None) or 0
-        if r.content:
+        if r.content:  # every block as it came, thinking included, not only the text
             self.messages.append({"role": "assistant", "content": r.content})
         calls = [(b.id, b.name, b.input) for b in r.content if b.type == "tool_use"]
         return "\n".join(b.text for b in r.content if b.type == "text").strip(), calls, r.stop_reason
 
 
 class Text:
-    """Any other chat model (`llm.open_chat`): the tools are described in words and a turn is JSON or the answer. The whole
-    conversation is sent each turn, with the model's own notes, because such a model does not keep its reasoning."""
+    """Any other chat model: an OpenAI-compatible server or a command (`llm.open_chat`).
+
+    It needs nothing from the model but text, so it works with servers that have no tool calls: the tools are described in words, and a
+    turn is JSON or the answer. The price: `llm.Chat` returns only the text, so the model's reasoning is lost after each turn (the
+    "notes" in the JSON stand in for it), and the whole conversation is sent again each time.
+
+    For a server with good native tool calls, a class of its own next to this one would be better; see docs/HARNESS.md."""
 
     def __init__(self, chat, effort: str | None = None):
         self.chat, self.effort, self.log = chat, effort, []
@@ -226,6 +256,7 @@ class Text:
             return text.strip(), [], "end_turn"
         try:
             calls = parse_json(text)["calls"]
+            # models often put the arguments next to "tool" instead of in "args"; both are fine
             flat = [(c["tool"], c.get("args") or {k: v for k, v in c.items() if k not in ("tool", "args")}) for c in calls]
             return "", [(f"{tool} {json.dumps(args)}", tool, args) for tool, args in flat], "tool_use"
         except (ValueError, KeyError, TypeError) as e:
@@ -233,7 +264,9 @@ class Text:
 
 
 def unread(answer: str, seen: str) -> list[str]:
-    """The lines of the answer with a number that no lookup returned."""
+    """The lines of the answer with a number that no lookup returned.
+
+    It finds invented numbers, not wrong ones: a number that was read but belongs to another variant passes."""
     out = []
     for line in answer.splitlines():
         plain = re.sub(r"^\s*(?:[-*]\s*)?(?:\d+[.)]\s+)?|\bH\d+\b", "", line)
@@ -246,13 +279,17 @@ def unread(answer: str, seen: str) -> list[str]:
 
 async def answer(kb, model, request: str, session: str = "librarian", scope: str | None = None, check: bool = True,
                  max_turns: int = MAX_TURNS, log=None) -> dict:
-    """The answer, the lookups behind it, and the lines whose numbers were never read."""
+    """The loop: the answer, the lookups behind it, and the lines whose numbers were never read.
+
+    ``model`` is a `Claude`, a `Text`, or your own class with the same methods. ``model.turn`` says why the model stopped: "tool_use"
+    (run the calls), "end_turn" (the text is the answer), "refusal" (stop), and anything else means the reply is not usable."""
     log = log or (lambda *_: None)
     began = time.monotonic()
     lib = Library(kb, session, scope)
+    # Every run began with reading the map anyway, so it comes with the request and saves a turn.
     model.say(f"The system map:\n\n{await lib.overview()}\n\nRequest: {request}")
     draft, final, stopped, spoiled = "", "", "", 0
-    for n in range(1, max_turns + 2):
+    for n in range(1, max_turns + 2):  # one turn more than max_turns: the last one is for the answer only
         last = n > max_turns
         text, calls, why = model.turn(answer_now=last)
         if why == "refusal":
@@ -275,7 +312,7 @@ async def answer(kb, model, request: str, session: str = "librarian", scope: str
             else:
                 model.say(note)
             continue
-        if draft or last:
+        if draft or last:  # this was the reply to CHECK, or the last turn: take it
             final = draft if draft and re.fullmatch(r"\W*KEEP\W*", text) else text
             break
         draft = text
@@ -320,10 +357,15 @@ def main(argv=None) -> None:
     store.configure(a.db)
     sources.enable_disk_cache(a.db)
     name = a.model or os.environ.get("DOCMEM_MODEL") or ""
+    # Claude goes to the Anthropic API, unless another endpoint is configured: that is taken as a deliberate choice, but said aloud,
+    # because DOCMEM_API_BASE is often set for a local model and then catches Haiku too.
     if name.startswith("claude-") and not (a.api_base or os.environ.get("DOCMEM_API_BASE") or llm.command_line()):
         model = Claude(name, a.effort)
     else:
         model = Text(llm.open_chat(a.api_base, a.api_key, a.model))
+        if "claude" in name and (a.api_base or os.environ.get("DOCMEM_API_BASE")):
+            print(f"docmem librarian: warning: {name} runs over the OpenAI-compatible route, which loses its reasoning between turns. "
+                  "For Claude unset DOCMEM_API_BASE and use the Anthropic API (docs/HARNESS.md).", file=sys.stderr)
     log = None if a.quiet else lambda *x: print("docmem librarian:", *x, file=sys.stderr, flush=True)
     res = asyncio.run(answer(store.kb_(), model, a.request, session=a.session or f"lib_{os.getpid()}_{int(time.time())}", scope=a.scope,
                              check=not a.no_check, max_turns=a.max_turns, log=log))

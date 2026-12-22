@@ -156,3 +156,20 @@ def test_ask_prints_the_models_answer(rig, monkeypatch, capsys, tmp_path):  # no
     monkeypatch.setattr(one_shot.store, "configure", lambda *a, **k: None)  # the rig's store, with its test embedder
     one_shot.main(["--db", str(rig[2].root), "What is the rating of the camera cable?"])
     assert "The rating is 4.5 A [1]." in capsys.readouterr().out
+
+
+def test_claude_over_the_openai_route_is_warned_about(rig, monkeypatch, capsys):  # noqa: F811
+    """DOCMEM_API_BASE is often set for a local model, and then catches Haiku too."""
+    from docmem import librarian, llm
+
+    class Chat:
+        def complete(self, *a, **k):
+            return "ANSWER:\nNot documented."
+
+    monkeypatch.setattr(librarian.store, "configure", lambda *a, **k: None)  # the rig's store, with its test embedder
+    monkeypatch.setattr(llm, "open_chat", lambda *a, **k: Chat())
+    monkeypatch.setenv("DOCMEM_API_BASE", "http://127.0.0.1:1/v1")
+    for model, warned in (("claude-haiku-5-5", True), ("some-local-model", False)):
+        librarian.main(["--db", str(rig[2].root), "--model", model, "--quiet", "What is the rating of the camera cable?"])
+        out = capsys.readouterr()
+        assert "Not documented" in out.out and ("use the Anthropic API" in out.err) is warned

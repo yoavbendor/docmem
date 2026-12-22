@@ -4,6 +4,8 @@ Use this guide when the task is to investigate a system, connect evidence across
 
 Start with `docmem map show` when the KB has a system map: it names the variants, the components, the document that is the authority for each subject, the sources that disagree and what no document covers. `docmem map show "<component>"` lists the known facts with their source lines ([docs/MAP.md](docs/MAP.md)). Treat both as leads and read the source before citing.
 
+Before you write or change code that calls a model in a loop, read [docs/HARNESS.md](docs/HARNESS.md): Claude Haiku goes over the Anthropic API, and a harness of your own fits in as one class.
+
 ## Start with the right corpus
 
 Use the knowledge base (KB) named in the task. For example, an engineering prose index may live at `$HOME/.local/share/docmem/kb`. A project-specific KB may cover a narrower set of systems. Scope the question by program, vehicle, build or hardware revision, and operating mode where they affect the answer. Keep the prose KB and any SysML model DB distinct.
