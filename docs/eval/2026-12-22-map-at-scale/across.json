@@ -1,0 +1,63 @@
+[
+ {
+  "id": "aw_fail",
+  "q": "I need a table of hardware and software failures and anomalies in flight for the Apollo programme, one entry per flight, uncrewed flights included: what failed and what the effect was.",
+  "facts": [
+   "AS-201: service module engine disturbed by helium in the combustion chamber / lost thrust",
+   "Apollo 5: descent engine shut down early or first burn cut short",
+   "Apollo 6: pogo oscillations in the first stage",
+   "Apollo 6: two second-stage J-2 engines shut down early",
+   "Apollo 6: third stage did not restart",
+   "Apollo 10: lunar module gyrated because of a guidance switch setting",
+   "Apollo 11: 1201/1202 computer alarms",
+   "Apollo 12: struck by lightning after launch",
+   "Apollo 13: oxygen tank explosion in the service module",
+   "Apollo 13: second-stage centre engine shut down early",
+   "Apollo 14: docking mechanism did not latch, several attempts",
+   "Apollo 14: false abort signal or landing radar problem",
+   "Apollo 15: one of three parachutes did not open fully",
+   "Apollo 16: problem with the service module engine's backup / yaw gimbal delayed the landing",
+   "Apollo 17: rover fender broken off"
+  ]
+ },
+ {
+  "id": "aw_flights",
+  "q": "List every flight test and mission that carried an Apollo spacecraft, boilerplate or lunar module before Apollo 8: launch vehicle, launch site and purpose of each.",
+  "facts": [
+   "Pad abort tests and/or Little Joe II tests at White Sands",
+   "A-001",
+   "A-004",
+   "AS-101 on a Saturn I (SA-6)",
+   "AS-105 on SA-10, with a Pegasus satellite",
+   "AS-101 launched from Launch Complex 37B",
+   "AS-201 on a Saturn IB from pad 34",
+   "AS-202 on a Saturn IB from pad 34",
+   "AS-203 from pad 37B, no spacecraft / test of liquid hydrogen in the S-IVB",
+   "Apollo 4: first Saturn V",
+   "Apollo 5: lunar module, Saturn IB, Launch Complex 37",
+   "Apollo 6: Saturn V from Launch Complex 39A",
+   "Apollo 7: first crewed, Saturn IB, Launch Complex 34"
+  ]
+ },
+ {
+  "id": "aw_ground",
+  "q": "I am going to model the Apollo ground segment (assembly, transport, launch, tracking, control, recovery). Get me every facility and piece of ground equipment, what it does, its key numbers and how they connect.",
+  "facts": [
+   "Vehicle Assembly Building",
+   "crawler-transporter",
+   "a speed or mass of the crawler",
+   "mobile launcher platform",
+   "Launch Complex 39 with pads A and B",
+   "Launch Complexes 34 and 37 for Saturn I/IB",
+   "Launch Control Center with firing rooms",
+   "Operations and Checkout Building",
+   "its altitude/vacuum chambers used to test the spacecraft",
+   "Mission Control Center in Houston",
+   "Michoud Assembly Facility",
+   "what Michoud built (S-IC / S-IB stages)",
+   "tracking network (STADAN or MSFN)",
+   "Lunar Receiving Laboratory for quarantine and samples",
+   "White Sands for Little Joe II or tests"
+  ]
+ }
+]

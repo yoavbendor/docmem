@@ -121,7 +121,12 @@ def test_csv_rows_name_cells_by_header_and_read_back(tmp_path):
     doc = recs[0]
     assert doc['title'] == 'oresat0/cards.csv' and doc['extractor'] == structured.CSV
     text = '\n'.join(r['text'] for r in recs if r['type'] == 'passage')
-    assert '"value": "battery_1", "header": "name"' in text and '"row": 3' in text
+    assert 'Row 3: name=battery_1; node_id=0x4; processor=stm32' in text
+    # a KB indexed with the older JSON rows still reads back
+    old = structured.render(path.read_bytes(), structured.CSV_JSON, 'oresat0/cards.csv').encode()
+    assert b'"value": "battery_1", "header": "name"' in old and len(old) > 3 * len(text)
+    assert sources.read_span(doc['uri'], 0, len(old), extractor=structured.CSV_JSON,
+                             doc_sha256=doc['sha256']) == (old.decode(), 'ok')
     assert {tuple(r['path']) for r in recs if r['type'] == 'passage'} == {('Rows of oresat0/cards.csv',)}
     p = next(r for r in recs if r['type'] == 'passage')
     assert sources.read_span(doc['uri'], p['offset'], p['length'], p['sha256'],

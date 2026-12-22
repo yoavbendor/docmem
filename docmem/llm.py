@@ -29,19 +29,26 @@ def api_token(api_key: str | None, auth: str | None = None) -> str:
     return api_key or os.environ.get("DOCMEM_API_KEY") or "none"
 
 
+def ca_context():
+    """TLS settings that trust the certificate authorities in DOCMEM_CA_BUNDLE; None when it is not set."""
+    ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
+    if not ca_bundle:
+        return None
+    if not os.path.isfile(ca_bundle):
+        raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
+    import ssl
+
+    return ssl.create_default_context(cafile=ca_bundle)
+
+
 def openai_client(api_base: str, api_key: str | None, role: str, auth: str | None = None):
     """An OpenAI client for ``api_base``, checked against the egress policy under ``role``."""
-    from openai import OpenAI
+    from openai import DefaultHttpxClient, OpenAI
 
     cognee_egress.check_url(api_base, role=role, method="POST")  # no-op without a policy
-    http_client = None
-    ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
-    if ca_bundle:
-        import httpx
-
-        if not os.path.isfile(ca_bundle):
-            raise SystemExit(f"docmem: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
-        http_client = httpx.Client(verify=ca_bundle)
+    tls = ca_context()
+    # openai's own client class: it is built on whichever HTTP library this openai release uses (httpx, later httpx2)
+    http_client = DefaultHttpxClient(verify=tls) if tls else None
     return OpenAI(base_url=api_base, api_key=api_token(api_key, auth=auth),
                   http_client=http_client)
 
@@ -65,9 +72,63 @@ def open_chat(
     resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
     if resolved_base:
         return Chat(resolved_base, api_key, model, auth=auth)
+    if command_line():
+        return CommandChat(model=model)
     from .local_llm import LocalChat
 
     return LocalChat(model=model)
+
+
+def command_line() -> str:
+    """DOCMEM_LLM_CMD: a command that answers a prompt given on its standard input, such as
+    ``claude -p --model haiku``. It is used where no API base is configured."""
+    return os.environ.get("DOCMEM_LLM_CMD", "").strip()
+
+
+class CommandChat:
+    """A chat model behind a command line (see `command_line`): the system text and the question go to its
+    standard input, its standard output is the answer. Credentials stay the command's own business."""
+
+    def __init__(self, command: str | None = None, model: str | None = None, timeout: float = 900):
+        import shlex
+
+        self.argv = shlex.split(command or command_line())
+        if not self.argv:
+            raise SystemExit("docmem: DOCMEM_LLM_CMD is empty")
+        self.model = model or os.environ.get("DOCMEM_MODEL") or os.path.basename(self.argv[0])
+        self.timeout = timeout
+        self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def complete(self, system: str, user: str, max_tokens: int | None = None, reasoning_effort: str | None = None):
+        import subprocess
+
+        try:
+            r = subprocess.run(self.argv, input=f"{system}\n\n{user}", capture_output=True, text=True,
+                               timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"DOCMEM_LLM_CMD gave no answer in {self.timeout:g} s") from None
+        self.usage["calls"] += 1
+        text = r.stdout.strip()
+        if r.returncode or not text:
+            raise ValueError(f"DOCMEM_LLM_CMD failed (exit {r.returncode}): {(r.stderr.strip() or text)[:300]}")
+        return text
+
+    def complete_json(self, system: str, user: str, max_tokens: int = 400):
+        return parse_json(self.complete(system, user, max_tokens))
+
+
+def parse_json(text: str):
+    """The first JSON object or array in a model's reply (which may be fenced or followed by prose). A long
+    object that breaks off or is malformed is an error; a piece from its inside is never the answer."""
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"[{\[]", text):
+        try:
+            return decoder.raw_decode(text[m.start():])[0]
+        except json.JSONDecodeError as e:
+            if e.pos > 40:
+                near = text[m.start():][max(0, e.pos - 60):e.pos + 20]
+                raise ValueError(f"the model's JSON is malformed ({e.msg}) near {near!r}") from None
+    raise ValueError(f"the model did not answer with JSON: {text[:200]!r}")
 
 
 class Chat:

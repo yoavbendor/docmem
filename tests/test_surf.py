@@ -164,3 +164,40 @@ def test_unknown_command_suggests_core_research_verb():
     )
     assert proc.returncode != 0
     assert "Did you mean `docmem find`?" in proc.stderr
+
+
+def test_find_folds_hits_of_one_section_and_shows_file_and_line(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    para = "The valve block holds pressure sensor number {} on the manifold and reports it over the valve bus line.\n\n"
+    (tmp_path / "corpus" / "valve.md").write_text(
+        "# Valve\n\n## Block\n\n" + "".join(para.format(i) * 3 for i in range(9)), encoding="utf-8")
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(tmp_path / "corpus"), a_idx))
+    res = _run(surf.find(kb, "valve block pressure sensor", session="f", no_learn=True, snippets=True))
+    views = [(h["uri"], h["path"]) for h in res["hits"]]
+    assert len(views) == len(set(views)), views
+    top = res["hits"][0]
+    assert top["doc"] == "corpus/valve.md" and top["also_lines"] and "pressure sensor" in top["snippet"]
+    assert "corpus/valve.md" in surf.format_find(res, db) and "also lines" in surf.format_find(res, db)
+
+
+def test_read_shortens_long_urls_and_takes_a_cited_line(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    url = "https://img.example.org/" + "x" * 300
+    (tmp_path / "corpus" / "pic.md").write_text(f"# Pic\n\n![]({url})\n\nThe rotor turns at 90 rpm in the picture.\n")
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(tmp_path / "corpus"), a_idx))
+    rd = _run(surf.read_target(kb, "corpus/pic.md:5", session="u", no_learn=True))
+    assert rd["status"] == "ok" and "90 rpm" in rd["text"] and "https://img.example.org/…" in rd["text"]
+    assert url in _run(surf.read_target(kb, "corpus/pic.md:5", session="u", no_learn=True, raw=True))["text"]
+
+
+def test_a_document_name_opens_the_whole_document(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    (tmp_path / "corpus" / "two.md").write_text("# Two\n\n## First\n\nThe rotor is red.\n\n## Second\n\nThe stator is blue.\n")
+    a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich", "--no-keywords"])
+    _run(index.run(_scan_lines(tmp_path / "corpus"), a_idx))
+    whole = _run(surf.read_target(kb, "corpus/two.md", session="w", no_learn=True))
+    assert whole["status"] == "ok" and "red" in whole["text"] and "blue" in whole["text"]
+    assert "blue" not in _run(surf.read_target(kb, "corpus/two.md:5", session="w", no_learn=True))["text"]
+    assert "error" in _run(surf.read_target(kb, "corpus/none.md", session="w", no_learn=True))

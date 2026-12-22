@@ -5,7 +5,6 @@ No network: the OpenAI client is replaced by a fake that records the request and
 import sys
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 openai = pytest.importorskip("openai")
@@ -14,8 +13,11 @@ from docmem import llm
 
 
 def _bad_request(message: str) -> Exception:
-    resp = httpx.Response(400, request=httpx.Request("POST", "http://llm.invalid/v1/chat/completions"))
-    return openai.BadRequestError(message, response=resp, body=None)
+    # Without its constructor, which wants a response object of whichever HTTP library this openai release uses.
+    err = openai.BadRequestError.__new__(openai.BadRequestError)
+    Exception.__init__(err, message)
+    err.message, err.status_code, err.body = message, 400, None
+    return err
 
 
 def _reply(text, *, prompt=7, completion=3, finish="stop"):
@@ -185,3 +187,60 @@ def test_complete_json_extracts_object_or_array_from_prose():
     assert chat.complete_json("s", "u") == [1, 2, 3]
     with pytest.raises(ValueError, match="did not answer with JSON"):
         chat.complete_json("s", "u")
+
+
+def test_ca_bundle_is_trusted_by_both_clients(monkeypatch, tmp_path):
+    """A server with a certificate of the company's own authority, over real TLS. `httpx` cannot be imported: docmem does not
+    depend on it, and a fresh install stopped having it."""
+    import asyncio
+    import shutil
+    import ssl
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    if not shutil.which("openssl"):
+        pytest.skip("needs the openssl command")
+    pem, key = tmp_path / "ca.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
+                    "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", str(key), "-out", str(pem)], check=True, capture_output=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"object": "list", "data": [{"id": "m", "object": "model", "created": 1, "owned_by": "x"}]}'
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setitem(sys.modules, "httpx", None)
+    monkeypatch.setenv("DOCMEM_CA_BUNDLE", str(pem))
+    base = f"https://127.0.0.1:{server.server_port}/v1"
+    try:
+        assert llm.openai_client(base, "k", "llm").models.list().data[0].id == "m"
+
+        from docmem.enrich import Enricher
+
+        async def names():
+            client = Enricher(base, "k", "m")
+            try:
+                return [m.id async for m in client.client.models.list()]
+            finally:
+                await client.close()
+
+        assert asyncio.run(names()) == ["m"]
+        monkeypatch.delenv("DOCMEM_CA_BUNDLE")
+        with pytest.raises(openai.APIConnectionError):
+            llm.openai_client(base, "k", "llm").with_options(max_retries=0).models.list()
+    finally:
+        server.shutdown()

@@ -811,6 +811,34 @@ docmem linked-documents --db "$HOME/.local/share/docmem/kb" \
 
 The JSON contains reachable indexed documents with their hop distances, directed `links` with the source passage and anchor, and `unresolved` targets for which no indexed destination is connected. `--direction incoming` finds documents linking to the root, and `--direction both` traverses in either direction. Traversal visits each source revision once and terminates on cycles; cycle edges are retained as evidence. DOCX and structured extractions are grouped with their source revision. This reads the existing graph without checking live sources; missing, older, unrefreshed or differently encoded links can make the results incomplete. Following all links may return much of the dataset.
 
+### The system map (`docmem map`)
+
+What the map and its cards are, how they are built and where they help: [docs/MAP.md](docs/MAP.md).
+
+Search helps a reader who knows what to ask. The system map helps before that: which variants and components the
+documents describe, which document is the authority for what, what is known about each component, where sources
+disagree and what no source covers.
+
+```bash
+export DOCMEM_LLM_CMD="claude -p --model haiku"   # or DOCMEM_API_BASE + DOCMEM_MODEL
+docmem map build --db "$HOME/.local/share/docmem/kb"            # new and changed documents only
+docmem map show  --db "$HOME/.local/share/docmem/kb"            # the overview, one page
+docmem map show  --db "$HOME/.local/share/docmem/kb" "inlet pump"   # one component: facts, variants, sources
+docmem map add   --db "$HOME/.local/share/docmem/kb" "Relief opens at 8 bar" --about "inlet pump" --from H3
+```
+
+- **Build** reads each document once (one model call per 24,000 characters), then joins the names and looks for
+  contradictions. A claim whose numbers are not in its document is dropped, and a claim cited to the wrong line is moved
+  to the right one. `--limit N` and `--only TEXT` build it in steps.
+- **It grows by documents and by readers.** A later build reads only what changed. `map add` takes a fact, a
+  `--conflict`, a `--gap` or a correction (`--wrong ID`) from a reader, who must have read the source in the same
+  session; numbers are checked, duplicates refused, and an addition whose document changed is marked stale.
+- **The overview stays a page**: each section is capped, the detail is in the component cards.
+- The map holds claims and line numbers under `<db>/map`, no passage text, and never changes how search ranks.
+
+On a test with 35 technical files the map helped a small agent with open requests, and LLM enrichment (`--enrich`) added
+nothing measurable ([results](docs/eval/2026-12-21-librarian/RESULTS.md)). Build the map first.
+
 ### Engineering catalog and demand-driven learned index
 
 `docmem` maintains a local, zero-URI-read catalog over controlled part/spec identifiers (`id_prefixes` in `docmem.json`), demand-driven learned aliases, and engineering-native LLM entities (`DocEntity`, optionally embedded in `DocEntity_name` when `"embed_entities": true` in `docmem.json`).
@@ -828,12 +856,13 @@ docmem catalog prune --db "$HOME/.local/share/docmem/kb" --min-hits 2 --dry-run
 # Private query: opt out of automatic demand-driven learning and hit counting
 docmem ask --db "$HOME/.local/share/docmem/kb" --no-learn "sensitive query"
 
-# Re-read existing documents and upgrade to engineering-native enrich/2
+# Re-read existing documents and upgrade to engineering-native enrich/3
 docmem upgrade-enrichment --db "$HOME/.local/share/docmem/kb" --dry-run
 docmem upgrade-enrichment --db "$HOME/.local/share/docmem/kb" --limit 50
 ```
 
 - **Configurable defaults in `docmem.json`:** new KBs write `"id_prefixes"` (`ITM`, `CAB`, `CAM`, `AS`, `IT`, `SY`, `BH`, `REQ`, `ICD`, `ECU`, `PCB`, `PN`, `BOM`) and `"embed_entities": true`. Edit `docmem.json` to add or remove controlled-part prefixes or disable entity embeddings (or pass `--no-embed-entities` on `index` / `upgrade-enrichment`).
+- **What is learned:** only names, acronyms, IDs and phrases; a plain single word ("card") is not, unless pinned by hand. A learned alias inside a longer query adds at most two hits after the best search hits. A KB used with an older version may hold plain words that push better hits away: `docmem catalog prune --common` removes them.
 - **Demand-driven learning:** `docmem ask` records verified (`status == "ok"`), cited hits to `<db>/learned_index.jsonl` by default (zero Lance commits on read; pass `--no-learn` to opt out). Pending aliases are batch-flushed into Lance by `catalog flush`, `compact`, or `improve`, and every active learned term is automatically scanned in newly indexed or re-examined passages. Search hit counts are tracked in `<db>/catalog_stats.json` so rarely used terms can be pruned with `docmem catalog prune`.
 - **Batch embeddings:** set `DOCMEM_EMBED_BATCH_SIZE` (default `256`) to tune batch size for local `fastembed:*` or external `openai:*` embedding servers (such as `openai:gemma-embeddings`). `upgrade-hierarchy --batch N` batches `DocUnit` writes across documents.
 
@@ -897,6 +926,34 @@ Run the local Ollama Gemma 4 evaluation harness with:
 ```bash
 .venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
 ```
+
+### Claude Haiku as librarian, outside Claude Code (`docmem librarian`)
+
+```bash
+export ANTHROPIC_API_KEY=...   # or sign in with: ant auth login
+docmem librarian --db "$KB" --model claude-haiku-5-5 "Which RF links does unit B have, at which frequencies?"
+```
+
+A free-running agent with guard rails: the model decides what to look up and when it is done; the code starts it with the
+[system map](docs/MAP.md), runs its lookups, keeps the whole conversation, and sends an answer back once if it has a number
+that was never read. It found 94-98% of the expected facts for about one cent and one minute per question, against 61-62% for one-shot `docmem ask`
+([results, and the rules for your own harness](docs/eval/2026-12-22-haiku-harness/RESULTS.md)). `--effort high` takes about
+twice the money and time (97-100%), `--json` returns the lookups and token counts too. Without a `claude-` model it uses `DOCMEM_API_BASE`/`DOCMEM_MODEL` or `DOCMEM_LLM_CMD`.
+
+**For Haiku use the Anthropic API**, and unset `DOCMEM_API_BASE`: when it is set, it wins, also for a `claude-` model. How the harness
+works, and how to merge one of your own into it: [docs/HARNESS.md](docs/HARNESS.md).
+
+### A small local model as librarian (`docmem gather`)
+
+```bash
+docmem gather --db "$KB" "Which RF links does unit B have, at which frequencies?"
+```
+
+Code searches, opens the documents the map names as authorities, compares tables and prints the facts with file and line.
+The model only picks numbers from lists, so it cannot change a value. Local Gemma 4 E2B finds about 70% of the expected
+facts this way, against about 22% as a free agent ([results](docs/eval/2026-12-22-gather/RESULTS.md)). A stronger model
+does better as a free agent: `docmem librarian`, or [`MINI_SKILL.md`](MINI_SKILL.md) in Claude Code. Build the [system map](docs/MAP.md) first: `gather` works without
+it, but then has only search. For a llama.cpp server set `DOCMEM_API_BASE=http://127.0.0.1:8001/v1` and `DOCMEM_MODEL`.
 
 ### Batteries-included local Gemma 4 E2B default (`docmem models`)
 

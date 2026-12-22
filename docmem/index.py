@@ -446,7 +446,7 @@ async def run(lines, a):
     if enricher:
         st["enrich_seconds"] = round(st["enrich_seconds"], 1)
         st["enrich_usage"] = enricher.budget.as_dict()
-        await enricher.client.close()
+        await enricher.close() if hasattr(enricher, 'close') else await enricher.client.close()
     print(json.dumps(dict(st)))
     return dict(st)
 

@@ -44,13 +44,16 @@ USAGE = """usage: docmem <command> ...
   concepts   a document's concepts with scores, or the top levels of the concept tree
   wiki-categories  the Wikipedia category tree of the indexed articles as a SKOS file (dump read, no LLM)
   upgrade-hierarchy  add or refresh multi-level atomic unit and section/page centroid embeddings in place
-  upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/2
+  upgrade-enrichment  re-read existing documents and upgrade to engineering-native enrich/3
   catalog    fast zero-URI-read catalog lookup and demand-driven learned index management
   find       small-agent zero-URI-read search returning short handles (H1, H2, ...)
   read       read and verify one or more sections/documents by short handle (H1 H2 ...), passage ID, or URI
   outline    zero-URI-read table of contents for a document (assigns short handles H... to each section)
   trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
   note       pin or list verified facts with citations in a lightweight research session
+  map        the system map: build it from the documents, show the overview or a component's card, add to it
+  librarian  an agent that answers a request with sources (Claude Haiku or stronger, outside Claude Code)
+  gather     collect the facts for a request with sources; made for small local models, which only pick from lists
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
   next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
   models     inspect or pre-download the bundled Apache 2.0 local Gemma 4 E2B weights
@@ -78,7 +81,7 @@ _COMMAND_HINTS = {
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "outline", "trace", "note", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
+    "find", "read", "outline", "trace", "note", "map", "gather", "librarian", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "topology",
     "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
@@ -96,7 +99,17 @@ def main():
     if not args or args[0] in ("-h", "--help"):
         print(USAGE)
         return
+    lead = []  # `docmem --db KB find ...` means `docmem find --db KB ...`
+    while args and (args[0] == "--db" and len(args) > 1 or args[0].startswith("--db=")):
+        n = 2 if args[0] == "--db" else 1
+        lead, args = lead + args[:n], args[n:]
+    if not args:
+        print(USAGE)
+        return
     cmd, argv = args[0], args[1:]
+    if lead:  # a sub-action (`map show`) keeps its place before the options
+        at = 1 if cmd in ("map", "catalog", "scope") and argv and not argv[0].startswith("-") else 0
+        argv = argv[:at] + lead + argv[at:]
     db_hint = trace_log.extract_db_arg(argv)
     if trace_level > 0:
         trace_log.configure(
@@ -115,6 +128,12 @@ def main():
         from .surf import trace_main as m
     elif cmd == "note":
         from .surf import note_main as m
+    elif cmd == "map":
+        from .sysmap import main as m
+    elif cmd == "librarian":
+        from .librarian import main as m
+    elif cmd == "gather":
+        from .gather import main as m
     elif cmd == "scope":
         from .facts import scope_main as m
     elif cmd == "next-fact":

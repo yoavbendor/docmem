@@ -387,7 +387,7 @@ def _pdf_sample():
 def _structured(extractor: str):
     def render(raw: bytes, path: Path) -> str:
         from . import scan, structured
-        label = scan.file_label(path, path.name) if extractor == structured.CSV else None
+        label = scan.file_label(path, path.name) if extractor in (structured.CSV, structured.CSV_JSON) else None
         return structured.render(raw, extractor, label)
     return render
 

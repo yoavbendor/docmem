@@ -18,7 +18,8 @@ from .links import markdown_links
 EXCEL = 'excel-rows/1'
 ARXML = 'arxml-elements/1'
 BRIDGE_EXCEL = 'excel-bridge-rows/1'
-CSV = 'csv-rows/1'
+CSV = 'csv-rows/2'
+CSV_JSON = 'csv-rows/1'  # the older, verbose form; still read for KBs indexed with it
 HINTS = ('vendor', 'sensor', 'model', 'semantic', 'name', 'switch', 'port', 'link',
          'format', 'destination', 'socket', 'ip', 'vlan', 'source', 'location', 'id', 'type',
          'pbc', 'vid', 'ethernet', 'can', 'avkit')
@@ -119,8 +120,10 @@ def bridge_excel_markdown(raw):
     return '\n'.join(parts)
 
 
-def csv_markdown(raw, label=None):
-    """One JSON line per CSV row, each cell named by the first row's header (a CSV has no other header). The
+def csv_markdown(raw, label=None, as_json=False):
+    """One line per CSV row, each cell named by the first row's header (a CSV has no other header):
+    ``Row 3: name=pump_1; rating=24 V``. ``as_json`` gives csv-rows/1, one JSON object per row, which
+    is about ten times as long as the row it holds. The
     heading names the file (``Rows of variant_a/parts.csv``): same-named CSVs of sibling variants must not share a
     section path."""
     text = raw.decode('utf-8-sig', 'replace')
@@ -140,7 +143,11 @@ def csv_markdown(raw, label=None):
             if i < len(names) and names[i].strip():
                 cell['header'] = names[i]
             cells.append(cell)
-        if cells:
+        if cells and not as_json:
+            parts.append(f'Row {number}: ' + '; '.join(
+                f"{' '.join(c.get('header', 'column ' + str(c['column'])).split())}={' '.join(c['value'].split())}"
+                for c in cells) + '\n')
+        elif cells:
             parts.append(json.dumps({'row': number, 'cells': cells}, ensure_ascii=False) + '\n')
     return '\n'.join(parts)
 
@@ -179,8 +186,8 @@ def render(raw, extractor, label=None):
         return bridge_excel_markdown(raw)
     if extractor == ARXML:
         return arxml_markdown(raw)
-    if extractor == CSV:
-        return csv_markdown(raw, label)
+    if extractor in (CSV, CSV_JSON):
+        return csv_markdown(raw, label, as_json=extractor == CSV_JSON)
     raise ValueError('unknown structured extractor')
 
 
@@ -203,7 +210,7 @@ def read_local(uri, doc_sha256, extractor):
         return None, 'missing'
     if doc_sha256 and hashlib.sha256(raw).hexdigest() != doc_sha256:
         return None, 'changed'
-    label = scan.file_label(store.uri_path(uri), store.uri_path(uri).name) if extractor == CSV else None
+    label = scan.file_label(store.uri_path(uri), store.uri_path(uri).name) if extractor in (CSV, CSV_JSON) else None
     return render(raw, extractor, label).encode('utf-8'), 'ok'
 
 
@@ -211,7 +218,7 @@ def records(path):
     path = Path(path).resolve()
     raw = path.read_bytes()
     extractor = extractor_for(path)
-    md = render(raw, extractor, scan.file_label(path, path.name) if extractor == CSV else None)
+    md = render(raw, extractor, scan.file_label(path, path.name) if extractor in (CSV, CSV_JSON) else None)
     b = md.encode('utf-8')
     doc = {'uri': path.as_uri(), 'title': scan.file_label(path, path.name), 'sha256': hashlib.sha256(raw).hexdigest(),
            'size': len(raw), 'mtime': path.stat().st_mtime, 'format': path.suffix.lower(),

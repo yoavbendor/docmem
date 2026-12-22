@@ -18,12 +18,14 @@ import argparse
 import asyncio
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 from filelock import FileLock
 
-from . import catalog, identifiers, sources, store
+from . import catalog, identifiers, sources, store, sysmap
 
 DEFAULT_SESSION = "default"
 _HANDLE_RE = re.compile(r"^H(\d+)$", re.IGNORECASE)
@@ -95,6 +97,83 @@ def _read_key(item: dict) -> str:
     return f"{item.get('uri', '')}#{item.get('section_offset', item.get('offset', 0))}"
 
 
+MAX_HITS_PER_DOC = 3
+_URL_RE = re.compile(r"https?://[^\s)\]>\"']{60,}")
+
+
+def shorten_urls(text: str) -> str:
+    """``text`` with every long URL cut to its host: page exports carry image and redirect URLs that
+    are hundreds of characters long and say nothing about the subject."""
+    return _URL_RE.sub(lambda m: "/".join(m.group(0).split("/")[:3]) + "/…", text)
+
+
+def doc_label(uri: str, path: str = "") -> str:
+    """What names a document in a listing: the last two path parts of a file (the folder often names the
+    variant: ``unit_b/cards.csv``), else its title."""
+    if uri.startswith("file://"):
+        return "/".join(unquote(uri).rstrip("/").split("/")[-2:])
+    return path.split(" › ")[0] if path else unquote(uri).rsplit("/", 1)[-1]
+
+
+def _same_view(a: dict, b: dict) -> bool:
+    """Whether reading ``a`` also shows ``b``: the same section, short or with the two passages close."""
+    if a.get("uri") != b.get("uri") or a.get("path") != b.get("path"):
+        return False
+    if a.get("section_offset") != b.get("section_offset"):
+        return False
+    near = abs(int(a.get("offset") or 0) - int(b.get("offset") or 0)) <= 3000
+    return near or 0 < int(a.get("section_length") or 0) <= 6000
+
+
+def _fold(hits: list[dict], limit: int, reserve: list[dict] = ()) -> list[dict]:
+    """The first ``limit`` hits that show something new: one per section view (the others' lines go to
+    ``also_lines``) and at most `MAX_HITS_PER_DOC` per document while other documents have hits.
+    ``reserve`` hits take the last places."""
+    out: list[dict] = []
+    spare: list[dict] = []
+    per_doc: dict[str, int] = {}
+    reserve = [r for r in reserve if all(str(r["id"]) != str(h["id"]) for h in hits[: limit])]
+    room = max(1, limit - len(reserve))
+    for h in hits:
+        twin = next((o for o in out + spare if str(o["id"]) == str(h["id"]) or _same_view(o, h)), None)
+        if twin is not None:
+            if str(twin["id"]) != str(h["id"]):
+                twin.setdefault("also_lines", []).append(int(h.get("line") or 0))
+            continue
+        uri = str(h.get("uri") or "")
+        if per_doc.get(uri, 0) >= MAX_HITS_PER_DOC and h.get("match_source") != "controlled_id":
+            spare.append(dict(h))
+            continue
+        per_doc[uri] = per_doc.get(uri, 0) + 1
+        out.append(dict(h))
+    return (out + spare)[:room] + list(reserve)
+
+
+def _snippet(hit: dict, query: str, width: int = 170) -> str:
+    """The line of a hit's passage that shares most words with ``query``, for a document on this disk
+    only (a search never fetches a remote source). Empty when the file is gone or has changed."""
+    uri = str(hit.get("uri") or "")
+    if not uri.startswith("file://"):
+        return ""
+    try:
+        text, status = sources.read_span(
+            uri, int(hit.get("offset") or 0), int(hit.get("length") or 0), hit.get("sha256") or None,
+            extractor=hit.get("extractor") or None, doc_sha256=hit.get("doc_sha256") or None,
+            title=str(hit.get("path") or "").split(" › ")[0])
+    except (OSError, ValueError):
+        return ""
+    if status != "ok":
+        return ""
+    words = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 2}
+    best, best_score = "", -1
+    for line in shorten_urls(text).splitlines():
+        line = re.sub(r"\s+", " ", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", line)).strip(" #|-*")
+        score = sum(1 for w in words if w in line.lower())
+        if line and score > best_score:
+            best, best_score = line, score
+    return best[: width - 1] + "…" if len(best) > width else best
+
+
 def _short_doc(uri: str, path: str) -> str:
     if path:
         return path.split(" › ")[0]
@@ -113,10 +192,12 @@ async def find(
     no_learn: bool = False,
     no_ontology: bool = False,
     scope: str | None = None,
+    snippets: bool = False,
 ) -> dict:
     """Zero-URI-read local search combining catalog (IDs, learned aliases, entities) +
     hybrid vector/BM25/hierarchy retrieval + (when loaded) SKOS ontology pivot.
-    Assigns short handles ``H1``, ``H2``, ..."""
+    Assigns short handles ``H1``, ``H2``, ... With ``snippets``, each hit in a file on this disk also
+    carries its best matching line; remote sources are still never read."""
     from . import ask, facts, ontology, trace_log
 
     q = str(query or "").strip()
@@ -124,7 +205,7 @@ async def find(
         return {"query": q, "session": session, "hits": [], "concepts": []}
 
     allowed_uris = facts.load_scope_uris(kb.root, scope) if scope else None
-    fetch_k = limit * 4 if allowed_uris is not None else limit
+    fetch_k = limit * 4  # more than shown: hits in one section are folded into one line below
 
     # 1. Fast local catalog lookup (controlled IDs, learned aliases, engineering entities)
     cat = await catalog.lookup(kb, q, limit=fetch_k, record_hit=not no_learn)
@@ -199,53 +280,35 @@ async def find(
             )
             pivot_hits = []
 
-    # Merge deduplicated candidates: exact catalog matches first (tie-broken by hybrid/vector rank
-    # so the most relevant section for the query lands at H1), then remaining hybrid/semantic hits,
-    # then ontology-pivoted cross-doc hits.
+    # Merge. Lead with what names the subject outright: controlled IDs in the query, and a query that *is* a
+    # learned alias or an entity's name. An alias or entity that only occurs somewhere in the query is a
+    # hint: it may add up to two hits after the best search hits, never push them down the list.
+    tag = "hybrid" if use_kw else ("hierarchy" if use_hier else "vector")
     ret_rank = {str(rh["id"]): idx for idx, rh in enumerate(ret_hits)}
-    ordered_cat = sorted(
+    cat_hits = sorted(
         cat["hits"],
         key=lambda ch: (-float(ch.get("score") or 0.0), ret_rank.get(str(ch["id"]), 10_000)),
     )
+    q_norm = catalog.norm_term(q)
+    ids = [ch for ch in cat_hits if ch["match_source"] == "controlled_id"]
+    named = [ch for ch in cat_hits if ch["match_source"] != "controlled_id"
+             and catalog.norm_term(ch.get("matched_term") or "") == q_norm]
+    lead_ids = {id(ch) for ch in ids + named}
+    hints = [ch for ch in cat_hits if id(ch) not in lead_ids and str(ch["id"]) not in ret_rank]
 
-    merged: list[dict] = []
-    seen_ids: set[str] = set()
+    def cat_tag(ch):
+        return {**ch, "source_tag": ch["match_source"] + (f":{ch['matched_term']}" if ch.get("matched_term") else "")}
 
-    for ch in ordered_cat:
-        pid = str(ch["id"])
-        if pid in seen_ids:
-            continue
-        seen_ids.add(pid)
-        via = ch["match_source"]
-        if ch.get("matched_term"):
-            via += f":{ch['matched_term']}"
-        merged.append({**ch, "source_tag": via})
-
-    # Reserve up to 2 slots for ontology-pivoted cross-doc hits when available
-    pivot_dedup = [ph for ph in pivot_hits if str(ph["id"]) not in seen_ids][:2]
-    ret_cap = max(0, limit - len(merged) - len(pivot_dedup))
-    added_ret = 0
-    for rh in ret_hits:
-        pid = str(rh["id"])
-        if pid in seen_ids:
-            continue
-        if added_ret >= ret_cap and pivot_dedup:
-            break
-        seen_ids.add(pid)
-        tag = "hybrid" if use_kw else ("hierarchy" if use_hier else "vector")
-        merged.append({**rh, "source_tag": tag})
-        added_ret += 1
-
-    for ph in pivot_dedup:
-        pid = str(ph["id"])
-        if pid in seen_ids:
-            continue
-        seen_ids.add(pid)
+    ret_tagged = [{**rh, "source_tag": tag} for rh in ret_hits]
+    pivot_tagged = []
+    for ph in pivot_hits:
         via_list = ph.get("via") or []
         label = via_list[0].removeprefix("pivot: ") if via_list else (matched_concepts[0] if matched_concepts else "ontology")
-        merged.append({**ph, "source_tag": f"concept:{label}"})
-
-    merged = merged[:limit]
+        pivot_tagged.append({**ph, "source_tag": f"concept:{label}"})
+    lead = [cat_tag(ch) for ch in ids + named[: limit if not ret_tagged else limit // 2]]
+    hinted = [cat_tag(ch) for ch in hints[: limit if not ret_tagged else 2]]
+    top = max(1, limit // 2)
+    merged = _fold(lead + ret_tagged[:top] + hinted + ret_tagged[top:], limit, reserve=_fold(pivot_tagged, 2))
 
     # Attach short summaries and ontology concept breadcrumbs for matched sections/docs (zero URI reads)
     summaries_by_sec: dict[str, str] = {}
@@ -281,6 +344,7 @@ async def find(
                 if crumbs:
                     m["concepts"] = [c["breadcrumb"] for c in crumbs]
 
+    roles = sysmap.document_notes(kb.root)
     with _session_lock(kb.root, session):
         sess = load_session(kb.root, session)
         sess["last_query"] = q
@@ -306,7 +370,10 @@ async def find(
                 "id": str(m["id"]),
                 "source_tag": m.get("source_tag", ""),
                 "uri": m.get("uri", ""),
-                "doc": _short_doc(m.get("uri", ""), m.get("path", "")),
+                "doc": doc_label(m.get("uri", ""), m.get("path", "")),
+                "role": roles.get(m.get("uri", ""), ""),
+                "snippet": _snippet(m, q) if snippets else "",
+                "also_lines": sorted(set(m.get("also_lines") or []))[:6],
                 "path": m.get("path", ""),
                 "line": int(m.get("line") or 0),
                 "already_read": _read_key(m) in read_set,
@@ -337,6 +404,13 @@ def format_find(res: dict, db: Path) -> str:
     for h in hits:
         flag = " (already read)" if h["already_read"] else ""
         lines.append(f"  {h['handle']:<4} [{h['source_tag']}]  {h['path'] or h['doc']} (line {h['line']}){flag}")
+        info = [f"in {h['doc']}" + (f": {h['role']}" if h.get("role") else "")] if h["doc"] != h["path"] or h.get("role") else []
+        if h.get("also_lines"):
+            info.append(f"also lines {', '.join(map(str, h['also_lines']))}")
+        if info:
+            lines.append("       " + "; ".join(info))
+        if h.get("snippet"):
+            lines.append(f"       > {h['snippet']}")
         if h.get("concepts"):
             lines.append("       concepts: " + " | ".join(h["concepts"]))
         hint = h.get("summary") or h.get("description")
@@ -401,6 +475,22 @@ async def _resolve_target(kb, target: str, session: str) -> tuple[str, dict | No
             "extractor": p.get("extractor", ""),
             "doc_sha256": p.get("doc_sha256", ""),
         }
+    # As the system map names sources: `unit_b/cards.csv:5` is the passage that holds that line,
+    # `unit_b/cards.csv` (or a title) the whole document
+    m = re.match(r"^(.+?)(?::(\d+))?$", t)
+    if m:
+        uris = [str(r["name"]) for r in kb._rows(kb._nodes, "type = 'DocFile'")]
+        tail = m.group(1).lstrip("/")
+        found = [u for u in uris if u == m.group(1) or unquote(u).endswith("/" + tail)]
+        if len(found) != 1:
+            titles = [store.node_props(n) for n in await store.nodes_of(kb, "DocFile", uris)] if not found else []
+            found = [n["name"] for n in titles if n.get("title") == m.group(1)]
+        if len(found) == 1:
+            ps = sorted(await store.nodes_of(kb, "DocPassage", found), key=lambda x: int(x.get("line") or 0))
+            at = [p for p in ps if int(p.get("line") or 0) <= int(m.group(2) or 0)] or ps[:1]
+            if at:
+                label, item = await _resolve_target(kb, str(at[-1]["id"]), session)
+                return label, item and {**item, "whole": m.group(2) is None}
     return t, None
 
 
@@ -442,11 +532,12 @@ async def read_target(
     *,
     session: str = DEFAULT_SESSION,
     full: bool = False,
+    raw: bool = False,
     max_bytes: int = 6000,
     no_learn: bool = False,
 ) -> dict:
     """Read and verify the enclosing section (or full document with ``full=True``) for a handle,
-    passage ID, or URI. Marks the source as read in the session and records verified hits."""
+    passage ID, or URI; a document's name as the map gives it means the whole document. Marks the source as read in the session and records verified hits."""
     label, item = await _resolve_target(kb, target, session)
     if item is None:
         return {"error": f"Unknown handle/URI/passage_id: {target!r}", "target": target}
@@ -455,7 +546,7 @@ async def read_target(
     uri = item["uri"]
     title = _short_doc(uri, item.get("path", ""))
 
-    if full:
+    if full or item.get("whole"):
         passages = sorted(await store.nodes_of(kb, "DocPassage", [uri]), key=lambda x: x.get("offset", 0))
         chunks = []
         status = "ok"
@@ -480,7 +571,9 @@ async def read_target(
             total += len(txt.encode("utf-8"))
         text = "\n\n".join(chunks)
     else:
-        off, ln, cut_before, cut_after = _section_window(item, max_bytes)
+        # URLs are shortened in what is shown, so a section full of them can be read from a wider window
+        wide = _section_window(item, max_bytes * 2)
+        off, ln, cut_before, cut_after = wide if not raw else _section_window(item, max_bytes)
         whole_passage = int(item.get("section_length") or 0) <= 0 and not cut_after
         sha = (item.get("sha256") or None) if whole_passage else None
         text, status = sources.read_span(
@@ -492,6 +585,10 @@ async def read_target(
             doc_sha256=item.get("doc_sha256") or None,
             title=title,
         )
+        if status == "ok" and not raw and len(shorten_urls(text).encode("utf-8")) > max_bytes:
+            # few URLs to shorten: the plain window (cut from the verified text just read)
+            o2, l2, cut_before, cut_after = _section_window(item, max_bytes)
+            text = text.encode("utf-8")[o2 - off : o2 - off + l2].decode("utf-8", "ignore")
         if status == "ok":
             text = _mark_cuts(text, cut_before, cut_after)
 
@@ -529,7 +626,7 @@ async def read_target(
         "uri": uri,
         "path": item.get("path", ""),
         "line": int(item.get("line") or 0),
-        "text": text or "",
+        "text": (text or "") if raw else shorten_urls(text or ""),
         "session": session,
         "related": related,
     }
@@ -839,18 +936,27 @@ def format_notes(res: dict) -> str:
 # ---------------------------------------------------------------- CLI entry points
 
 
+def add_db_argument(ap: argparse.ArgumentParser) -> None:
+    """``--db``, or the DOCMEM_DB environment variable: an agent then writes no path and no ``$KB``
+    (which some agent sandboxes refuse to run)."""
+    env = os.environ.get("DOCMEM_DB")
+    ap.add_argument("--db", type=Path, default=Path(env) if env else None, required=not env,
+                    help="the knowledge base folder (default: $DOCMEM_DB)")
+
+
 def find_main(argv=None) -> None:
     ap = argparse.ArgumentParser(
         prog="docmem find",
         description="Fast zero-URI-read search returning compact handles (H1, H2, ...) for small agents.",
     )
-    ap.add_argument("--db", type=Path, required=True)
+    add_db_argument(ap)
     ap.add_argument("query")
     ap.add_argument("-k", "--limit", type=int, default=8)
     ap.add_argument("--session", default=DEFAULT_SESSION, help="session name for short handles and read tracking")
     ap.add_argument("--scope", default=None, help="limit results to documents in a named scope (`docmem scope save`)")
     ap.add_argument("--no-learn", action="store_true", help="do not increment learned-index hit counters")
     ap.add_argument("--no-ontology", action="store_true", help="disable SKOS ontology concept pivot and breadcrumbs")
+    ap.add_argument("--no-snippets", action="store_true", help="do not show a line of each hit in a local file")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of compact text")
     a = ap.parse_args(argv)
     store.configure(a.db)
@@ -863,6 +969,7 @@ def find_main(argv=None) -> None:
             no_learn=a.no_learn,
             no_ontology=a.no_ontology,
             scope=a.scope,
+            snippets=not a.no_snippets,
         )
     )
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else format_find(res, a.db))
@@ -873,11 +980,12 @@ def read_main(argv=None) -> None:
         prog="docmem read",
         description="Read and verify one or more sections (or full documents) by short handle (H1 H2 ...), passage ID, or URI.",
     )
-    ap.add_argument("--db", type=Path, required=True)
+    add_db_argument(ap)
     ap.add_argument("targets", nargs="+", help="one or more short handles (H1 H2 ...), passage IDs, or document URIs")
     ap.add_argument("--session", default=DEFAULT_SESSION)
     ap.add_argument("--full", action="store_true", help="read the whole document instead of just the section")
     ap.add_argument("--max-bytes", type=int, default=6000)
+    ap.add_argument("--raw", action="store_true", help="show long URLs in full instead of shortened to their host")
     ap.add_argument("--no-learn", action="store_true", help="do not record verified hits into the learned index")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -892,6 +1000,7 @@ def read_main(argv=None) -> None:
                 t,
                 session=a.session,
                 full=a.full,
+                raw=a.raw,
                 max_bytes=a.max_bytes,
                 no_learn=a.no_learn,
             )
@@ -1002,7 +1111,7 @@ def outline_main(argv=None) -> None:
         prog="docmem outline",
         description="Zero-URI-read table of contents for a document (assigns short handles H... to each section).",
     )
-    ap.add_argument("--db", type=Path, required=True)
+    add_db_argument(ap)
     ap.add_argument("target", help="short handle (H1), passage ID, or document URI")
     ap.add_argument("--session", default=DEFAULT_SESSION)
     ap.add_argument("--json", action="store_true")
@@ -1017,7 +1126,7 @@ def trace_main(argv=None) -> None:
         prog="docmem trace",
         description="Zero-URI-read graph trace (links, concepts, references, entities) from a handle, ID, or URI.",
     )
-    ap.add_argument("--db", type=Path, required=True)
+    add_db_argument(ap)
     ap.add_argument("target", help="short handle (H1, H2, ...), controlled ID (ITM-1042), or URI")
     ap.add_argument("-k", "--limit", type=int, default=12)
     ap.add_argument("--session", default=DEFAULT_SESSION)
@@ -1034,7 +1143,7 @@ def note_main(argv=None) -> None:
         prog="docmem note",
         description="Pin or list verified facts with citations in a lightweight research session scratchpad.",
     )
-    ap.add_argument("--db", type=Path, required=True)
+    add_db_argument(ap)
     ap.add_argument("fact", nargs="?", default=None, help="verified fact to pin (omit to list notes)")
     ap.add_argument("--from", dest="from_handle", default=None, help="source handle (e.g. H1) for citation")
     ap.add_argument("--session", default=DEFAULT_SESSION)

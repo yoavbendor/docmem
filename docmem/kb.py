@@ -49,6 +49,8 @@ _EDGE_SCHEMA = pa.schema(
     ]
 )
 
+_LOCAL_BATCH = 32  # texts the local model runs at a time
+
 
 def _default_embed_batch_size() -> int:
     raw = os.environ.get("DOCMEM_EMBED_BATCH_SIZE")
@@ -177,9 +179,11 @@ class Embedder:
             ]
         long = self._overflows(batch)
         out = [None] * len(batch)
-        short = [i for i in range(len(batch)) if not long[i]]
+        # the model pads each batch to its longest text: texts of like length in small batches give the
+        # same vectors in under half the time
+        short = sorted((i for i in range(len(batch)) if not long[i]), key=lambda i: len(batch[i]))
         if short:
-            vecs = self._fast.embed([batch[i] for i in short], batch_size=len(short))
+            vecs = self._fast.embed([batch[i] for i in short], batch_size=min(len(short), _LOCAL_BATCH))
             for i, v in zip(short, vecs):
                 out[i] = np.asarray(v, dtype=np.float32)
         for i in range(len(batch)):
