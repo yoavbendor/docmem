@@ -473,7 +473,11 @@ def _absorb(entries: list[dict]) -> list[dict]:
 def _join_names(chat, db, old: dict) -> dict:
     """One call per `JOIN_NAMES` component names; each sees the names already decided."""
     recs, seen = records(db), _names(db)
-    names = [n for n in seen if seen[n]["kinds"] != {"signal"}]
+    names, spelled = [], set()
+    for n in sorted(seen, key=lambda n: -len(seen[n]["docs"])):  # one spelling of each name is enough
+        if seen[n]["kinds"] != {"signal"} and _key(n) not in spelled:
+            spelled.add(_key(n))
+            names.append(n)
     if len(names) > JOIN_NAMES:
         names = _to_join(names, seen)
     names[:JOIN_NAMES] = sorted(names[:JOIN_NAMES], key=lambda n: (_key(n), n))  # the main names decide first
