@@ -43,5 +43,6 @@ answer, graded by a second model. The questions are in [`../2026-12-22-gather`](
 - One run per question and harness, so differences of a few points are noise. The gap from one shot to a loop is not.
 - `docmem librarian` was tuned while looking at OreSat answers. Apollo was not looked at while it was written.
 - **It was measured over its text route** (`DOCMEM_LLM_CMD`, one plain Haiku call per turn, without tools of its own). The direct Anthropic
-  route has the same rules, lookups and checks and is tested against a stand-in server, but not yet with the live model.
+  route has the same rules, lookups and checks and is tested against a stand-in server, but not with the live model: the key we had for it
+  was refused (401).
 - The text route takes 2.5 to 4.5 minutes per question, because every turn starts a new program and sends everything again.

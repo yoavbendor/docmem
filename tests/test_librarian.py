@@ -85,6 +85,10 @@ def api():
         def do_POST(self):
             state["bodies"].append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
             content, stop = state["replies"].pop(0)
+            if stop == 401:
+                self.send_response(401)
+                self.end_headers()
+                return
             out = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "content": content,
                               "stop_reason": stop, "stop_sequence": None,
                               "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7}}).encode()
@@ -133,6 +137,12 @@ def test_a_refusal_is_reported(rig, api):  # noqa: F811
     api["replies"] = [([], "refusal")]
     res = _run(librarian.answer(rig[2], librarian.Claude("claude-haiku-5-5", client=api["client"]), "x"))
     assert not res["answer"] and "declined" in librarian.render(res)
+
+
+def test_a_rejected_key_gives_a_message(rig, api):  # noqa: F811
+    api["replies"] = [([], 401)]
+    with pytest.raises(SystemExit, match="refused the key"):
+        _run(librarian.answer(rig[2], librarian.Claude("claude-haiku-5-5", client=api["client"]), "x"))
 
 
 def test_ask_prints_the_models_answer(rig, monkeypatch, capsys, tmp_path):  # noqa: F811

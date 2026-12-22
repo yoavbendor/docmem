@@ -169,10 +169,19 @@ class Claude:
 
     def turn(self, answer_now: bool = False) -> tuple[str, list[tuple[str, str, dict]], str]:
         """(text, calls as (id, tool, arguments), why it stopped)."""
-        r = self.client.messages.create(
-            model=self.model, max_tokens=MAX_TOKENS, system=RULES, tools=TOOLS, messages=self.messages,
-            tool_choice={"type": "none" if answer_now else "auto"},
-            output_config={"effort": self.effort}, cache_control={"type": "ephemeral"})
+        import anthropic
+
+        try:
+            r = self.client.messages.create(
+                model=self.model, max_tokens=MAX_TOKENS, system=RULES, tools=TOOLS, messages=self.messages,
+                tool_choice={"type": "none" if answer_now else "auto"},
+                output_config={"effort": self.effort}, cache_control={"type": "ephemeral"})
+        except anthropic.AuthenticationError as e:
+            raise SystemExit(f"docmem librarian: the Anthropic API refused the key or sign-in: {e.message}") from None
+        except anthropic.APIStatusError as e:
+            raise SystemExit(f"docmem librarian: the Anthropic API answered {e.status_code}: {e.message}") from None
+        except anthropic.APIConnectionError as e:
+            raise SystemExit(f"docmem librarian: no connection to the Anthropic API: {e}") from None
         self.usage["turns"] += 1
         for k in self.usage.keys() - {"turns"}:
             self.usage[k] += getattr(r.usage, k, None) or 0
