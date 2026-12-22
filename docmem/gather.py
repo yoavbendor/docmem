@@ -29,7 +29,9 @@ MAX_PASSAGES = 10
 DOCUMENT_LINES = 240  # of a document opened as an authority
 NEAREST = 160  # lines the model sees, nearest to the request first chosen by the index's embedding model
 SHORT_TABLE = 45  # rows up to which a table opened as an authority is offered whole
-FINAL = 45  # facts above which the last selection is made a second time
+FINAL = 60  # picked lines above which they are selected once more, against each other
+COMPARING = re.compile(r"\b(differ\w*|compar\w*|versus|vs|between|changed?|changes|unlike|(does|do|did|has|have) not|"
+                       r"doesn't|don't|instead|in common|same|both|than)\b", re.I)
 
 
 class Picker:
@@ -122,6 +124,23 @@ async def _nearest(kb, queries: list[str], items: list[dict], n: int) -> list[di
     return [x for i, x in enumerate(items) if i in taken]
 
 
+def _merged(items: list[dict]) -> list[dict]:
+    """The same statement in several documents (a shared row of each version's table) is one line with all places."""
+    by: dict[str, dict] = {}
+    for x in items:
+        text = re.sub(r"^Row \d+: ", "", x["text"])
+        if text in by:
+            if x["source"] not in by[text]["source"].split(", "):
+                by[text]["source"] += f", {x['source']}"
+        else:
+            by[text] = {"text": text, "source": x["source"]}
+    return list(by.values())
+
+
+def _documents(source: str) -> str:
+    return ", ".join(dict.fromkeys(re.sub(r":\d+$", "", s) for s in source.split(", ")))
+
+
 def table(lines: list[dict]) -> dict[str, dict[str, str]]:
     """The rows of a structured table (`Row 5: name=x; mass=3`) by their first column."""
     out = {}
@@ -208,7 +227,11 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
         else:
             offered += ls
     log(f"documents: {', '.join(opened) or 'none'}")
-    compared = [x for i, a in enumerate(opened) for b in opened[i + 1:] for x in compare(a, tables[a], b, tables[b])]
+    # a comparison is asked for by its words, or by naming two versions
+    asked = f" {sysmap._key(request)} "
+    versions = {v["name"] for v in data.get("variants", []) if any(f" {sysmap._key(x)} " in asked for x in [v["name"], *v.get("aliases", [])])}
+    compared = [] if len(versions) < 2 and not COMPARING.search(request) else [
+        x for i, a in enumerate(opened) for b in opened[i + 1:] for x in compare(a, tables[a], b, tables[b])]
 
     # searches
     searches = [request, *ask.searches()]
@@ -232,23 +255,20 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
     def select(items: list[dict], task: str, most: int, size: int) -> list[dict]:
         out = []
         for part in _chunks(items, size):
-            title = "Lines from " + ", ".join(dict.fromkeys(x["source"].rsplit(":", 1)[0] for x in part))[:300] + ":"
+            title = "Lines from " + ", ".join(dict.fromkeys(_documents(x["source"]) for x in part))[:300] + ":"
             out += [part[i] for i in ask.pick(title, [x["text"] for x in part], task, most)]
         return out
 
-    offered = list({(x["text"], x["source"]): x for x in offered}.values())
     total = len(offered) + len(whole)
-    offered = whole + await _nearest(kb, searches, offered, NEAREST)
+    offered = _merged(whole + await _nearest(kb, searches, offered, NEAREST))
     log(f"{total} lines found, the nearest {len(offered)} to select from")
     kept = select(offered, "Pick the numbers of all lines that state something the request asks for, also lines that disagree "
                   "with each other. None if no line does.", 25, CHUNK_LINES)
     first = len(kept)
     for _ in range(2):
-        if len(kept) > 12:
+        if len(kept) > FINAL:
             kept = select(kept, "Pick the numbers of the facts that directly answer the request or a part of it. Leave out facts "
                           "that only mention its words. None if none does.", 15, 30)
-        if len(kept) <= FINAL:
-            break
     ids = {x["text"] for x in kept}
     conflicts = [x for n in chosen for x in _card(kb.root, n) if x["source"].startswith("map card") and x["text"] in ids]
     return {"request": request, "facts": [x for x in kept if x not in conflicts], "compared": compared, "conflicts": conflicts,
@@ -262,7 +282,7 @@ def render(res: dict) -> str:
         out += ["## Compared"] + [f"- {x['text']}" for x in res["compared"]] + [f"Source: {res['compared'][0]['source']}", ""]
     by: dict[str, list[dict]] = {}
     for x in res["facts"]:
-        by.setdefault(x["source"].rsplit(":", 1)[0], []).append(x)
+        by.setdefault(_documents(x["source"]), []).append(x)
     for doc, xs in by.items():
         out += [f"## {doc}"] + [f"- {x['text']} `{x['source']}`" for x in xs] + [""]
     if res["conflicts"]:

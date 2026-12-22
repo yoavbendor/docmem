@@ -92,3 +92,19 @@ def test_the_nearest_lines_are_kept_in_order_and_every_source_keeps_some(rig):  
     got = _run(gather._nearest(kb, ["rotor speed"], items, 20))
     assert len(got) == 20 and got == [x for x in items if x in got]
     assert {x["source"].split(":")[0] for x in got} == {"doc0", "doc1", "doc2", "doc3"}
+
+
+def test_a_row_shared_by_several_tables_is_one_line():
+    got = gather._merged([{"text": "Row 3: name=pump; cpu=m0", "source": "unit_a/cards.csv:3"},
+                          {"text": "Row 7: name=pump; cpu=m0", "source": "unit_b/cards.csv:7"},
+                          {"text": "Row 8: name=fan", "source": "unit_b/cards.csv:8"}])
+    assert got == [{"text": "name=pump; cpu=m0", "source": "unit_a/cards.csv:3, unit_b/cards.csv:7"},
+                   {"text": "name=fan", "source": "unit_b/cards.csv:8"}]
+    assert gather._documents(got[0]["source"]) == "unit_a/cards.csv, unit_b/cards.csv"
+
+
+@pytest.mark.parametrize("request_,yes", [
+    ("What are the differences between unit A and unit B?", True), ("Which cards does unit B have that unit A does not have?", True),
+    ("List all pumps with their addresses.", False), ("How is the valve block connected?", False)])
+def test_a_comparison_is_recognised_by_its_words(request_, yes):
+    assert bool(gather.COMPARING.search(request_)) is yes
