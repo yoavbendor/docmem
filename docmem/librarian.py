@@ -94,17 +94,24 @@ class Library:
         self.seen: list[str] = []
         self.done: dict[str, int] = {}
         self.calls: list[dict] = []
+        self._query_begun = False
 
     def _keep(self, text: str) -> str:
         self.seen.append(text)
         return text
 
     async def overview(self) -> str:
+        from . import sources
+
+        sources.begin_query()
+        self._query_begun = True
         self.stale = await sysmap.stale_ids(self.kb)
         return self._keep(sysmap.render(self.kb.root, self.stale))
 
     async def run(self, name: str, args) -> tuple[str, bool]:
         """(result, is_error). A wrong call is told what is wrong, never raised."""
+        from . import sources
+
         self.calls.append({"tool": name, "args": args})
         problem = _problem(name, args)
         if problem:
@@ -116,7 +123,7 @@ class Library:
         self.done[key] = 1
         try:
             text = await getattr(self, "_" + name)(**args)
-        except (ValueError, OSError, KeyError) as e:
+        except (ValueError, OSError, KeyError, sources.SourceUnavailable) as e:
             return f"{name} failed: {e}", True
         if len(text) > RESULT_CHARS:  # say that it was cut, or the model takes the part for the whole
             text = text[:RESULT_CHARS] + "\n[cut here; ask for less at a time, or use `words` or `page`]"
@@ -132,6 +139,11 @@ class Library:
                                              self.kb.root) for q in queries])
 
     async def _read(self, targets) -> str:
+        from . import sources
+
+        if not self._query_begun:
+            sources.begin_query()
+            self._query_begun = True
         return "\n\n".join([surf.format_read(await surf.read_target(self.kb, t, session=self.session, max_bytes=READ_BYTES,
                                                                     no_learn=True), self.kb.root) for t in targets])
 
@@ -172,10 +184,26 @@ class Claude:
         if client is None:
             import anthropic
             import cognee_egress
+            from . import llm
 
             base = os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
             cognee_egress.check_url(base.rstrip("/") + "/v1/messages", role="llm", method="POST")
-            client = anthropic.Anthropic(max_retries=5)
+            tls = llm.ca_context()
+            client_kw: dict = {"max_retries": 5}
+            if tls is not None:
+                client_kw["http_client"] = anthropic.DefaultHttpxClient(verify=tls)
+            try:
+                client = anthropic.Anthropic(**client_kw)
+            except anthropic.AuthenticationError as e:
+                raise SystemExit(f"docmem librarian: the Anthropic API refused the key or sign-in: {e.message}") from None
+            except anthropic.CredentialsError as e:
+                raise SystemExit(f"docmem librarian: the Anthropic API refused the key or sign-in: {e}") from None
+            except anthropic.APIStatusError as e:
+                raise SystemExit(f"docmem librarian: the Anthropic API answered {e.status_code}: {e.message}") from None
+            except anthropic.APIConnectionError as e:
+                raise SystemExit(f"docmem librarian: no connection to the Anthropic API: {e}") from None
+            except anthropic.AnthropicError as e:
+                raise SystemExit(f"docmem librarian: the Anthropic API failed: {e}") from None
         self.client, self.model, self.effort = client, model, effort
         self.messages: list[dict] = []
         self.usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
@@ -203,6 +231,8 @@ class Claude:
                 output_config={"effort": self.effort}, cache_control={"type": "ephemeral"})
         except anthropic.AuthenticationError as e:
             raise SystemExit(f"docmem librarian: the Anthropic API refused the key or sign-in: {e.message}") from None
+        except anthropic.CredentialsError as e:
+            raise SystemExit(f"docmem librarian: the Anthropic API refused the key or sign-in: {e}") from None
         except anthropic.APIStatusError as e:
             raise SystemExit(f"docmem librarian: the Anthropic API answered {e.status_code}: {e.message}") from None
         except anthropic.APIConnectionError as e:
@@ -246,18 +276,33 @@ class Text:
         from .llm import parse_json
 
         ask = "Reply now with ANSWER: and the full answer." if answer_now else "Your next reply: JSON with calls, or ANSWER:"
-        text = self.chat.complete(self.system, "\n\n".join([*self.log, f"### {ask}"]), MAX_TOKENS, reasoning_effort=self.effort)
+        try:
+            text = self.chat.complete(self.system, "\n\n".join([*self.log, f"### {ask}"]), MAX_TOKENS, reasoning_effort=self.effort)
+        except ValueError as e:
+            self.usage["turns"] += 1
+            return "", [], f"unreadable: {e}"
         self.usage["turns"] += 1
         self.log.append(f"### Your reply\n{text}")
-        head, mark, answer = text.partition("ANSWER:")
-        if mark and '"calls"' not in head:
-            return answer.strip(), [], "end_turn"
-        if answer_now or '"calls"' not in text:
-            return text.strip(), [], "end_turn"
+        ans_match = re.search(r"(?m)^ANSWER:[ \t]*(.*)$", text, re.S)
+        first_brace = text.find("{")
+        if answer_now:
+            return (ans_match.group(1).strip() if ans_match else text.strip()), [], "end_turn"
+        if ans_match and (first_brace < 0 or ans_match.start() < first_brace):
+            return ans_match.group(1).strip(), [], "end_turn"
+        if '"calls"' not in text:
+            return (ans_match.group(1).strip() if ans_match else text.strip()), [], "end_turn"
         try:
-            calls = parse_json(text)["calls"]
+            obj = parse_json(text)
+            if not isinstance(obj, dict) or not isinstance(obj.get("calls"), list):
+                raise ValueError("JSON reply must have a list in 'calls'")
+            calls = obj["calls"]
+            if not calls:
+                return "", [], "unreadable: empty calls"
             # models often put the arguments next to "tool" instead of in "args"; both are fine
-            flat = [(c["tool"], c.get("args") or {k: v for k, v in c.items() if k not in ("tool", "args")}) for c in calls]
+            flat = [
+                (c["tool"], c["args"] if "args" in c else {k: v for k, v in c.items() if k not in ("tool", "args")})
+                for c in calls
+            ]
             return "", [(f"{tool} {json.dumps(args)}", tool, args) for tool, args in flat], "tool_use"
         except (ValueError, KeyError, TypeError) as e:
             return "", [], f"unreadable: {e}"
@@ -267,11 +312,13 @@ def unread(answer: str, seen: str) -> list[str]:
     """The lines of the answer with a number that no lookup returned.
 
     It finds invented numbers, not wrong ones: a number that was read but belongs to another variant passes."""
+    have, squeezed = sysmap.number_index(seen)
+    seen_low = seen.lower()
     out = []
     for line in answer.splitlines():
         plain = re.sub(r"^\s*(?:[-*]\s*)?(?:\d+[.)]\s+)?|\bH\d+\b", "", line)
         plain = re.sub(r"[:#]L?\d+(?:[-\u2013,]\s*L?\d+)*", "", plain)  # line numbers of a citation
-        number = sysmap.check_numbers(plain, seen)
+        number = sysmap.check_numbers(plain, seen, have=have, squeezed=squeezed, source_low=seen_low)
         if number:
             out.append(f"{line.strip()[:200]}  ({number})")
     return out

@@ -542,7 +542,6 @@ async def read_target(
     if item is None:
         return {"error": f"Unknown handle/URI/passage_id: {target!r}", "target": target}
 
-    sources.begin_query()
     uri = item["uri"]
     title = _short_doc(uri, item.get("path", ""))
 
@@ -991,6 +990,7 @@ def read_main(argv=None) -> None:
     a = ap.parse_args(argv)
     store.configure(a.db)
     sources.enable_disk_cache(a.db)
+    sources.begin_query()
     kb = store.kb_()
 
     async def _read_all():

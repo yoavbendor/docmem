@@ -3,9 +3,11 @@ DOCMEM_API_KEY, DOCMEM_MODEL). Nothing here is written to disk.
 
 ``DOCMEM_CA_BUNDLE`` names a PEM file of certificate authorities to trust for these calls, for a server
 behind a corporate TLS proxy whose certificate is not in the bundle the client ships with."""
+from contextlib import nullcontext
 import json
 import os
 import re
+import threading
 
 import cognee_egress
 
@@ -98,6 +100,7 @@ class CommandChat:
         self.model = model or os.environ.get("DOCMEM_MODEL") or os.path.basename(self.argv[0])
         self.timeout = timeout
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        self._lock = threading.Lock()
 
     def complete(self, system: str, user: str, max_tokens: int | None = None, reasoning_effort: str | None = None):
         import subprocess
@@ -107,7 +110,8 @@ class CommandChat:
                                timeout=self.timeout)
         except subprocess.TimeoutExpired:
             raise ValueError(f"DOCMEM_LLM_CMD gave no answer in {self.timeout:g} s") from None
-        self.usage["calls"] += 1
+        with getattr(self, "_lock", None) or nullcontext():
+            self.usage["calls"] += 1
         text = r.stdout.strip()
         if r.returncode or not text:
             raise ValueError(f"DOCMEM_LLM_CMD failed (exit {r.returncode}): {(r.stderr.strip() or text)[:300]}")
@@ -139,6 +143,7 @@ class Chat:
             raise SystemExit("docmem: answering needs --api-base and --model (or DOCMEM_API_BASE, DOCMEM_MODEL)")
         self.client = openai_client(self.api_base, api_key, role="llm", auth=auth)
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        self._lock = threading.Lock()
 
     @classmethod
     def from_config(
@@ -168,7 +173,10 @@ class Chat:
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
-        if getattr(self, "_send_temperature", True):
+        lock = getattr(self, "_lock", None) or nullcontext()
+        with lock:
+            send_temp = getattr(self, "_send_temperature", True)
+        if send_temp:
             kwargs["temperature"] = 0
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
@@ -181,7 +189,8 @@ class Chat:
             except BadRequestError as e:
                 # Newer models (e.g. claude-haiku-5-5) reject `temperature`; drop it for this Chat.
                 if "temperature" in kwargs and "temperature" in str(e).lower():
-                    self._send_temperature = False
+                    with lock:
+                        self._send_temperature = False
                     kwargs.pop("temperature")
                     r = self.client.chat.completions.create(**kwargs)
                 else:
@@ -198,10 +207,11 @@ class Chat:
                                  "Use fewer passages with -k, or increase the local server context. "
                                  "Fewer passages can miss relevant evidence.") from None
             raise
-        self.usage["calls"] += 1
-        if r.usage:
-            self.usage["prompt_tokens"] += r.usage.prompt_tokens or 0
-            self.usage["completion_tokens"] += r.usage.completion_tokens or 0
+        with lock:
+            self.usage["calls"] += 1
+            if r.usage:
+                self.usage["prompt_tokens"] += r.usage.prompt_tokens or 0
+                self.usage["completion_tokens"] += r.usage.completion_tokens or 0
         text = (r.choices[0].message.content or "").strip()
         if not text:
             raise ValueError(f"the model returned an empty answer (finish reason: {r.choices[0].finish_reason})")
