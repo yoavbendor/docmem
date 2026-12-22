@@ -70,7 +70,7 @@ TOOLS = [
 
 CHECK = """Before this answer is final: these lines have a number that no lookup returned.
 {flagged}Open their source, or correct or remove them; a number you worked out yourself may stay if the line says so. Then give the \
-complete final answer again, not only the changes. If nothing changes, reply with the single word KEEP."""
+complete final answer again, without a word about what you changed. If nothing changes, reply with the single word KEEP."""
 
 
 class Library:

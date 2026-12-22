@@ -12,7 +12,12 @@ answer, graded by a second model. The questions are in [`../2026-12-22-gather`](
 | Tool loop, two lines of instruction | 89% | 82% | 5 + 2 |
 | Tool loop with `MINI_SKILL.md`, without Claude Code's own prompt | 94% | 86% | 3 + 2 |
 | Claude Code with `MINI_SKILL.md` | 94% | 92% | 2 + 3 |
-| **`docmem librarian`** | **97%** | **98%** | 1 + 2 |
+| **`docmem librarian`, Anthropic API, medium effort** (default) | **98%** | **94%** | 5 + 1 |
+| **`docmem librarian`, Anthropic API, high effort** | **97%** | **100%** | 3 + 2 |
+| `docmem librarian` over the text route (`DOCMEM_LLM_CMD`) | 97% | 98% | 1 + 2 |
+
+Per question over the API: medium 43 s and $0.008 on OreSat, 76 s and $0.007 on Apollo; high 72 s and 116 s, $0.014 and $0.013. No request
+failed.
 
 ## What we learned
 
@@ -42,7 +47,5 @@ answer, graded by a second model. The questions are in [`../2026-12-22-gather`](
 
 - One run per question and harness, so differences of a few points are noise. The gap from one shot to a loop is not.
 - `docmem librarian` was tuned while looking at OreSat answers. Apollo was not looked at while it was written.
-- **It was measured over its text route** (`DOCMEM_LLM_CMD`, one plain Haiku call per turn, without tools of its own). The direct Anthropic
-  route has the same rules, lookups and checks and is tested against a stand-in server, but not with the live model: the key we had for it
-  was refused (401).
 - The text route takes 2.5 to 4.5 minutes per question, because every turn starts a new program and sends everything again.
+- After these runs one sentence of the number check changed: a corrected answer no longer opens with remarks about the correction.

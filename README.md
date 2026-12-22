@@ -936,9 +936,9 @@ docmem librarian --db "$KB" --model claude-haiku-5-5 "Which RF links does unit B
 
 A free-running agent with guard rails: the model decides what to look up and when it is done; the code starts it with the
 [system map](docs/MAP.md), runs its lookups, keeps the whole conversation, and sends an answer back once if it has a number
-that was never read. It found 97-98% of the expected facts, against 61-62% for one-shot `docmem ask`
-([results, and the rules for your own harness](docs/eval/2026-12-22-haiku-harness/RESULTS.md)). `--effort high` makes Claude think
-more, `--json` returns the lookups and token counts too. Without a `claude-` model it uses `DOCMEM_API_BASE`/`DOCMEM_MODEL` or `DOCMEM_LLM_CMD`.
+that was never read. It found 94-98% of the expected facts for about one cent and one minute per question, against 61-62% for one-shot `docmem ask`
+([results, and the rules for your own harness](docs/eval/2026-12-22-haiku-harness/RESULTS.md)). `--effort high` takes about
+twice the money and time (97-100%), `--json` returns the lookups and token counts too. Without a `claude-` model it uses `DOCMEM_API_BASE`/`DOCMEM_MODEL` or `DOCMEM_LLM_CMD`.
 
 ### A small local model as librarian (`docmem gather`)
 
