@@ -17,7 +17,7 @@ Gemma takes about 95 s per request with `gather` on the CPU, in 6 to 12 small ca
 ## What we decided
 
 - **A small local model uses `docmem gather`.** The harness triples what it finds.
-- **Haiku or a stronger model stays a free agent** with `MINI_SKILL.md`. The fixed steps hold it back a little.
+- **Haiku or a stronger model stays a free agent** with `MINI_SKILL.md`, or `docmem librarian` outside Claude Code. The fixed steps hold it back a little.
 - Even with `gather`, Gemma misses about a third of the facts. The output says that something may be missing.
   Use it to collect sourced facts offline, not as proof that something is not documented.
 

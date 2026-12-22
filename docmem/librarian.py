@@ -1,0 +1,327 @@
+"""Librarian: an agent that answers a request from the knowledge base, for Claude Haiku or a stronger model outside Claude Code.
+
+    docmem librarian --db ./kb --model claude-haiku-5-5 "Which RF links does unit B have?"
+
+The model runs free: it decides what to look up and when it is done. The code around it is a guard, not a script:
+it opens with the system map, supplies the database and the session, runs several lookups of one turn together, never
+rewrites the conversation, and sends an answer back once when it has numbers that were never read. A general "check your answer
+again" is left out on purpose: in our tests it found nothing more and made the model doubt what it had right.
+
+The model is Claude over the Anthropic API (``--model claude-...``; ANTHROPIC_API_KEY or the SDK's other sign-ins), or
+any other chat endpoint: DOCMEM_API_BASE/DOCMEM_MODEL, or the command in DOCMEM_LLM_CMD."""
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+
+from . import store, surf, sysmap
+
+MAX_TURNS = 30          # turns with lookups before the model must answer
+RESULT_CHARS = 16000    # one lookup's result
+READ_BYTES = 12000      # one opened section or document
+MAX_TOKENS = 16000      # per turn; thinking counts toward it
+MAX_FLAGGED = 12        # lines with unread numbers named in the check
+
+RULES = """You are the librarian of a technical knowledge base. Another agent will build a system model from your answer and \
+will not open the documents. Deliver everything the knowledge base says that it needs, with sources, and say what is \
+missing. The first good hit is not the answer.
+
+How to work:
+1. The system map comes with the request. Open the cards of every component the request touches (`map`).
+2. Decide what is asked: overview, list, value, interface, difference between variants, or everything for a model. \
+"Everything" means: identity and variants, parts with counts, values with units, interfaces with addresses and \
+frequencies, modes and states, status and known problems, conflicts, gaps.
+3. Search for what the cards do not have (`find`), with different words. For a list, open the complete list (table, CSV, \
+parts list) and give every entry; for a comparison open the list of each variant.
+4. Prefer the authority: a configuration table or parts list over prose, the page of a variant over a general page. Never \
+give one variant's value to another.
+5. Open the source of each fact that matters (`read`). The map can be wrong or incomplete.
+6. Report disagreement: both values, both sources.
+7. "Not documented" is an answer, after three searches with different words. Never fill a gap from memory. When two sources \
+together answer a point, give it with both sources and say so; that is not a gap.
+Ask for several lookups in one turn when they do not depend on each other.
+
+Answer in this form: **Answer** (the facts, grouped by component, each with its source as `file:line` or section), \
+**Applies to** (which variant or revision each part holds for), **Conflicts**, **Not found** (and what you searched), \
+**Complete?** (yes, no or unknown, and why)."""
+
+TEXTS = {"type": "array", "items": {"type": "string"}}
+TOOLS = [
+    {"name": "map", "description": "Cards of the system map: every known fact of a component with its variant and source line. "
+     "`words` keeps only the facts with one of these words, also those of its parts; use it when a card is long. With "
+     "`list` instead of `components`: one section of the map in full, for questions across many documents.",
+     "input_schema": {"type": "object", "properties": {
+         "components": {**TEXTS, "description": "component names, as the map spells them"},
+         "list": {"type": "string", "enum": list(sysmap.LISTS)},
+         "words": {"type": "string", "description": "for example: mass thrust"},
+         "page": {"type": "integer", "description": "page of a long list"}}, "additionalProperties": False}},
+    {"name": "find", "description": "Search the documents, one search per entry. Each hit has a handle (H1, H2) for `read` and "
+     "names its file; the folder often names the variant.",
+     "input_schema": {"type": "object", "properties": {"queries": {**TEXTS, "description": "two to six words each"}},
+                      "required": ["queries"], "additionalProperties": False}},
+    {"name": "read", "description": "The text itself, checked against the source. A target is a handle (H1), a file with a line "
+     "(unit_b/cards.csv:5) or a file name (unit_b/cards.csv), which gives the whole document.",
+     "input_schema": {"type": "object", "properties": {"targets": TEXTS}, "required": ["targets"], "additionalProperties": False}},
+]
+
+CHECK = """Before this answer is final: these lines have a number that no lookup returned.
+{flagged}Open their source, or correct or remove them; a number you worked out yourself may stay if the line says so. Then give the \
+complete final answer again, not only the changes. If nothing changes, reply with the single word KEEP."""
+
+
+class Library:
+    """The three lookups. Everything they returned is kept, to check the answer against."""
+
+    def __init__(self, kb, session: str, scope: str | None = None):
+        self.kb, self.session, self.scope = kb, session, scope
+        self.seen: list[str] = []
+        self.done: dict[str, int] = {}
+        self.calls: list[dict] = []
+
+    def _keep(self, text: str) -> str:
+        self.seen.append(text)
+        return text
+
+    async def overview(self) -> str:
+        self.stale = await sysmap.stale_ids(self.kb)
+        return self._keep(sysmap.render(self.kb.root, self.stale))
+
+    async def run(self, name: str, args) -> tuple[str, bool]:
+        """(result, is_error). A wrong call is told what is wrong, never raised."""
+        self.calls.append({"tool": name, "args": args})
+        problem = _problem(name, args)
+        if problem:
+            return problem, True
+        key = json.dumps([name, args], sort_keys=True)
+        if key in self.done:
+            return "You already ran this lookup; its result is above. Try other words or another source.", True
+        self.done[key] = 1
+        try:
+            text = await getattr(self, "_" + name)(**args)
+        except (ValueError, OSError, KeyError) as e:
+            return f"{name} failed: {e}", True
+        if len(text) > RESULT_CHARS:
+            text = text[:RESULT_CHARS] + "\n[cut here; ask for less at a time, or use `words` or `page`]"
+        return self._keep(text), False
+
+    async def _map(self, components=(), list="", words="", page=1) -> str:  # noqa: A002  (the tool's argument name)
+        if components:
+            return "\n\n".join(sysmap.render_card(self.kb.root, c, self.stale, words) for c in components)
+        return sysmap.render(self.kb.root, self.stale, list, words, page)
+
+    async def _find(self, queries) -> str:
+        return "\n\n".join([surf.format_find(await surf.find(self.kb, q, session=self.session, scope=self.scope, no_learn=True),
+                                             self.kb.root) for q in queries])
+
+    async def _read(self, targets) -> str:
+        return "\n\n".join([surf.format_read(await surf.read_target(self.kb, t, session=self.session, max_bytes=READ_BYTES,
+                                                                    no_learn=True), self.kb.root) for t in targets])
+
+
+def _problem(name: str, args) -> str | None:
+    """What is wrong with a call, in words the model can act on."""
+    tool = next((t for t in TOOLS if t["name"] == name), None)
+    if tool is None:
+        return f"There is no tool {name!r}. Tools: map, find, read."
+    props = tool["input_schema"]["properties"]
+    if not isinstance(args, dict) or set(args) - set(props):
+        return f"{name} takes only: {', '.join(props)}."
+    for k, v in args.items():
+        kind = props[k]["type"]
+        if kind == "array" and not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
+            return f"{k} must be a list of texts, with at least one."
+        if kind == "string" and not isinstance(v, str) or kind == "integer" and (type(v) is not int or v < 1):
+            return f"{k} must be a {'text' if kind == 'string' else 'number from 1'}."
+        if "enum" in props[k] and v not in props[k]["enum"]:
+            return f"{k} must be one of: {', '.join(props[k]['enum'])}."
+    if name == "map" and not ({"components", "list"} & set(args)):
+        return "map needs `components` or `list`; the overview is already above."
+    return next((f"{name} needs `{k}`." for k in tool["input_schema"].get("required", []) if k not in args), None)
+
+
+class Claude:
+    """Claude over the Anthropic API with its own tool calls. The conversation only grows: earlier turns, thinking blocks
+    included, go back unchanged, so the model keeps its reasoning and the prompt cache holds."""
+
+    def __init__(self, model: str, effort: str = "medium", client=None):
+        if client is None:
+            import anthropic
+            import cognee_egress
+
+            base = os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+            cognee_egress.check_url(base.rstrip("/") + "/v1/messages", role="llm", method="POST")
+            client = anthropic.Anthropic(max_retries=5)
+        self.client, self.model, self.effort = client, model, effort
+        self.messages: list[dict] = []
+        self.usage = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0}
+
+    def say(self, text: str) -> None:
+        self.messages.append({"role": "user", "content": text})
+
+    def results(self, results: list[tuple[str, str, bool]], note: str = "") -> None:
+        content = [{"type": "tool_result", "tool_use_id": i, "content": text, "is_error": bad} for i, text, bad in results]
+        self.messages.append({"role": "user", "content": content + ([{"type": "text", "text": note}] if note else [])})
+
+    def turn(self, answer_now: bool = False) -> tuple[str, list[tuple[str, str, dict]], str]:
+        """(text, calls as (id, tool, arguments), why it stopped)."""
+        r = self.client.messages.create(
+            model=self.model, max_tokens=MAX_TOKENS, system=RULES, tools=TOOLS, messages=self.messages,
+            tool_choice={"type": "none" if answer_now else "auto"},
+            output_config={"effort": self.effort}, cache_control={"type": "ephemeral"})
+        self.usage["turns"] += 1
+        for k in self.usage.keys() - {"turns"}:
+            self.usage[k] += getattr(r.usage, k, None) or 0
+        if r.content:
+            self.messages.append({"role": "assistant", "content": r.content})
+        calls = [(b.id, b.name, b.input) for b in r.content if b.type == "tool_use"]
+        return "\n".join(b.text for b in r.content if b.type == "text").strip(), calls, r.stop_reason
+
+
+class Text:
+    """Any other chat model (`llm.open_chat`): the tools are described in words and a turn is JSON or the answer. The whole
+    conversation is sent each turn, with the model's own notes, because such a model does not keep its reasoning."""
+
+    def __init__(self, chat, effort: str | None = None):
+        self.chat, self.effort, self.log = chat, effort, []
+        self.usage = {"turns": 0}
+        self.system = (RULES + "\n\nThe lookups:\n" + "\n".join(
+            f"- {t['name']} {json.dumps(t['input_schema']['properties'])}: {t['description']}" for t in TOOLS) +
+            '\n\nEach reply is one of two things. To look things up, JSON only: {"notes": "what you learned and what is still '
+            'missing", "calls": [{"tool": "read", "args": {"targets": ["H1", "H2"]}}]}. You get the results in the next message. '
+            "To finish: a line with ANSWER: and then the full answer in Markdown.")
+
+    def say(self, text: str) -> None:
+        self.log.append(f"### Message\n{text}")
+
+    def results(self, results: list[tuple[str, str, bool]], note: str = "") -> None:
+        self.log += [f"### Result of {i}\n{text}" for i, text, _ in results]
+        if note:
+            self.say(note)
+
+    def turn(self, answer_now: bool = False) -> tuple[str, list[tuple[str, str, dict]], str]:
+        from .llm import parse_json
+
+        ask = "Reply now with ANSWER: and the full answer." if answer_now else "Your next reply: JSON with calls, or ANSWER:"
+        text = self.chat.complete(self.system, "\n\n".join([*self.log, f"### {ask}"]), MAX_TOKENS, reasoning_effort=self.effort)
+        self.usage["turns"] += 1
+        self.log.append(f"### Your reply\n{text}")
+        head, mark, answer = text.partition("ANSWER:")
+        if mark and '"calls"' not in head:
+            return answer.strip(), [], "end_turn"
+        if answer_now or '"calls"' not in text:
+            return text.strip(), [], "end_turn"
+        try:
+            calls = parse_json(text)["calls"]
+            flat = [(c["tool"], c.get("args") or {k: v for k, v in c.items() if k not in ("tool", "args")}) for c in calls]
+            return "", [(f"{tool} {json.dumps(args)}", tool, args) for tool, args in flat], "tool_use"
+        except (ValueError, KeyError, TypeError) as e:
+            return "", [], f"unreadable: {e}"
+
+
+def unread(answer: str, seen: str) -> list[str]:
+    """The lines of the answer with a number that no lookup returned."""
+    out = []
+    for line in answer.splitlines():
+        plain = re.sub(r"^\s*(?:[-*]\s*)?(?:\d+[.)]\s+)?|\bH\d+\b", "", line)
+        plain = re.sub(r"[:#]L?\d+(?:[-\u2013,]\s*L?\d+)*", "", plain)  # line numbers of a citation
+        number = sysmap.check_numbers(plain, seen)
+        if number:
+            out.append(f"{line.strip()[:200]}  ({number})")
+    return out
+
+
+async def answer(kb, model, request: str, session: str = "librarian", scope: str | None = None, check: bool = True,
+                 max_turns: int = MAX_TURNS, log=None) -> dict:
+    """The answer, the lookups behind it, and the lines whose numbers were never read."""
+    log = log or (lambda *_: None)
+    began = time.monotonic()
+    lib = Library(kb, session, scope)
+    model.say(f"The system map:\n\n{await lib.overview()}\n\nRequest: {request}")
+    draft, final, stopped, spoiled = "", "", "", 0
+    for n in range(1, max_turns + 2):
+        last = n > max_turns
+        text, calls, why = model.turn(answer_now=last)
+        if why == "refusal":
+            stopped = "the model declined the request"
+            break
+        if calls and why == "tool_use":
+            log(f"turn {n}: " + "; ".join(f"{t} {json.dumps(a, ensure_ascii=False)}" for _, t, a in calls)[:300])
+            results = [(i, *await lib.run(t, a)) for i, t, a in calls]
+            model.results(results, "No more lookups: answer now." if n == max_turns else "")
+            continue
+        if why != "end_turn" or not text:  # cut off, empty or unreadable: say so, and never run a call that was cut
+            spoiled += 1
+            if spoiled > 3 or last:
+                stopped = f"no usable reply ({why})"
+                break
+            note = f"That reply could not be used ({why}). " + ("Be brief: " if why == "max_tokens" else "") + \
+                "ask for lookups, or give the full answer."
+            if calls:
+                model.results([(i, "not run: the reply was cut off", True) for i, _, _ in calls], note)
+            else:
+                model.say(note)
+            continue
+        if draft or last:
+            final = draft if draft and re.fullmatch(r"\W*KEEP\W*", text) else text
+            break
+        draft = text
+        bad = unread(draft, "\n".join([request, *lib.seen])) if check else []
+        if not bad:
+            break
+        log(f"turn {n}: {len(bad)} lines with numbers that were not read; sent back once")
+        model.say(CHECK.format(flagged="".join(f"- {x}\n" for x in bad[:MAX_FLAGGED])))
+    final = final or draft
+    return {"request": request, "answer": final, "stopped": stopped, "unread": unread(final, "\n".join([request, *lib.seen])),
+            "calls": lib.calls, "turns": model.usage["turns"], "usage": model.usage, "seconds": round(time.monotonic() - began, 1)}
+
+
+def render(res: dict) -> str:
+    out = [res["answer"] or "No answer."]
+    if res["stopped"]:
+        out += ["", f"Stopped early: {res['stopped']}."]
+    if res["unread"]:
+        out += ["", "**Check these lines** (a number in them was not in anything the librarian read):", *(f"- {x}" for x in res["unread"])]
+    return "\n".join(out)
+
+
+def main(argv=None) -> None:
+    from . import llm, sources
+
+    ap = argparse.ArgumentParser(prog="docmem librarian", description=__doc__.split("\n\n")[0],
+                                 epilog="A model named claude-... uses the Anthropic API; otherwise the model is "
+                                        "DOCMEM_API_BASE/DOCMEM_MODEL or the command in DOCMEM_LLM_CMD.")
+    surf.add_db_argument(ap)
+    ap.add_argument("request", help="what is asked; a whole paragraph is fine")
+    ap.add_argument("--session", default=None, help="session for the search handles (default: a new one)")
+    ap.add_argument("--scope", default=None, help="search only documents in a named scope")
+    ap.add_argument("--model")
+    ap.add_argument("--api-base")
+    ap.add_argument("--api-key")
+    ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium", help="how much Claude thinks")
+    ap.add_argument("--max-turns", type=int, default=MAX_TURNS)
+    ap.add_argument("--no-check", action="store_true", help="take the first answer, also when it has numbers that were never read")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="no progress on standard error")
+    a = ap.parse_args(argv)
+    store.configure(a.db)
+    sources.enable_disk_cache(a.db)
+    name = a.model or os.environ.get("DOCMEM_MODEL") or ""
+    if name.startswith("claude-") and not (a.api_base or os.environ.get("DOCMEM_API_BASE") or llm.command_line()):
+        model = Claude(name, a.effort)
+    else:
+        model = Text(llm.open_chat(a.api_base, a.api_key, a.model))
+    log = None if a.quiet else lambda *x: print("docmem librarian:", *x, file=sys.stderr, flush=True)
+    res = asyncio.run(answer(store.kb_(), model, a.request, session=a.session or f"lib_{os.getpid()}_{int(time.time())}", scope=a.scope,
+                             check=not a.no_check, max_turns=a.max_turns, log=log))
+    print(json.dumps(res, ensure_ascii=False, indent=1) if a.json else render(res))
+    if not res["answer"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

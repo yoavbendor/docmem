@@ -927,6 +927,19 @@ Run the local Ollama Gemma 4 evaluation harness with:
 .venv/bin/python tools/small_model_eval/run_docmem_eval.py --model gemma4:e2b
 ```
 
+### Claude Haiku as librarian, outside Claude Code (`docmem librarian`)
+
+```bash
+export ANTHROPIC_API_KEY=...   # or sign in with: ant auth login
+docmem librarian --db "$KB" --model claude-haiku-5-5 "Which RF links does unit B have, at which frequencies?"
+```
+
+A free-running agent with guard rails: the model decides what to look up and when it is done; the code starts it with the
+[system map](docs/MAP.md), runs its lookups, keeps the whole conversation, and sends an answer back once if it has a number
+that was never read. It found 97-98% of the expected facts, against 61-62% for one-shot `docmem ask`
+([results, and the rules for your own harness](docs/eval/2026-12-22-haiku-harness/RESULTS.md)). `--effort high` makes Claude think
+more, `--json` returns the lookups and token counts too. Without a `claude-` model it uses `DOCMEM_API_BASE`/`DOCMEM_MODEL` or `DOCMEM_LLM_CMD`.
+
 ### A small local model as librarian (`docmem gather`)
 
 ```bash
@@ -936,7 +949,7 @@ docmem gather --db "$KB" "Which RF links does unit B have, at which frequencies?
 Code searches, opens the documents the map names as authorities, compares tables and prints the facts with file and line.
 The model only picks numbers from lists, so it cannot change a value. Local Gemma 4 E2B finds about 70% of the expected
 facts this way, against about 22% as a free agent ([results](docs/eval/2026-12-22-gather/RESULTS.md)). A stronger model
-does better as a free agent with [`MINI_SKILL.md`](MINI_SKILL.md). Build the [system map](docs/MAP.md) first: `gather` works without
+does better as a free agent: `docmem librarian`, or [`MINI_SKILL.md`](MINI_SKILL.md) in Claude Code. Build the [system map](docs/MAP.md) first: `gather` works without
 it, but then has only search. For a llama.cpp server set `DOCMEM_API_BASE=http://127.0.0.1:8001/v1` and `DOCMEM_MODEL`.
 
 ### Batteries-included local Gemma 4 E2B default (`docmem models`)

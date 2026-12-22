@@ -53,7 +53,9 @@ jobs:
           uv pip install --python .venv/bin/python pytest
 
       - name: Syntax check
-        run: .venv/bin/python -m compileall -q docmem tests tools cognee_egress
+        run: |
+          .venv/bin/python -m compileall -q docmem tests tools cognee_egress
+          uvx ruff check --select F821 docmem tests tools  # names that do not exist
 
       - name: Run unit & integration tests (offline, no API keys)
         run: .venv/bin/pytest tests/ -v -ra --durations=10 --junitxml=pytest-report.xml
