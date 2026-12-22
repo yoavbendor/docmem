@@ -65,7 +65,9 @@ A later build reads only new and changed documents, then repeats steps 3 to 5. S
 | Not covered | subjects no document seems to cover: search before you rely on it |
 | Open or broken | what the documents themselves call undecided or failed |
 
-Every section has a maximum length. What does not fit is in the cards or under `docmem map show --all`.
+Every section has a maximum length. What does not fit is in the cards, or in full with
+`docmem map show --list documents|components|interfaces|conflicts|gaps|open`. `--words "mass thrust"` keeps only the entries
+that have one of the words, in a list or in a card.
 
 ## A card
 

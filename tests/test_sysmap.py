@@ -219,3 +219,30 @@ def test_a_large_collection_is_sorted_and_off_topic_documents_are_not_read(tmp_p
     _run(sysmap.build(kb, chat, workers=1, log=lambda *a: None))
     assert len(asked) == 1  # the decision is kept
     assert _run(sysmap.build(kb, chat, workers=1, every=True, log=lambda *a: None))["read"] == 1
+
+
+def test_a_section_in_full_and_only_the_entries_with_some_words(rig, monkeypatch, capsys):
+    _, db, kb, *_ = rig
+    monkeypatch.setattr(sysmap.store, "configure", lambda *a, **k: None)
+    monkeypatch.setattr(sysmap.store, "kb_", lambda: kb)
+    full = sysmap.render(db, only="interfaces")
+    assert full.startswith("# interfaces: 1\n") and "camera power" in full
+    assert sysmap.render(db, only="interfaces", words="hydraulic").startswith("# interfaces: 0 of 1")
+    assert "corpus/pdu.md" in sysmap.render(db, only="documents")
+    assert "rating" in sysmap.render_card(db, "camera cable", words="Ratings mass")
+    card = sysmap.render_card(db, "camera cable", words="colour")
+    assert "0 of 1" in card and "4.5 A" not in card.split("## Facts")[1].split("## Sources that")[0]
+    sysmap.main(["show", "--db", str(db), "--list", "components"])
+    assert "Power Distribution Unit" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        sysmap.main(["show", "--db", str(db), "--words", "x"])
+
+
+def test_the_join_sees_which_variants_belong_to_one_component(rig):
+    _, db, _, chat, _ = rig
+    f = next((sysmap._dir(db) / "docs").glob("*.json"))
+    r = json.loads(f.read_text())
+    r["components"][0]["variants"] = ["Mk 3"]
+    f.write_text(json.dumps(r))
+    sysmap._join_names(chat, db, {})
+    assert f"- Mk 3 (only of {r['components'][0]['name']})" in chat.asked[-1][1]

@@ -40,6 +40,7 @@ JOIN_NAMES = 250  # component names per joining call
 CONFLICT_CHARS = 24_000
 TRIAGE_FROM = 60  # a collection this large is sorted before it is read
 TRIAGE_DOCS = 150
+LONG_CARD = 80  # facts from which a card says how to get only some of them
 
 EXTRACT = """You read one technical document for a librarian and record what it says about the system it describes. The lines are numbered. Reply with one JSON object only:
 {"role": "<what this document is, at most 12 words>",
@@ -73,7 +74,7 @@ JOIN = """You join the component names found in the documents of one technical d
 Rules:
 - Put two names together only when they are certainly the same thing: spelling, abbreviation, singular/plural, code name and display name, members of one numbered series ("valve_1", "Valve 2") under the series name ("Valve").
 - A part and the assembly it sits on stay apart. A variant is not a component.
-- Variants are versions of the whole system. Leave out strings that are file names, shared bases, missions or part revisions.
+- Variants are versions of the whole system. Leave out strings that are file names, shared bases, missions, part revisions, and versions of one component ("only of <component>"). A summary says only what the lists show; leave it empty when they show nothing.
 - "components" lists only entries that have aliases or a parent. Names already known keep their best name; if two known names mean the same thing, give one of them with the other among its aliases."""
 
 OVERVIEW = """You write the first page of a system map from the records of all documents in one technical collection. Reply with one JSON object only:
@@ -485,7 +486,11 @@ def _join_names(chat, db, old: dict) -> dict:
     if len(names) <= JOIN_NAMES:  # one call sees all names: join afresh, or early names stay split for ever
         old = {}
     raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
-    where = {v: sorted({r["label"] for r in recs if v in r["variants"]})[:3] for v in raw}
+    where = {}
+    for v in raw:
+        docs = sorted({r["label"] for r in recs if v in r["variants"]})[:3]
+        of = sorted({c["name"] for r in recs for c in r["components"] if v in c["variants"]})[:4]
+        where[v] = ", ".join(docs) or f"only of {', '.join(of)}"
     data = {"variants": [dict(v) for v in old.get("variants", [])],
             "components": [dict(c) for c in old.get("components", [])]}
     for at in range(0, max(1, len(names)), JOIN_NAMES):
@@ -498,7 +503,7 @@ def _join_names(chat, db, old: dict) -> dict:
                 if i < 100 or words & {w for n in [c["name"], *c.get("aliases", [])] for w in _key(n).split()}]
         known = "\n".join(f"- {c['name']}: {', '.join(c.get('aliases', [])[:6])}" for c in near[:300])
         obj = _ask(chat, JOIN, "Variant strings found (documents limited to them):\n"
-                   + ("\n".join(f"- {v} ({', '.join(where[v])})" for v in raw[:200]) or "- none")
+                   + ("\n".join(f"- {v} ({where[v]})" for v in raw[:200]) or "- none")
                    + f"\n\nVariants already known: {', '.join(v['name'] for v in data['variants']) or 'none'}"
                    + f"\nNames already known:\n{known or '- none'}\n\n"
                    + f"Component names (name | attributes stated | documents):\n{listing}")
@@ -830,8 +835,20 @@ def _cut(items: list, n: int, more: str) -> list[str]:
     return items[:n] + ([f"- … {len(items) - n} more: {more}"] if len(items) > n else [])
 
 
-def render(db, stale: set[str] = frozenset()) -> str:
-    """The overview. Every section has a cap, so it stays a page however far the map grows; the rest is
+LISTS = ("documents", "components", "interfaces", "conflicts", "gaps", "open")
+
+
+def _having(lines: list[str], words: str) -> list[str]:
+    """The lines with any of the words, those with the most of them first; plural and case do not matter."""
+    want = {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z0-9.\-]+", words.lower())}
+    if not want:
+        return lines
+    n = {ln: sum(w in ln.lower() for w in want) for ln in lines}
+    return sorted((ln for ln in lines if n[ln]), key=lambda ln: -n[ln])
+
+
+def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "") -> str:
+    """The overview, or with ``only`` one of `LISTS` in full (with ``words``: the entries that have them). Every section has a cap, so it stays a page however far the map grows; the rest is
     in the cards."""
     data = _read(_dir(db) / "joined.json", {})
     joined = Joined(data)
@@ -847,8 +864,9 @@ def render(db, stale: set[str] = frozenset()) -> str:
     key = data.get("key_documents", [])
     out += [f"- `{d['document']}`: {by_label[d['document']]['role'] if d['document'] in by_label else ''}. **Use for: {d['for']}**" for d in key]
     rest = [r for r in recs if r["label"] not in {d["document"] for d in key} and r["role"] != "nearly empty"]
+    full = {"documents": [f"- `{r['label']}`: {r['role']}" for r in sorted(recs, key=lambda r: -len(r["facts"]))]}
     out += _cut([f"- `{r['label']}`: {r['role']}" for r in sorted(rest, key=lambda r: -len(r["facts"])) if r["facts"]], 30,
-                "`docmem documents`")
+                "`docmem map show --list documents`")
     bare = [f"`{r['label']}`" for r in rest if not r["facts"]]
     if bare:
         out.append(f"- no facts in: {', '.join(bare[:12])}" + (f" and {len(bare) - 12} more" if len(bare) > 12 else ""))
@@ -861,7 +879,7 @@ def render(db, stale: set[str] = frozenset()) -> str:
             + f": {len(c['facts'])} facts" for c in main or others[:45]]
     if main and others:
         out.append(f"- also: {', '.join(c['name'] for c in others[:40])}"
-                   + (f" and {len(others) - 40} more (`docmem map show --all`)" if len(others) > 40 else ""))
+                   + (f" and {len(others) - 40} more (`docmem map show --list components`)" if len(others) > 40 else ""))
     seen, links = set(), []
     for r in recs:
         for i in r["interfaces"]:
@@ -871,7 +889,7 @@ def render(db, stale: set[str] = frozenset()) -> str:
                 ends = " → ".join(x for x in (joined.name(i["from"]), joined.name(i["to"])) if x)
                 links.append(f"- {i['name'] or i['medium']}: {ends}" + (f" ({i['details']})" if i["details"] else "")
                              + f" `{r['label']}:{i['line']}`")
-    out += ["", "## Interfaces"] + (_cut(links, 25, "in the component cards") or ["- none stated"])
+    out += ["", "## Interfaces"] + (_cut(links, 25, "in the component cards, or `docmem map show --list interfaces --words \"<words>\"`") or ["- none stated"])
     out += ["", "## Sources that disagree"]
     conf = []
     for c in data.get("conflicts", []):
@@ -880,15 +898,20 @@ def render(db, stale: set[str] = frozenset()) -> str:
             conf.append(f"- **{c['about']}**: {c['what']} (`{'` vs `'.join(dict.fromkeys(src))}`)")
     conf += [f"- **{a['about']}**: {a['text']} (`{'` vs `'.join(s['at'] for s in a['sources'])}`)"
              for a in adds if a["kind"] == "conflict" and a["id"] not in stale | wrong]
-    out += _cut(conf, 20, "in the component cards") or ["- none found"]
+    out += _cut(conf, 20, "in the component cards, or `docmem map show --list conflicts`") or ["- none found"]
     out += ["", "## Not covered (search before you rely on this)"]
     gaps = [f"- {g}" for g in data.get("not_covered", [])]
     gaps += [f"- {a['text']} (reader searched: {'; '.join(a['searched'][:4])}) {a['id']}"
              for a in adds if a["kind"] == "gap" and a["id"] not in wrong]
-    out += _cut(gaps, 20, "`docmem map show --all`") or ["- nothing recorded"]
+    out += _cut(gaps, 20, "`docmem map show --list gaps`") or ["- nothing recorded"]
     said_open = [f"- {o} (`{r['label']}`)" for r in recs for o in r["open"]]
     if said_open:
-        out += ["", "## Open or broken, according to the documents"] + _cut(said_open, 15, "in the documents")
+        out += ["", "## Open or broken, according to the documents"] + _cut(said_open, 15, "`docmem map show --list open --words \"<words>\"`")
+    if only:
+        full |= {"components": [f"- {c['name']}: {len(c['facts'])} facts" for c in cs.values()],
+                 "interfaces": links, "conflicts": conf, "gaps": gaps, "open": said_open}
+        some = _having(full[only], words)
+        return "\n".join([f"# {only}: {len(some)}" + (f" of {len(full[only])}, those with {words!r}" if words else ""), *some])
     n = sum(a["id"] not in stale for a in adds)
     if not recs:
         out[1] = "Made only from what readers added; `docmem map build` reads all documents."
@@ -900,13 +923,14 @@ def render(db, stale: set[str] = frozenset()) -> str:
     return "\n".join(out)
 
 
-def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
+def render_card(db, query: str, stale: set[str] = frozenset(), words: str = "") -> str:
+    """The card of the component a name means; with ``words`` only the facts and interfaces that have them."""
     data = _read(_dir(db) / "joined.json", {})
     cs = cards(db, Joined(data))
     name, c = find_card(cs, query)
     if c is None:
-        words = set(_key(query).split())
-        near = [n for n in cs if words & set(_key(n).split())][:8]
+        asked = set(_key(query).split())
+        near = [n for n in cs if asked & set(_key(n).split())][:8]
         return f"No component {query!r} in the map." + (f" Close: {', '.join(near)}." if near else "") + \
             " Use `docmem find`, and `docmem map add` for what you find."
     adds = added(db)
@@ -923,12 +947,12 @@ def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
     parts = [n for n, x in cs.items() if x["parent"] == name and n != name]
     if parts:
         out.append(f"Has parts: {', '.join(parts[:20])}")
-    words = set(_key(name).split())
+    own = set(_key(name).split())
     like = [f"{n} ({len(x['facts'])})" for n, x in cs.items() if n != name and n not in parts and x["facts"]
-            and (words <= set(_key(n).split()) or set(_key(n).split()) <= words)]
+            and (own <= set(_key(n).split()) or set(_key(n).split()) <= own)]
     if like:
         out.append(f"See also the cards: {', '.join(like[:8])}")
-    out += ["", "## Facts (ID, statement, [variant], source)"]
+    lines: list[str] = []
     groups: dict[tuple, list[dict]] = {}
     for f in sorted(c["facts"], key=lambda f: (f["attribute"].lower(), f["value"])):
         groups.setdefault((f["attribute"].lower(), f["value"], f["id"] in wrong, f["id"] in stale), []).append(f)
@@ -941,12 +965,19 @@ def render_card(db, query: str, stale: set[str] = frozenset()) -> str:
             mark = " **STALE: its document changed, read it again**"
         vs = list(dict.fromkeys(v for x in same for v in x["variants"]))
         who = sorted({re.sub(r"[_\s]+", " ", x["subject"]).capitalize() for x in same if x["subject"]})
-        out.append(f"- {f['id']} " + (f"{', '.join(who)}: " if who else "") + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
+        lines.append(f"- {f['id']} " + (f"{', '.join(who)}: " if who else "") + (f"{f['attribute']}: " if f["attribute"] else "") + f["value"]
                    + (f" [{', '.join(vs)}]" if vs else "") + " `" + "`, `".join(dict.fromkeys(x["source"] for x in same)) + "`" + mark)
+    some = _having(lines, words)
+    out += ["", "## Facts (ID, statement, [variant], source)" + (f": {len(some)} of {len(lines)}, those with {words!r}" if words else "")]
+    if len(some) > LONG_CARD:
+        out.append(f"{len(some)} facts. `docmem map show \"{name}\" --words \"mass thrust\"` gives only those with one of the words.")
+    out += some
     if c["interfaces"]:
-        out += ["", "## Interfaces"] + [
+        links = [
             f"- {i['name'] or i['medium']}: {i['from']} → {i['to']}" + (f", {i['medium']}" if i["name"] and i["medium"] else "")
             + (f" ({i['details']})" if i["details"] else "") + f" `{i['source']}`" for i in c["interfaces"]]
+        links = _having(links, words)
+        out += ["", "## Interfaces", *links] if links else []
     ids = {f["id"] for f in c["facts"]}
     conf = [f"- {x['what']} ({', '.join(x['ids'])})" for x in data.get("conflicts", []) if ids & set(x["ids"])]
     conf += [f"- {a['text']} (`{'` vs `'.join(s['at'] for s in a['sources'])}`)" for a in adds
@@ -979,7 +1010,9 @@ def main(argv=None) -> None:
     s = sub.add_parser("show", help="the overview, or the card of one component")
     add_db_argument(s)
     s.add_argument("component", nargs="*", help="component names; none = the overview")
-    s.add_argument("--all", action="store_true", help="list every component name")
+    s.add_argument("--list", default="", choices=LISTS, help="one section of the overview in full")
+    s.add_argument("--words", default="", help="only entries that have one of these words (with a component or --list)")
+    s.add_argument("--all", action="store_true", help="the same as --list components")
     d = sub.add_parser("add", help="add something you read that the map lacks")
     add_db_argument(d)
     d.add_argument("text", help="one short statement with the source's own numbers")
@@ -1008,10 +1041,12 @@ def main(argv=None) -> None:
                                            about=a.about, every=a.every))))
     elif a.action == "show":
         stale = asyncio.run(stale_ids(kb))
-        if a.all:
-            print("\n".join(f"{c['name']}: {len(c['facts'])} facts" for c in cards(a.db).values()))
+        if a.words and not (a.component or a.list or a.all):
+            ap.error("--words needs a component or --list")
+        if a.list or a.all:
+            print(render(a.db, stale, a.list or "components", a.words))
         else:
-            print("\n\n".join(render_card(a.db, c, stale) for c in a.component) or render(a.db, stale))
+            print("\n\n".join(render_card(a.db, c, stale, a.words) for c in a.component) or render(a.db, stale))
     else:
         from . import sources
 
