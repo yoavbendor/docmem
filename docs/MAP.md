@@ -52,6 +52,9 @@ documents ──► 1 sort ──► 2 read ──► 3 join names ──► 4 o
 
 A later build reads only new and changed documents, then repeats steps 3 to 5. So the map grows with the KB.
 
+One build runs at a time on a KB. A second one says so, waits, and then reads only what the first has not. Readers can
+add to the map while a build runs. To read faster, give one build more `--workers`.
+
 ## The overview
 
 | Section | Content |

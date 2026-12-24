@@ -28,6 +28,7 @@ All six are done.
 | The document's hash was stored before its vectors and keywords | After an embedding failure or a crash, the next run called the document "unchanged"; it was never searchable | Texts are embedded before anything is written, and the hash is written last |
 | A crash while a changed document was being replaced | Half-old, half-new content, taken as complete if the file was then reverted | The stored hash is blanked first; the next run does that document again |
 | Two processes writing the keyword index took the same passage numbers | A search for "pump" returned the passage about "valve" | A lock, and numbers given out at the write |
+| Two map builds at once wrote the same files | One crashed, both paid the model for the same documents, and the last overview could miss documents | One build at a time: a second waits, then reads only what is left |
 | A crash between the two keyword tables | The passage could never be found by keyword | Detected when the index is opened, and written again |
 | `upgrade-enrichment` deleted the old enrichment even when every model call failed, and dropped the original file name | Lost summaries, entities and names | The old enrichment stays, `docs_failed` counts it, all file fields are kept |
 

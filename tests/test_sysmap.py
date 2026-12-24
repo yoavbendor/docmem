@@ -1,6 +1,8 @@
 """The system map: extraction checks, joining, growth by new documents and by readers, bounded overview."""
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -95,6 +97,45 @@ def test_only_changed_documents_are_read_again(rig):
     st = _run(sysmap.build(kb, chat, workers=1, log=lambda *a: None))
     assert (st["read"], st["unchanged"], st["conflicts"]) == (1, 2, 1)
     assert "4.5 A against 5 A" in sysmap.render(db)
+
+
+class SlowChat(FakeChat):
+    def complete(self, *args, **kwargs):
+        time.sleep(0.1)
+        return super().complete(*args, **kwargs)
+
+
+def test_a_second_build_waits_and_reads_nothing_twice(tmp_path, monkeypatch):
+    db, kb = _build_corpus_kb(tmp_path, monkeypatch)
+    chats, stats, said = [SlowChat(), SlowChat()], {}, []
+
+    def one(i):
+        stats[i] = _run(sysmap.build(kb, chats[i], workers=2, log=lambda *a: said.append(a[0])))
+
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert sorted((stats[i]["read"], stats[i]["unchanged"]) for i in range(2)) == [(0, 2), (2, 0)]
+    assert min(c.usage["calls"] for c in chats) == 0
+    assert sum("another build" in s for s in said) == 1
+    assert stats[0]["facts"] == stats[1]["facts"] == 2
+
+
+def test_a_reader_can_add_while_a_build_runs_and_a_failed_build_frees_the_map(rig):
+    _, db, kb, chat, _ = rig
+    note = {}
+
+    class Broken(FakeChat):
+        def complete(self, *args, **kwargs):
+            note.update(_run(sysmap.add(kb, "No document gives the mass", kind="gap", searched=["mass", "weight", "kg"])))
+            raise KeyError("model gone")
+
+    with pytest.raises(KeyError):
+        _run(sysmap.build(kb, Broken(), workers=1, force=True, log=lambda *a: None))
+    assert "added" in note
+    assert _run(sysmap.build(kb, chat, workers=1, log=lambda *a: None))["added"] == 1
 
 
 def test_a_reader_adds_only_what_was_read_and_is_supported(rig):

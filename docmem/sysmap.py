@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -30,7 +31,7 @@ from pathlib import Path
 import re
 import time
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from . import catalog, store
 
@@ -114,9 +115,29 @@ def _read(path: Path, default):
         return default
 
 
-def _lock(db) -> FileLock:
+def _lock(db, name: str = ".lock") -> FileLock:
     _dir(db).mkdir(parents=True, exist_ok=True)
-    return FileLock(str(_dir(db) / ".lock"))
+    return FileLock(str(_dir(db) / name))
+
+
+@asynccontextmanager
+async def _only_build(db, log):
+    """One build of a map at a time: a second one waits, then finds the documents the first has read. The lock
+    is not the one of `add`, so readers can add while a build runs; it goes when its process ends, however."""
+    lock, told = _lock(db, ".build.lock"), False
+    while True:
+        try:
+            lock.acquire(timeout=0)
+            break
+        except Timeout:
+            if not told:
+                log("docmem map: another build of this map is running; waiting for it to finish")
+                told = True
+            await asyncio.sleep(0.5)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _doc_file(db, uri: str) -> Path:
@@ -686,7 +707,14 @@ async def build(kb, chat, *, workers: int = 4, only: str = "", limit: int = 0, f
     """Bring the map up to date: read the documents that are new or changed since the last build (those
     whose path contains ``only``, at most ``limit``), drop those gone, then join. Interrupted, it keeps
     every document it finished. A large collection is first sorted (`_triage`), and only documents about its
-    subject are read, unless ``every``."""
+    subject are read, unless ``every``. While another build of the same map runs, it waits."""
+    async with _only_build(kb.root, log):
+        return await _build(kb, chat, workers=workers, only=only, limit=limit, force=force, join=join, about=about,
+                            every=every, log=log)
+
+
+async def _build(kb, chat, *, workers: int, only: str, limit: int, force: bool, join: bool, about: str, every: bool,
+                 log) -> dict:
     from . import documents, sources
     from .local_llm import LocalChat
     from .surf import doc_label
