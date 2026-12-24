@@ -52,6 +52,13 @@ RERANK_SYSTEM = (
     "2 = partly answers, 3 = answers it.")
 
 
+def ranked(hits: list[dict]) -> list[dict]:
+    """The hits with their "rank" set to their place in the list."""
+    for i, h in enumerate(hits, 1):
+        h["rank"] = i
+    return hits
+
+
 async def retrieve(question: str, k: int, candidates: int | None = None):
     """The nearest passages: [{rank, distance, uri, path, offset, length, line, end_line, sha256, ...}]."""
     graph, vector = await store.engines()
@@ -71,8 +78,7 @@ async def retrieve(question: str, k: int, candidates: int | None = None):
         hits.append({"distance": round(float(r.score), 4), **{k_: n[k_] for k_ in (
             "id", "name", "path", "offset", "length", "line", "end_line", "sha256", "section_offset",
             "section_length")}, "extractor": n.get("extractor", ""), "doc_sha256": n.get("doc_sha256", "")})
-    for i, h in enumerate(hits, 1):
-        h["rank"] = i
+    for h in ranked(hits):
         h["uri"] = h.pop("name")
     return hits, {"vector_ms": round((t_vec - t) * 1000, 1),
                   "embed_ms": round((t_embed - t) * 1000, 1),
@@ -189,10 +195,29 @@ async def hybrid(question: str, k: int, db, use_hierarchy: bool = False):
     by_id = {h["id"]: h for h in vec}
     missing = [p for p in top if p not in by_id]
     by_id.update({h["id"]: h for h in await hits_for(missing, {})})
-    out = [by_id[p] for p in top if p in by_id]
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
-    return out, timing
+    return ranked([by_id[p] for p in top if p in by_id]), timing
+
+
+async def within(question: str, uris: set[str], k: int, db=None) -> list[dict]:
+    """The k best passages of the given documents, however low they rank in the whole index: every passage of
+    these documents is compared with the question, and with ``db`` its keyword rank is fused in as in hybrid."""
+    from .keywords import KeywordIndex
+
+    graph, _ = await store.engines()
+    ids = [n["id"] for n in await store.nodes_of(graph, "DocPassage", sorted(uris))]
+    if not ids:
+        return []
+    distance = await distances(question, ids)
+    rankings = [sorted(distance, key=distance.get)]
+    if db and (Path(db) / "system" / "databases" / "docmem_keywords.lancedb").exists():
+        wanted = set(ids)
+        rankings.append([pid for pid, _ in KeywordIndex(db).search(question, None) if pid in wanted])
+    score: dict[str, float] = {}
+    for ranking in rankings:
+        for i, pid in enumerate(ranking[:3 * k], 1):
+            score[pid] = score.get(pid, 0) + 1 / (60 + i)
+    top = sorted(score, key=lambda p: -score[p])[:k]
+    return ranked(await hits_for(top, {pid: round(d, 4) for pid, d in distance.items()}))
 
 
 async def expand_terms(question: str, hits, n: int, db, terms: int = 8):
@@ -211,9 +236,7 @@ async def expand_terms(question: str, hits, n: int, db, terms: int = 8):
     added = [h for h in await best_of(question, cands, 3 * n) if h["uri"] not in docs][:n]
     for h in added:
         h["via"] = ["terms: " + ", ".join(rare[:4])]
-    out = hits + added
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
+    out = ranked(hits + added)
     return out, [h["via"] for h in added]
 
 
@@ -410,9 +433,7 @@ async def expand_links(question: str, hits, n: int, max_degree: int, weights: st
         added = await best_of(question, cands, n)
         for h in added:
             h["via"] = cands[h["id"]]
-    out = hits + added
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
+    out = ranked(hits + added)
     return out, [h["via"] for h in added]
 
 
@@ -446,9 +467,7 @@ async def expand_concepts(question: str, hits, n: int, scheme: str | None = None
     added = await best_of(question, cands, n)
     for h in added:
         h["via"] = cands[h["id"]]
-    out = hits + added
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
+    out = ranked(hits + added)
     return out, [h["via"] for h in added]
 
 
@@ -505,9 +524,7 @@ async def expand_parts(question: str, hits, per_part: int):
                 have.add(h["id"])
                 h["via"] = [f"part: {part}"]
                 added.append(h)
-    out = hits + added
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
+    out = ranked(hits + added)
     return out, [h["via"] for h in added]
 
 
@@ -564,9 +581,7 @@ async def expand_pivot(question: str, hits, n: int, scheme: str | None, concepts
     added = best_per_document(await best_of(question, cands, len(cands)), n)
     for h in added:
         h["via"] = cands[h["id"]]
-    out = hits + added
-    for i, h in enumerate(out, 1):
-        h["rank"] = i
+    out = ranked(hits + added)
     return out, [h["via"] for h in added], picks
 
 
@@ -800,14 +815,13 @@ async def follow(queries: list[str], hits, a, omitted=None, source_details=None,
                 have.add(h["id"])
                 hits.append(h)
     hits = hits[:a.max_passages]
-    for i, h in enumerate(hits, 1):
-        h["rank"] = i
+    ranked(hits)
     return hits
 
 
 async def ask_one(question: str, a, chat):
     sources.begin_query()
-    before = chat.usage["calls"] if chat else 0
+    calls_before = chat.usage["calls"] if chat else 0
     use_hierarchy = bool(getattr(a, "hierarchy", False))
     no_learn = bool(getattr(a, "no_learn", False))
     if a.keywords:
@@ -848,8 +862,7 @@ async def ask_one(question: str, a, chat):
             })
     if _boosted:
         hits = _boosted + hits
-        for i, h in enumerate(hits, 1):
-            h["rank"] = i
+        ranked(hits)
     timing["catalog_ms"] = round((time.perf_counter() - _t_cat) * 1000, 1)
     linked = []
     pivots = []
@@ -884,13 +897,13 @@ async def ask_one(question: str, a, chat):
         timing["concepts_ms"] = round((time.time() - t) * 1000, 1)
     if a.links:
         t = time.time()
-        before = dict(a.decider.stats) if a.decider else None
+        decided = dict(a.decider.stats) if a.decider else None
         hits, by_links = await expand_links(question, hits, a.links, a.link_max_degree, a.link_weights,
                                             a.link_lambda, a.decider, a.max_bytes, a.decision_log)
         linked += by_links
         timing["links_ms"] = round((time.time() - t) * 1000, 1)
-        if before is not None:
-            timing["decide"] = {k: round(a.decider.stats[k] - before[k], 3) for k in before}
+        if decided is not None:
+            timing["decide"] = {k: round(a.decider.stats[k] - decided[k], 3) for k in decided}
     t = time.time()
     source_details = []
     hits = read_hits(hits, a.context, a.max_bytes, source_details)
@@ -926,8 +939,7 @@ async def ask_one(question: str, a, chat):
 
         t = time.time()
         hits = hits + align.aligned_items(question, hits, a)
-        for i, h in enumerate(hits, 1):
-            h["rank"] = i
+        ranked(hits)
         timing["aligned_s"] = round(time.time() - t, 2)
     text = None
     searches = []
@@ -997,7 +1009,7 @@ async def ask_one(question: str, a, chat):
                                 'documents': len(group['uris'])} for name, group in grouped.items()}
     timing['all_source_reads_s'] = round(sum(item['seconds'] for item in source_details), 3)
     timing['source_details'] = source_details
-    calls = chat.usage["calls"] - before if chat else 0
+    calls = chat.usage["calls"] - calls_before if chat else 0
     return {"question": question, "answer": text, "hits": hits, "timing": timing,
             "searches": searches, "calls": calls, "linked": linked, "pivot_concepts": pivots,
             "omitted_sources": omitted}

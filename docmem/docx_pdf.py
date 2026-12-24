@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import hashlib
 import io
-import json
 import os
 import tempfile
 import urllib.parse

@@ -562,7 +562,7 @@ def _overview(chat, db, data: dict) -> dict:
                      + (f"; authority for {'; '.join(r['authority_for'][:2])}" if r["authority_for"] else "") for r in recs[:200])
     comps = "\n".join(f"- {c['name']} ({c['kind'] or 'other'}; {_variants(c['variants']) or 'variant not stated'}): "
                       f"{', '.join(sorted({f['attribute'] for f in c['facts'] if f['attribute']})[:8])}" for c in cs[:300])
-    obj = _ask(chat, OVERVIEW, f"Variants:\n" + "\n".join(f"- {v['name']}: {v['summary']}" for v in data["variants"])
+    obj = _ask(chat, OVERVIEW, "Variants:\n" + "\n".join(f"- {v['name']}: {v['summary']}" for v in data["variants"])
                + f"\n\nDocuments:\n{docs}\n\nComponents (kind; variants): attributes stated\n{comps}")
     labels, names = {r["label"] for r in recs}, {c["name"] for c in cs}
     return {"system": _text(obj.get("system")), "main": [n for n in _strings(obj.get("main")) if n in names],
