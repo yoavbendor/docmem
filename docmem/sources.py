@@ -33,6 +33,7 @@ from .extract import RENDERERS
 USER_AGENT = "docmem/0.2 (document index)"  # DOCMEM_USER_AGENT replaces it: Wikimedia asks for a contact in it
 WIKI_OLDID = re.compile(r"^https://en\.wikipedia\.org/w/index\.php\?oldid=(\d+)$")
 TRIES = 5
+STRUCTURED_LOCAL = ("excel-rows/1", "arxml-elements/1", "csv-rows/1", "csv-rows/2")
 
 # SharePoint aliases may name the same item with different sharing codes.
 # Keep verified wikitext only in this process; render each title separately.
@@ -301,6 +302,9 @@ def clear_read_cache():
     from .structured import read_bridge, read_local
     read_local.cache_clear()
     read_bridge.cache_clear()
+    from . import readers
+    readers.clear_cache()
+    _file_sha256.cache_clear()
 
 
 def read_span(
@@ -347,58 +351,45 @@ def read_span(
     return text, status
 
 
-def _read_span_impl(
-    uri: str,
-    offset: int,
-    length: int,
-    sha256: str | None = None,
-    extractor: str | None = None,
-    doc_sha256: str | None = None,
-    title: str | None = None,
-):
-    if uri.startswith('docmem-structured://'):
+@lru_cache(maxsize=64)
+def _file_sha256(path, mtime_ns: int, size: int) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _file_span(uri: str, offset: int, length: int, sha256: str | None, doc_sha256: str | None):
+    """A span of a local file, which has its own hash or, like a whole section, only the document's."""
+    if sha256 is None and doc_sha256 is not None:
+        path = store.uri_path(uri)
+        try:
+            at = path.stat()
+            if _file_sha256(path, at.st_mtime_ns, at.st_size) != doc_sha256:
+                return "", "changed"
+        except (FileNotFoundError, NotADirectoryError):
+            return "", "missing"
+    return store.read_span(uri, offset, length, sha256)
+
+
+def _document(uri: str, extractor: str | None, doc_sha256: str | None, title: str | None):
+    """(the text the passage offsets count in, status) of a document that is not a plain local file."""
+    if uri.startswith("docmem-structured://"):
         from .structured import read_bridge
 
-        md, status = read_bridge(uri, doc_sha256, extractor)
-        if status != 'ok':
-            return '', status
-        data = md[offset : offset + length]
-        if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-            return data.decode('utf-8', 'replace'), 'changed'
-        return data.decode('utf-8', 'replace'), 'ok'
-    if uri.startswith('file://') and extractor in ('excel-rows/1', 'arxml-elements/1', 'csv-rows/1', 'csv-rows/2'):
-        from .structured import read_local
-
-        md, status = read_local(uri, doc_sha256, extractor)
-        if status != 'ok':
-            return '', status
-        data = md[offset : offset + length]
-        if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-            return data.decode('utf-8', 'replace'), 'changed'
-        return data.decode('utf-8', 'replace'), 'ok'
-    if uri.startswith('file://') and extractor:
-        from . import readers
-
-        if readers.get(extractor) is not None:
-            md, status = readers.read_local(uri, doc_sha256, extractor)
-            if status != 'ok':
-                return '', status
-            data = md[offset : offset + length]
-            if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-                return data.decode('utf-8', 'replace'), 'changed'
-            return data.decode('utf-8', 'replace'), 'ok'
-    if uri.startswith('docmem-docx://'):
+        return read_bridge(uri, doc_sha256, extractor)
+    if uri.startswith("docmem-docx://"):
         from .docx_pdf import read_markdown
 
-        md, status = read_markdown(uri, doc_sha256)
-        if status != 'ok':
-            return '', status
-        data = md[offset : offset + length]
-        if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-            return data.decode('utf-8', 'replace'), 'changed'
-        return data.decode('utf-8', 'replace'), 'ok'
+        return read_markdown(uri, doc_sha256)
     if uri.startswith("file://"):
-        return store.read_span(uri, offset, length, sha256)
+        if extractor in STRUCTURED_LOCAL:
+            from .structured import read_local
+        else:
+            from .readers import read_local
+
+        return read_local(uri, doc_sha256, extractor)
     from . import confluence, mediawiki
 
     m = WIKI_OLDID.match(uri)
@@ -413,15 +404,31 @@ def _read_span_impl(
     if title is None:
         raise ValueError(f"{uri}: a passage of an extracted text needs the document's title")
     if m:
-        md, status = _markdown(int(m.group(1)), title, doc_sha256, extractor)
-    elif w:
-        md, status = _mediawiki_markdown(w.group("index"), int(w.group("revid")), title, doc_sha256, extractor)
-    else:
-        md, status = _confluence_markdown(c.group("base"), c.group("id"), int(c.group("version")), title,
-                                          doc_sha256, extractor)
+        return _markdown(int(m.group(1)), title, doc_sha256, extractor)
+    if w:
+        return _mediawiki_markdown(w.group("index"), int(w.group("revid")), title, doc_sha256, extractor)
+    return _confluence_markdown(c.group("base"), c.group("id"), int(c.group("version")), title,
+                                doc_sha256, extractor)
+
+
+def _read_span_impl(
+    uri: str,
+    offset: int,
+    length: int,
+    sha256: str | None = None,
+    extractor: str | None = None,
+    doc_sha256: str | None = None,
+    title: str | None = None,
+):
+    if uri.startswith("file://") and extractor not in STRUCTURED_LOCAL:
+        from . import readers
+
+        if not extractor or readers.get(extractor) is None:
+            return _file_span(uri, offset, length, sha256, doc_sha256)
+    md, status = _document(uri, extractor, doc_sha256, title)
     if status != "ok":
         return "", status
     data = md[offset : offset + length]
     if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-        return data.decode("utf-8", "replace"), "changed"
-    return data.decode("utf-8", "replace"), "ok"
+        status = "changed"
+    return data.decode("utf-8", "replace"), status

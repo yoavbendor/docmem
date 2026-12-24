@@ -34,30 +34,33 @@ import sys
 from pathlib import Path
 
 from . import PROTOCOL
-from .links import markdown_links
+from .links import closes_fence, markdown_links
 
-HEADING = re.compile(rb"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
-FENCE = re.compile(rb"^[ \t]{0,3}(```|~~~)")
+# a closing run of # needs a space before it ("# Learn C#" is about C#)
+HEADING = re.compile(rb"^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+FENCE = re.compile(rb"^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
+BOM = b"\xef\xbb\xbf"
 SENTENCE_END = re.compile(rb"[.!?][\"')\]]*[ \t\n]+(?=[A-Z0-9\"'(\[])")
 SUFFIXES = (".md", ".markdown", ".mdx", ".txt")
 
 
-def blocks(data: bytes, headings: bool = True):
+def blocks(data: bytes, headings: bool = True, start_at: int = 0):
     """Yield ("heading", level, title, start, end, line) and ("block", None, None, start, end, line):
     byte ranges of headings and of blank-line separated blocks (a fenced code block is one block).
     With headings=False (code and text files) no line is a heading or a fence: every blank-line
-    separated run is a block, so a '#' comment (CMake, YAML) is not a section."""
-    pos, line_no = 0, 1
+    separated run is a block, so a '#' comment (CMake, YAML) is not a section. Reading starts at byte
+    ``start_at``, the start of a line; offsets and line numbers are those of the whole ``data``."""
+    pos, line_no = start_at, 1 + data.count(b"\n", 0, start_at)
     cur_start = cur_line = None
     in_fence = None
-    for raw in data.splitlines(keepends=True):
+    for raw in data[start_at:].splitlines(keepends=True):
         start, end = pos, pos + len(raw)
         line = raw.rstrip(b"\r\n")
         pos = end
         this_line = line_no
         line_no += 1
         if headings and in_fence is not None:
-            if line.lstrip().startswith(in_fence):
+            if closes_fence(line, in_fence):
                 in_fence = None
             continue
         m = FENCE.match(line) if headings else None
@@ -140,10 +143,6 @@ def passages_of(data: bytes, items, target_words: int, max_words: int, split=spl
     return out
 
 
-def line_at(data: bytes, offset: int, base_offset: int, base_line: int) -> int:
-    return base_line + data.count(b"\n", base_offset, offset)
-
-
 YAML_SUFFIXES = (".yaml", ".yml")
 FRONT_MATTER = re.compile(rb"\A---[ \t]*\r?\n(.*?\r?\n)?---[ \t]*(?:\r?\n|\Z)", re.S)
 FRONT_TITLE = re.compile(rb"^title:[ \t]*(.+?)[ \t]*$", re.M)
@@ -159,13 +158,15 @@ def file_label(path: Path, name: str) -> str:
 
 
 def front_matter(data: bytes):
-    """(end, title) of a leading YAML front matter block (Jekyll, Hugo, MkDocs); (0, None) without one."""
-    m = FRONT_MATTER.match(data)
+    """(end, title) of a leading YAML front matter block (Jekyll, Hugo, MkDocs): where the text starts, after a
+    byte order mark if there is one."""
+    lead = len(BOM) if data.startswith(BOM) else 0
+    m = FRONT_MATTER.match(data[lead:])
     if not m:
-        return 0, None
+        return lead, None
     t = FRONT_TITLE.search(m.group(1) or b"")
     title = t.group(1).decode("utf-8", "replace").strip().strip("\"'") if t else None
-    return m.end(), title or None
+    return lead + m.end(), title or None
 
 
 def heading_text(title: str) -> str:
@@ -217,9 +218,10 @@ def yaml_context(data: bytes):
 
     if root is not None:
         visit(root, 0)
+    spans.sort(key=lambda s: s[2])
 
     def at(line: int):
-        return [label for first, last, _, label in sorted(spans, key=lambda s: s[2])
+        return [label for first, last, _, label in spans
                 if first <= line <= last and (first < line or last > line)]
     return at
 
@@ -262,12 +264,10 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     if links is None:
         links = [] if "extractor" in doc else markdown_links(data, uri, id_patterns)
     links = sorted(links, key=lambda r: r["offset"])
-    events = list(blocks(data, headings=markdown))
-    fm_title = None
+    # a leading front matter block is metadata, not a passage; its title names a page with no "# " heading
+    text_at, fm_title = front_matter(data) if markdown else (0, None)
+    events = list(blocks(data, markdown, text_at))
     if markdown:
-        # a leading front matter block is metadata, not a passage; its title names a page with no "# " heading
-        fm_end, fm_title = front_matter(data)
-        events = [e for e in events if e[3] >= fm_end]
         events = [(k, lvl, heading_text(t), s, e, ln) if k == "heading" else (k, lvl, t, s, e, ln)
                   for k, lvl, t, s, e, ln in events]
     title = doc.get("title") or next((t for kind, lvl, t, *_ in events if kind == "heading" and lvl == 1),
@@ -282,10 +282,12 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     for lvl, t, s, ln in heads:
         stack = [x for x in stack if x[0] < lvl] + [(lvl, t)]
         sections.append(([x[1] for x in stack], lvl, s, ln))
-    n_sections = 0
-    for i, (spath, lvl, s, ln) in enumerate(sections):
-        end = next((sections[j][2] for j in range(i + 1, len(sections)) if sections[j][1] <= lvl), len(data))
-        n_sections += 1
+    ends, open_ = [len(data)] * len(sections), []  # open_: the sections a next heading may still close
+    for i, (_, lvl, s, _) in enumerate(sections):
+        while open_ and sections[open_[-1]][1] >= lvl:
+            ends[open_.pop()] = s
+        open_.append(i)
+    for (spath, lvl, s, ln), end in zip(sections, ends):
         yield {"type": "section", "uri": uri, "path": spath, "level": lvl, "offset": s, "length": end - s,
                "line": ln}
 
@@ -293,12 +295,14 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     n_passages = 0
     group, cur_path = [], [title] if not heads or heads[0][0] != 1 else []
     head_i = -1
+    counted_to, line = 0, 1  # passages come in order, so lines are counted once
 
     def flush():
-        nonlocal n_passages
+        nonlocal n_passages, counted_to, line
         for a, b in passages_of(data, group, target_words, max_words, split):
             span = data[a:b]
-            line = line_at(data, a, 0, 1)
+            line += data.count(b"\n", counted_to, a)
+            counted_to = a
             n_passages += 1
             path = cur_path or [title]
             if context is not None:  # the YAML nodes enclosing the whole passage, not only its first line
@@ -323,7 +327,7 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     for r in links:
         yield {"type": "link", "uri": uri, "offset": r["offset"], "length": r["length"], "anchor": r["anchor"],
                "target": r["target"], "kind": r["kind"], "fragment": r["fragment"]}
-    yield {"type": "end", "uri": uri, "sections": n_sections, "passages": n_passages, "links": len(links)}
+    yield {"type": "end", "uri": uri, "sections": len(sections), "passages": n_passages, "links": len(links)}
 
 
 def scan_indexed_file(path: Path, extractor: str | None, target_words: int = 180, max_words: int = 320):
@@ -395,7 +399,7 @@ def main(argv=None):
         if not x.startswith("."):
             ap.error(f"--ext: {x!r} is not a suffix (start it with a dot)")
     out = sys.stdout
-    uris = []
+    uris, unread = [], []
     out.write(json.dumps({"type": "scan_start", "protocol": PROTOCOL}) + "\n")
     reader_suffixes = tuple(x for r in use_readers for x in r.suffixes if x not in exts)
     for f in iter_files(a.roots, exts, a.name, a.include_hidden, reader_suffixes):
@@ -406,12 +410,20 @@ def main(argv=None):
             recs = scan_file(f, a.target_words, a.max_words, a.id_pattern, reader=reader)
         else:
             recs = scan_file(f, a.target_words, a.max_words, a.id_pattern)
+        uris.append(f.resolve().as_uri())  # a file that cannot be read still exists: --prune keeps what is indexed
+        try:
+            recs = list(recs)
+        except Exception as e:  # a reader's library may raise anything on a damaged file
+            unread.append(f)
+            print(f"docmem scan: skipped {f}: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
         for rec in recs:
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        uris.append(f.resolve().as_uri())
     out.write(json.dumps({"type": "scan_end", "roots": [Path(r).resolve().as_uri() for r in a.roots],
                           "uris": uris}) + "\n")
     out.flush()
+    if unread:
+        print(f"docmem scan: {len(unread)} of {len(uris)} files could not be read", file=sys.stderr)
 
 
 if __name__ == "__main__":
