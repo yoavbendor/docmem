@@ -339,6 +339,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       color: var(--muted);
       padding: 0 4px;
     }
+    /* --- system map tab and value panel --- */
+    .card-sample {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.45;
+      background: var(--card-2); border: 1px solid var(--border-soft); border-radius: 10px; padding: 12px 14px;
+      white-space: pre-wrap; margin: 0; color: var(--fg);
+    }
+    .span-2 { grid-column: 1 / -1; }
+    .value-panel { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+    .value-panel h2 { margin: 2px 0 0; font-size: 24px; }
+    .value-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .value-grid .subcard { margin: 0; }
+    .flow-strip { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
+    .flow-strip span { background: var(--card-2); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; }
+    .flow-strip i { color: var(--muted); font-style: normal; }
   </style>
 </head>
 <body>
@@ -495,7 +509,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <span id="stageDetailText">
           <strong>Nanolance Store:</strong> Single local directory of open Lance v2.2 tables written in C++ (~2.5 MB stripped). Stores graph nodes/edges, 4-level vectors, BM25 postings, learned aliases, and SKOS concepts — zero passage text.
         </span>
-        <span id="stageBadge" class="pill">14x faster retrieval</span>
+        <span id="stageBadge" class="pill">Map-guided search</span>
       </div>
     </section>
 
@@ -506,6 +520,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="ontology">Always-On SKOS Ontology</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="rag">Normal (Graph)RAG vs. Docmem</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="nanolance">Nanolance &amp; Overall Pros / Cons</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="map">The System Map &amp; Cards</button>
       </div>
 
       <!-- TAB 1 -->
@@ -599,7 +614,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <div class="sub-title c-primary">What Makes Docmem Special</div>
           <ul>
             <li><strong>Zero-text pointer index:</strong> stores only <code>(URI, offset, length, SHA-256)</code> + vectors.</li>
-            <li><strong>Cryptographic read-back:</strong> checks live eTag/version + SHA-256; flags <code>[CHANGED]</code> explicitly.</li>
+            <li><strong>Hash-checked read-back:</strong> checks the live eTag/version and the SHA-256 of each cited range; flags <code>[CHANGED]</code> explicitly.</li>
             <li><strong>Offset-aware incremental diff:</strong> editing top of a 700 KB file re-embeds 1 passage, shifts 848 graph-only.</li>
             <li><strong>4-level pyramid + Weiszfeld centroids + SKOS:</strong> zero-LLM hierarchy &amp; cross-doc pivot.</li>
             <li><strong>Demand-driven learned catalog &amp; 4-verb agent facade:</strong> <code>find · read · trace · note</code> with zero-URI-read search.</li>
@@ -613,7 +628,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <div class="sub-title c-success">What Is Good (Nanolance + Docmem)</div>
           <ul>
             <li><strong>Tiny single-engine stack:</strong> ~2.5 MB C++ library replaces separate Graph DB + Vector DB (~165 MB Rust Lance).</li>
-            <li><strong>Fast &amp; compact:</strong> 14× faster retrieval vs. Ladybug/cognee; columnar bitpacking/RLE/dict/FSST + zero-copy Arrow.</li>
+            <li><strong>Lean, columnar index:</strong> vectors, pointers and graph links in Lance tables (bitpacking, RLE, dictionary, FSST, zero-copy Arrow). The map and cards are built from the same graph.</li>
             <li><strong>Open &amp; lock-free reads:</strong> standard Lance v2.2 readable by stock pylance/Polars/DuckDB; readers take no locks.</li>
             <li><strong>Right-sized graph:</strong> 1–2 hop lookups map cleanly to filtered columnar scans without Cypher overhead.</li>
             <li><strong>Trust &amp; compliance:</strong> zero text in DB, egress isolation, claim-level <code>--diligent</code> citations.</li>
@@ -627,6 +642,91 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <li><strong>Single-writer FileLock:</strong> crawlers, rebuilds &amp; compaction serialize (local single-user design).</li>
             <li><strong>Hybrid sidecars:</strong> mutable crawl/refresh queues &amp; LRU cache still use SQLite + JSONL sidecars.</li>
             <li><strong>Live read-back dependency:</strong> uncached or modified sources require bridge/network/auth at answer time.</li>
+          </ul>
+        </div>
+      </div>
+      <!-- TAB 5: THE SYSTEM MAP AND ITS CARDS -->
+      <div id="tab-map" class="tab-panel grid-2">
+        <div class="subcard accent-primary">
+          <div class="sub-title c-primary">The map: a picture of the system before the search</div>
+          <ul>
+            <li><strong>Overview:</strong> what the system is, its variants, which document to trust for what, its components and interfaces.</li>
+            <li><strong>Contradictions:</strong> two documents that disagree about one component, both named.</li>
+            <li><strong>Gaps:</strong> subjects no document covers, so the reader asks for a source instead of searching.</li>
+          </ul>
+          <p class="muted">The map holds claims and line numbers, not copies of the text. A claim is dropped when its numbers are not in the document.</p>
+        </div>
+        <div class="subcard accent-success">
+          <div class="sub-title c-success">Cards: one node per component, joined across documents</div>
+          <ul>
+            <li>Every fact about one component from every document, each with its variant and its source line.</li>
+            <li>Names are joined: "ctrl_board", "Control Board" and "main controller" become one card.</li>
+            <li><strong>See also</strong> links connect similar cards that are not certainly the same thing.</li>
+            <li>Flags say when a reader found a source that says otherwise, or when a source changed since.</li>
+          </ul>
+        </div>
+        <div class="subcard span-2 accent-primary">
+          <div class="sub-title c-primary">A card (illustrative)</div>
+          <pre class="card-sample"># Inlet pump
+Also called: pump_1, P1, feed pump
+In variants: Rig A, Rig B
+Part of: feed system
+Has parts: motor, relief valve
+See also: pump controller
+
+## Facts (ID, statement, [variant], source)
+- rated flow: 40 l/min [Rig A, Rig B]   rig_a/parts.csv:4
+- rated voltage: 24 V [Rig A]           rig_a/parts.csv:4
+- rated voltage: 28 V [Rig B]           rig_b/parts.csv:4
+
+## Sources that disagree
+- Mass is 3.1 kg in the parts list and 3.4 kg in the manual</pre>
+        </div>
+        <div class="subcard accent-success">
+          <div class="sub-title c-success">How the map and cards help the graph and retrieval</div>
+          <ul>
+            <li>The graph gets edges that search alone does not: component to document, component to interface, and conflict edges between sources.</li>
+            <li>An agent reads the overview first, so it knows what to ask. Then it reads the cards for the components it needs.</li>
+            <li>Every card fact still goes through the same read-back: the cited range is read again and its hash checked.</li>
+            <li>The map is built from the documents incrementally: new and changed documents update it, the rest are not read again.</li>
+          </ul>
+        </div>
+        <div class="subcard accent-warning">
+          <div class="sub-title c-warning">Where it does not help (said up front)</div>
+          <ul class="muted">
+            <li>A single precise question that names its subject: search already does that well.</li>
+            <li>A small collection of a few pages.</li>
+            <li>Collections of well-written articles: the map changes how the answer is found, not much how good it is.</li>
+            <li>The model decides which names are the same and which subjects are components: read the overview once after a build.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- WHY IT MATTERS -->
+    <section class="panel value-panel" aria-labelledby="valueTitle">
+      <div class="sub-title c-success">Why it matters for the investment</div>
+      <h2 id="valueTitle">Less time hunting, fewer silent mistakes, answers that can be audited</h2>
+      <div class="value-grid">
+        <div class="subcard accent-primary">
+          <div class="sub-title c-primary">Less re-searching</div>
+          <ul>
+            <li>People start from the overview and the cards, not from a blank search box.</li>
+            <li>One build serves many questions, and the map grows as documents arrive.</li>
+          </ul>
+        </div>
+        <div class="subcard accent-warning">
+          <div class="sub-title c-warning">Fewer silent mistakes</div>
+          <ul>
+            <li>Contradictions and superseded sources are shown with both names.</li>
+            <li>A changed source is flagged when it is read, not answered from memory.</li>
+          </ul>
+        </div>
+        <div class="subcard accent-success">
+          <div class="sub-title c-success">Auditable and local</div>
+          <ul>
+            <li>Each statement traces to a line in a source file, checked at the time of reading.</li>
+            <li>The index holds vectors, pointers and graph links, on your own servers.</li>
           </ul>
         </div>
       </div>
@@ -668,7 +768,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       },
       store: {
         text: "<strong>Nanolance Store (Zero Text):</strong> One local directory of open Lance v2.2 tables (C++, ~2.5 MB): graph_nodes, graph_edges, 4-level vectors, BM25 postings, learned aliases, and SKOS concepts.",
-        badge: "14x faster retrieval"
+        badge: "Map-guided search"
       },
       query: {
         text: "<strong>Search, Read-Back & Agents:</strong> Hybrid 4-level + BM25 + SKOS pivot discovery with zero URI reads; live/LRU read-back verifies SHA-256 before feeding ask (--diligent, --hops) or small agents (find/read/trace/note).",
@@ -758,8 +858,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 def build_slide(
     *,
     badge: str = "DOCMEM",
-    headline: str = "Zero-Text, Cryptographically Verified GraphRAG on Nanolance",
-    title: str = "Docmem — Interactive Architecture Slide",
+    headline: str = "Graph and map retrieval over your documents, with every answer traceable to its source",
+    title: str = "Docmem — Architecture, system map and cards",
 ) -> str:
     return (
         HTML_TEMPLATE.replace("__BADGE__", html.escape(badge))
@@ -782,10 +882,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--badge", default="DOCMEM", help="header badge label")
     ap.add_argument(
         "--headline",
-        default="Zero-Text, Cryptographically Verified GraphRAG on Nanolance",
+        default="Graph and map retrieval over your documents, with every answer traceable to its source",
         help="slide headline",
     )
-    ap.add_argument("--title", default="Docmem — Interactive Architecture Slide", help="HTML <title>")
+    ap.add_argument("--title", default="Docmem — Architecture, system map and cards", help="HTML <title>")
     args = ap.parse_args(argv)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(
