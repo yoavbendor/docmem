@@ -3,7 +3,7 @@
 > At work: see [WORK.md](WORK.md) to set up from a fresh clone and run the decision-model evaluation.
 >
 > Documents to SysML model: the modeling agent loop lives in **rsysdsl** (`tools/modeling_loop/`, pipeline in its `docs/PIPELINE.md`); docmem is the knowledge base it reads. See [docs/PIPELINE.md](docs/PIPELINE.md).
-> Other file formats: `docmem scan --reader html|rst|pdf|csv|all` (`docmem scan --list-readers`; plugins via the
+> Other file formats: `docmem scan --reader pdf|docx|visio|html|rst|csv|excel|all` (`docmem scan --list-readers`; plugins via the
 > `docmem.readers` entry point, see `docmem/readers.py`).
 
 Index documents into **Lance tables written by nanolance**, keeping vectors and provenance rather than passage text.
@@ -84,7 +84,7 @@ docmem stats --db ~/kb
     own context length and ranked by their best-scoring chunk. The model directory must contain
     `config.json`, `tokenizer.json`, and `onnx/model_quantized.onnx`; inference does not download it.
   - `--no-answer`: skip answer generation; Cohere reranking still calls the configured API server if selected.
-- **Timing:** `ask` reports query embedding, Lance vector search, graph lookup, initial source reads,
+- **Timing:** `ask` reports query embedding, vector search, initial source reads,
   reranking and answer time. Source-read timings group passages by Confluence, bridge SharePoint,
   bridge Polarion, published media and other sources, and also list per-document reads. Repeated
   passages may use the process's in-memory source cache. `answer_s` includes follow-up work when
@@ -151,7 +151,9 @@ One JSON object per line; per document:
 ```
 
 then `{"type":"scan_end","roots":[…],"uris":[…]}`.
-- **Byte ranges:** offsets and lengths count bytes of the file as scanned.
+- **Byte ranges:** offsets and lengths count bytes from the start of the document's text. That is the file itself for
+  markdown, code and text. A PDF, Word, Visio, Excel or HTML file or a wiki page is read whole and converted first, and
+  they count in the text that comes out; the document's `extractor` names the conversion.
 - **Text:** a passage carries its `text` for the indexer to embed; the indexer does not keep it.
 - **Other scanners:** any program that writes this stream can feed the indexer: a web-docs crawler, a PDF scanner. For
   them `uri` may be `https://…`. The `file://` reader in `ask` is the only part that would need a sibling.
@@ -165,10 +167,13 @@ crosses a heading. Each passage is embedded as `"Doc › Chapter › Section\n\n
 Per file:
 - a `DocFile` node: URI, SHA-256, size, title;
 - a `DocSection` node per heading: path, byte range, line;
-- a `DocPassage` node per passage: byte range, lines, SHA-256, its section's range.
+- a row of the `passages` table per passage: byte range, lines, SHA-256, its section's range, its vector, and a link to
+  its source.
 
-Edges run passage → section → file. Vectors: one per passage and one per heading path. **No passage text** is
-in the graph or the vector table. The test below greps the database for passage sentences and finds none.
+The link is a Lance `blob.v2` external reference (address, position, size), so any Lance reader can follow it: to
+exactly the passage in a text file, and to the whole source where the text is converted first. Pages behind a login or
+a bridge (Confluence, SharePoint) have no link. Edges run passage → section → file, and each heading path has a vector
+too. **No passage text** is in any table. The test below greps the database for passage sentences and finds none.
 
 ## Updates
 
@@ -176,8 +181,8 @@ A passage's identity is (file, SHA-256 of its bytes, occurrence). On a re-run:
 - An unchanged file (same hash) is skipped.
 - An interrupted run loses nothing: run it again ([how, and what a review of the core found](docs/CORE_REVIEW.md)).
 - In a changed file, only new passages, and those under a renamed heading, are embedded.
-- Surviving passages get their new offsets, written graph-only with no embedding.
-- Vanished passages are deleted from the graph and the vector tables.
+- Surviving passages get their new offsets and links and keep their vectors, with no embedding.
+- Vanished passages are deleted.
 
 ## Measured (this sandbox: 4 slow CPU cores, no GPU)
 
@@ -545,12 +550,19 @@ docmem decide-check                     # one request: prints the parsed answer 
 Since 0.2 docmem writes its own store, `docmem/kb.py`, instead of going through cognee and its Ladybug graph. It keeps
 the part of cognee's model docmem used, and nothing else:
 
-- **Tables**, Lance format, written by nanolance under `<db>/store/`: `graph_nodes` (id, type, name, properties as JSON),
-  `graph_edges` (source, relationship, target, properties) and one vector table per index field, `<Type>_<field>`, of
-  ids and vectors only. The keyword index stays where it was, under `<db>/system/databases/`.
+- **Tables**, Lance format, written by nanolance under `<db>/store/`: `passages` (and `units`, with `--hierarchy`), a row
+  each with typed columns, the vector and the blob link `content`; `graph_nodes` for every other node (id, type, name,
+  properties as JSON); `graph_edges` (source, relationship, target, properties); and one vector table per other index
+  field, `<Type>_<field>`, of ids and vectors only. The keyword index is under `<db>/system/databases/`.
 - **DataPoint**: a node's id derives from its `identity_fields`; a field holding another node (or a list of them) is
   an edge named after the field; each `index_fields` field is embedded; a `Field(exclude=True)` field is embedded but
-  never stored. Vector rows never hold text, so passage text is in no table (`tools/check_no_text.py`).
+  never stored, so passage text is in no table (`tools/check_no_text.py`). `metadata["table"]` gives a type its own table,
+  and its `link()` the source bytes a row stands for.
+- **Search** is exact. The vectors stay in memory while their table does not change (up to 256 MB; a larger table is
+  searched on disk).
+- **Reading the source:** docmem opens local files itself, anew each time, because nanolance keeps a file open and would
+  go on reading one that was replaced. A Wikipedia page is read by nanolance through the link (which needs a nanolance
+  built with libcurl), else by docmem's own download.
 - **Embeddings** as cognee made them: fastembed locally or an OpenAI-compatible server; an empty text gets a zero
   vector, and a text longer than the local model takes at once is embedded as two overlapping halves, averaged,
   rather than cut off.
@@ -558,7 +570,11 @@ the part of cognee's model docmem used, and nothing else:
   `KB.edges()` calls.
 - **Writes** hold a file lock in `<db>/store/`; reads take none. Single user.
 
-An index built by docmem 0.1 (cognee) is refused with a message: index into a new `--db`.
+An index built by an older docmem is refused with a message: index into a new `--db`.
+
+`tools/bench_store.py` times the tables without an embedding model. For 20,000 passages (4 cores), before and after
+passages got their own table: the nearest 10 passages to a question 16 → 6 ms, the nearest 100 18 → 9 ms; writing
+them takes about the same time.
 
 `tools/parity.py` runs two docmem installations over one corpus (index, re-index, retrieval, then an edit with
 `--prune`) and reports where they differ. Against 0.1 on this repository's `docs/`: the same nodes, the same update

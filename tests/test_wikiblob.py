@@ -1,4 +1,4 @@
-"""Wiki passages and images as blob links: what a link names must make the indexed text again, or say so."""
+"""The images of wiki pages as blob links: which ones a page shows, and reading them back checked."""
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,8 +9,7 @@ import pytest
 
 pytest.importorskip("nanolance")
 
-from docmem import scan, wikiblob
-from docmem.extract import RENDERERS
+from docmem import wikiblob
 
 PAGE = """{{Infobox machine|image = Größe pump.jpg|caption = A ''big'' [[pump]]|image2 = Bare.svg}}
 '''Pumpe''' – a [[machine]] of 5 °C.<ref>Smith</ref>
@@ -35,46 +34,6 @@ two%2Bb_c.jpg
 </gallery>
 """
 TITLE = "Pumpe"
-
-
-def _rows(page=PAGE, extractor="wikiplain/3", title=TITLE):
-    raw = page.encode()
-    md = RENDERERS[extractor](title, page)[0].encode()
-    doc = {"uri": "https://en.wikipedia.org/w/index.php?oldid=7", "sha256": "", "title": title, "extractor": extractor}
-    passages = [r for r in scan.scan_bytes(md, doc, title, 40, 80, links=[]) if r["type"] == "passage"]
-    for i, p in enumerate(passages):
-        p["id"] = str(i)
-    return raw, passages, wikiblob.passage_rows(raw, 7, title, extractor, passages)
-
-
-@pytest.mark.parametrize("extractor", ["wikiplain/1", "wikiplain/2", "wikiplain/3"])
-def test_each_passage_comes_back_from_its_raw_section(extractor):
-    raw, passages, rows = _rows(extractor=extractor)
-    assert len(passages) >= 3
-    for p, r in zip(passages, rows):
-        data = raw[r["position"]:r["position"] + r["length"]]
-        assert wikiblob.passage_text(data, r) == (p["text"], "ok")
-        assert len(data) < len(raw)  # a section, not the page
-
-
-def test_markup_across_a_section_border_links_the_whole_page():
-    page = "Lead.\n\n{{hidden|\n== Inside ==\nnot shown}}\n\n== After ==\nShown text.\n"
-    raw, passages, rows = _rows(page)
-    assert passages
-    for p, r in zip(passages, rows):
-        assert wikiblob.passage_text(raw[r["position"]:r["position"] + r["length"]], r) == (p["text"], "ok")
-
-
-def test_changed_bytes_or_cleaning_are_never_ok(monkeypatch):
-    raw, _, rows = _rows()
-    r = next(r for r in rows if "limits" in r["path"])
-    data = raw[r["position"]:r["position"] + r["length"]]
-    assert wikiblob.passage_text(data.replace(b"24", b"99"), r) == ("", "changed")
-    old = RENDERERS["wikiplain/3"]
-    monkeypatch.setitem(RENDERERS, "wikiplain/3", lambda t, w: (old(t, w)[0].replace("limit", "Limit"), []))
-    wikiblob.clean_section.cache_clear()
-    assert wikiblob.passage_text(data, r) == ("", "changed")
-    wikiblob.clean_section.cache_clear()
 
 
 def test_images_of_links_galleries_and_infoboxes():
@@ -145,41 +104,23 @@ def _read(dataset, ids):
         raise
 
 
-def test_tables_hold_links_and_nanolance_reads_the_passages_back(tmp_path, server):
-    raw, passages, rows = _rows()
-    _Server.pages["/page"] = raw
-    for r in rows:
-        r.update(uri=f"{server}/page", vector=[float(r["id"] == "1"), 1.0])
-    dataset = wikiblob.write(str(tmp_path / "p.lance"), rows)
-    held = b"".join(f.read_bytes() for f in (tmp_path / "p.lance").rglob("*") if f.is_file())
-    assert b"The limit is" not in held and f"{server}/page".encode() in held
-
-    best = wikiblob.rows_of(dataset, nearest={"column": "vector", "q": [1.0, 1.0], "k": 1})[0]
-    assert best["id"] == "1" and best["content"]["kind"] == 3 and _Server.asked == []
-    assert wikiblob.passage_text(_read(dataset, [best["_rowid"]])[0], best) == (passages[1]["text"], "ok")
-    found = wikiblob.rows_of(dataset)
-    texts = [wikiblob.passage_text(d, r) for d, r in zip(_read(dataset, [r["_rowid"] for r in found]), found)]
-    assert texts == [(p["text"], "ok") for p in passages]
-    assert _Server.asked == ["/page"]  # one download for all of it
-
-
-def test_a_missing_source_is_missing_and_a_failing_one_an_error(tmp_path, server):
-    _, _, rows = _rows()
-    rows = [{**rows[0], "uri": server + path, "vector": [1.0]} for path in ("/gone", "/broken")]
-    dataset = wikiblob.write(str(tmp_path / "p.lance"), rows)
-    gone, broken = wikiblob.rows_of(dataset)
-    assert wikiblob.passage_text(_read(dataset, [gone["_rowid"]])[0], gone) == ("", "missing")
-    with pytest.raises(ValueError, match="HTTP 500"):
-        wikiblob.read(dataset, [broken["_rowid"]])
-    assert wikiblob.read(dataset, []) == []
-
-
 def test_an_image_link_is_the_whole_file_and_is_checked(tmp_path, server):
     picture = b"\x89PNG picture"
     _Server.pages.update({"/a.png": picture, "/b.png": b"another"})
     row = {"id": "a", "sha1": hashlib.sha1(picture).hexdigest(), "vector": [1.0]}
     dataset = wikiblob.write(str(tmp_path / "i.lance"), [{**row, "uri": f"{server}/{n}.png"} for n in "abc"])
+    held = b"".join(f.read_bytes() for f in (tmp_path / "i.lance").rglob("*") if f.is_file())
+    assert picture not in held and f"{server}/a.png".encode() in held
+    best = wikiblob.rows_of(dataset, nearest={"column": "vector", "q": [1.0], "k": 3})
     found = wikiblob.rows_of(dataset)
+    assert len(best) == 3 and _Server.asked == []
     data = _read(dataset, [r["_rowid"] for r in found])
     assert data[0] == picture
     assert [wikiblob.image_status(d, r) for d, r in zip(data, found)] == ["ok", "changed", "missing"]
+
+
+def test_a_failing_server_is_an_error_and_not_a_missing_image(tmp_path, server):
+    dataset = wikiblob.write(str(tmp_path / "i.lance"), [{"id": "a", "uri": f"{server}/broken", "vector": [1.0]}])
+    with pytest.raises(ValueError, match="HTTP 500"):
+        _read(dataset, [wikiblob.rows_of(dataset)[0]["_rowid"]])
+    assert wikiblob.read(dataset, []) == []

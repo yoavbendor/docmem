@@ -1,21 +1,12 @@
-"""Trial: passages of a wiki revision as links into its raw page (Lance blob.v2 external references).
+"""Trial: the images of wiki pages as links to their files (Lance blob.v2 external references).
 
-A passage is a range of the *cleaned* text (docmem.extract), but a link can only name bytes the wiki serves, the
-raw wikitext. The extractors clean each section on its own, so the raw range of a passage's section is enough to
-make its text again:
-
-    raw page [position, position + size)  --hash-->  extractor  --[clean_offset, clean_length)-->  the passage
-
-``sections`` finds the raw ranges, ``locate`` puts a passage into them, ``passage_text`` makes the text again.
-``images`` lists the images a page shows; their link is the whole file. ``write`` stores rows of either kind with an
-embedding, the link and a hash: no page text and no picture is in the table. ``read`` fetches
-what links name, through nanolance (http and https need one built with libcurl).
+``images`` lists the images a page shows, ``image_details`` finds their files. ``write`` stores rows with an embedding,
+the link and a hash: no picture is in the table. ``read`` fetches what the links name, through nanolance (http and https
+need one built with libcurl). The passages of a page are in docmem's own index (``store.PASSAGES``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import lru_cache
 import hashlib
 import json
 import os
@@ -25,96 +16,12 @@ from urllib.parse import unquote, urlencode
 import mwparserfromhell
 import pyarrow as pa
 
-from .extract import RENDERERS
 from .extract.wikiplain import HEADING
 from .extract.wikivalues import render_values
 from .sources import user_agent
 
 
-@dataclass(frozen=True)
-class Section:
-    """One section's own text (without its subsections): bytes of the raw page, and of the cleaned page."""
-
-    position: int
-    size: int
-    clean_position: int
-    clean: bytes
-
-
-@lru_cache(maxsize=256)  # a section holds several passages
-def clean_section(raw: bytes, extractor: str) -> bytes:
-    """The cleaned text of one raw section, its heading included."""
-    title = "T"
-    markdown = RENDERERS[extractor](title, raw.decode("utf-8"))[0].encode("utf-8")
-    return markdown[len(f"# {title}\n\n"):].rstrip(b"\n")
-
-
-def sections(raw: bytes, title: str, extractor: str) -> list[Section]:
-    """The sections that make up the cleaned page, in order. Those the extractor leaves out (references, empty
-    ones) are not listed. A page whose sections cleaned alone do not add up to the cleaned page (markup across a
-    section border) is one single section: the whole page."""
-    text = raw.decode("utf-8")
-    page = RENDERERS[extractor](title, text)[0].encode("utf-8")
-    cuts, at, seen = [0], 0, 0
-    for m in HEADING.finditer(text):
-        at += len(text[seen:m.start()].encode("utf-8"))
-        seen = m.start()
-        cuts.append(at)
-    cuts.append(len(raw))
-    out, cursor = [], len(f"# {title}\n\n".encode("utf-8"))
-    for start, end in zip(cuts, cuts[1:]):
-        clean = clean_section(raw[start:end], extractor) if end > start else b""
-        if clean and page.startswith(clean, cursor) and page[cursor + len(clean):][:2] in (b"\n\n", b"\n"):
-            out.append(Section(start, end - start, cursor, clean))
-            cursor += len(clean) + 2
-    if cursor < len(page):
-        clean = clean_section(raw, extractor)
-        return [Section(0, len(raw), page.index(clean), clean)]
-    return out
-
-
-def locate(found: list[Section], offset: int, length: int) -> tuple[Section, int]:
-    """(section, offset in its cleaned text) of a passage given as a range of the cleaned page."""
-    for s in reversed(found):
-        if s.clean_position <= offset:
-            if offset + length <= s.clean_position + len(s.clean):
-                return s, offset - s.clean_position
-            break
-    raise ValueError(f"no section holds the passage at {offset}+{length}")
-
-
-def passage_text(raw: bytes | None, row: dict) -> tuple[str, str]:
-    """(text, status) of a passage from what ``read`` gave for its link: "ok", or without text "missing" (the page is
-    gone) or "changed" (not the bytes indexed, or the extractor cleans them differently now)."""
-    if raw is None:
-        return "", "missing"
-    if hashlib.sha256(raw).hexdigest() != row["raw_sha256"]:
-        return "", "changed"
-    text = clean_section(raw, row["extractor"])[row["clean_offset"]:row["clean_offset"] + row["clean_length"]]
-    if hashlib.sha256(text).hexdigest() != row["clean_sha256"]:
-        return "", "changed"
-    return text.decode("utf-8"), "ok"
-
-
 # ---------------------------------------------------------------- tables
-
-
-def raw_uri(revid: int) -> str:
-    return f"https://en.wikipedia.org/w/index.php?oldid={revid}&action=raw"
-
-
-def passage_rows(raw: bytes, revid: int, title: str, extractor: str, passages: list[dict]) -> list[dict]:
-    """The table rows of a page's passages (scan records with "path", "offset", "length", "sha256"), less their
-    "vector"."""
-    found, rows = sections(raw, title, extractor), []
-    for p in passages:
-        section, at = locate(found, p["offset"], p["length"])
-        data = raw[section.position:section.position + section.size]
-        rows.append({"id": p["id"], "page": p["uri"], "title": title, "path": " › ".join(p["path"]),
-                     "uri": raw_uri(revid), "position": section.position, "length": section.size,
-                     "raw_sha256": hashlib.sha256(data).hexdigest(), "extractor": extractor,
-                     "clean_offset": at, "clean_length": p["length"], "clean_sha256": p["sha256"]})
-    return rows
 
 
 def write(path: str, rows: list[dict]):
@@ -137,8 +44,7 @@ def rows_of(dataset, **query) -> list[dict]:
 
 
 def read(dataset, ids: list[int]) -> list[bytes | None]:
-    """What the links of these rows ("_rowid") name, read by nanolance: a page is downloaded once however many of
-    its passages are asked for. None where the source is gone; any other failure is raised."""
+    """What the links of these rows ("_rowid") name, read by nanolance. None where the source is gone; any other failure is raised."""
     os.environ.setdefault("NANOS3READER_HTTP_USER_AGENT", user_agent())
     out = []
     for i in ids:  # one at a time: a link to a whole file is asked for its size here, and may be gone

@@ -887,7 +887,8 @@ class KB:
         query = np.asarray(query_vector, dtype=np.float32)
         if held := self._unit_vectors(collection, table):
             ids, matrix = held
-            distance = 1 - matrix @ (query / (np.linalg.norm(query) or 1))
+            # einsum and not "@": the threads "@" starts compete with the embedding model's, which slows both
+            distance = 1 - np.einsum("ij,j->i", matrix, query / (np.linalg.norm(query) or 1), optimize=False)
             near = np.argpartition(distance, limit)[:limit] if limit < len(ids) else np.arange(len(ids))
             near = near[np.lexsort((near, distance[near]))]
             hits = [Hit(ids[i], float(distance[i])) for i in near]

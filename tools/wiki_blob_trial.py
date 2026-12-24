@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Trial: Wikipedia passages and images as Lance blob.v2 links (docmem.wikiblob), compared with the docmem index.
+"""Wikipedia through Lance blob links: the passages of a docmem index, and a trial of images (docmem.wikiblob).
 
     python tools/wiki_blob_trial.py --work DIR fetch      # the listed articles, at one pinned revision each
-    docmem index --db DIR/kb --no-enrich DIR/scan.jsonl   # today's index of the same revisions
-    python tools/wiki_blob_trial.py --work DIR text       # passage links: read back, search, size
+    docmem index --db DIR/kb --no-enrich DIR/scan.jsonl
+    python tools/wiki_blob_trial.py --work DIR text       # read every passage back from Wikipedia
     python tools/wiki_blob_trial.py --work DIR details    # image addresses, hashes, licences (slow: see below)
     python tools/wiki_blob_trial.py --work DIR images     # image links: search and read back
 
@@ -12,7 +12,7 @@ shared address; ``details`` keeps what it has, so it can be stopped and run agai
 """
 
 import argparse
-import asyncio
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from docmem import ask, scan_wiki, sources, store, wikiblob  # noqa: E402
+from docmem import scan_wiki, sources, store, wikiblob  # noqa: E402
 
 API = "https://en.wikipedia.org/w/api.php"
 EXTRACTOR = "wikiplain/3"
@@ -77,7 +77,7 @@ def fetch(work: Path, titles: Path) -> None:
         for page in pages(work):
             path = work / "raw" / f"{page['revid']}.wiki"
             if not path.exists():
-                path.write_bytes(patient(wikiblob.raw_uri(page["revid"])))
+                path.write_bytes(patient(sources.wikipedia_raw_url(f"https://en.wikipedia.org/w/index.php?oldid={page['revid']}")))
                 time.sleep(1)
             uris.append(scan_wiki.emit(out, {**page, "text": raw_of(work, page).decode("utf-8"), "mtime": 0}, 180, 320,
                                        extractor=EXTRACTOR))
@@ -86,41 +86,13 @@ def fetch(work: Path, titles: Path) -> None:
 
 
 def text(work: Path) -> None:
-    kb = store.kb_()
-    passages: dict[str, list] = {}
-    with (work / "scan.jsonl").open(encoding="utf-8") as lines:
-        for r in map(json.loads, lines):
-            if r["type"] == "passage":
-                passages.setdefault(r["uri"], []).append(r)
-    nodes = asyncio.run(store.nodes_of(kb, "DocPassage", list(passages)))
-    ids = {(n["name"], n["offset"]): n["id"] for n in map(store.node_props, nodes)}
-    vectors, texts, rows = kb.all_vectors(store.PASSAGES), {}, []
-    for page in pages(work):
-        found = passages.get(f"https://en.wikipedia.org/w/index.php?oldid={page['revid']}", [])
-        for p in found:
-            p["id"] = ids[p["uri"], p["offset"]]
-            texts[p["id"]] = p["text"]
-        rows += wikiblob.passage_rows(raw_of(work, page), page["revid"], page["title"], EXTRACTOR, found)
-    for r in rows:
-        r["vector"] = vectors[r["id"]]
-    path = work / "wiki_passages.lance"
-    shutil.rmtree(path, ignore_errors=True)  # overwriting would keep the last version's files
-    table = wikiblob.write(str(path), rows)
-    held = b"".join(f.read_bytes() for f in path.rglob("*") if f.is_file())
-    print(f"{len(rows)} passages, {size_mb(path)} MB; with their text in the table: "
-          f"{sum(t.encode()[:60] in held for t in texts.values())}")
-
-    same, questions = 0, _questions("apollo_prose_questions.jsonl")
-    for q in questions:
-        now = [h["id"] for h in asyncio.run(ask.retrieve(q["question"], 10, 10))[0]]
-        same += now == [r["id"] for r in _nearest(kb, table, q["question"], 10, ["id", "content"])]
-    print(f"vector search: the same first 10 as docmem for {same} of {len(questions)} questions")
-
-    rows, start = wikiblob.rows_of(table), time.time()
-    read = [wikiblob.passage_text(data, r) for data, r in zip(wikiblob.read(table, [r["_rowid"] for r in rows]), rows)]
-    same = sum(got == (texts[r["id"]], "ok") for got, r in zip(read, rows))
-    print(f"read from Wikipedia: {same} of {len(rows)} passages identical, "
-          f"{time.time() - start:.0f} s for {len({r['content']['blob_uri'] for r in rows})} pages")
+    downloads, original = [], sources.fetch
+    sources.fetch = lambda url, **k: downloads.append(url) or original(url, **k)
+    found, start = store.kb_()._nodes_where(types=["DocPassage"]), time.time()
+    status = Counter(sources.read_span(p["name"], p["offset"], p["length"], p["sha256"], p["extractor"], p["doc_sha256"],
+                                       p["path"].split(" › ")[0])[1] for p in sorted(found, key=lambda p: p["name"]))
+    print(f"{len(found)} passages of {len({p['name'] for p in found})} pages: {dict(status)}, {time.time() - start:.0f} s; "
+          f"{len(downloads)} pages not through the link but by docmem's own download")
 
 
 def details(work: Path) -> None:
