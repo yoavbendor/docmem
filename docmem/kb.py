@@ -14,6 +14,11 @@ The store keeps the parts of cognee's model docmem relies on, and nothing else:
 
 Single user, local directory. Writes hold a file lock in the directory, so two docmem processes on one
 ``--db`` take turns; reads take no lock.
+
+A write is several table commits, and a process can stop between any two. So texts are embedded before
+anything is written, and the node rows go last: a DocFile's row holds the file's hash, and a hash that is
+stored means "everything of this document is stored" (``index`` blanks it before it changes a document).
+Deletions keep to the end what a rerun finds the rest by. An interrupted write is simply done again.
 """
 
 import argparse
@@ -48,6 +53,11 @@ _EDGE_SCHEMA = pa.schema(
         ("props", pa.string()),
     ]
 )
+
+# columns that lookups filter on, kept in scalar indexes: without one every lookup reads the whole table
+_INDEXED = {NODES: ("id", "name"), EDGES: ("src", "dst")}
+_INDEX_FROM = 5000  # a smaller table is read whole about as fast
+_REINDEX_ROWS = 5000  # bring the indexes up to date after this many new rows (or a tenth of the table)
 
 _LOCAL_BATCH = 32  # texts the local model runs at a time
 
@@ -319,6 +329,25 @@ def _edge_key(src: str, rel: str, dst: str) -> str:
     return f"{src}|{rel}|{dst}"
 
 
+def _edge_row(src, dst, rel: str, props: dict | None) -> dict:
+    return {
+        "ekey": _edge_key(str(src), rel, str(dst)),
+        "src": str(src),
+        "rel": rel,
+        "dst": str(dst),
+        "props": json.dumps(props or {}, default=str),
+    }
+
+
+@dataclass
+class Batch:
+    """Rows ready to commit (``KB.prepare`` makes it, ``KB.commit`` writes it)."""
+
+    nodes: list[dict]
+    edges: list[dict]
+    vectors: dict[str, tuple[list[str], list[np.ndarray]]]  # collection -> (ids, vectors)
+
+
 class KB:
     """One ``--db`` directory: the graph tables, the vector collections and the embedder."""
 
@@ -332,6 +361,7 @@ class KB:
         self._lock = FileLock(str(self.root / "store" / ".write.lock"))
         self._nodes = self._table(NODES, _NODE_SCHEMA)
         self._edges = self._table(EDGES, _EDGE_SCHEMA)
+        self._unindexed = 0  # rows written since the scalar indexes were last brought up to date
 
     # ---------------------------------------------------------------- tables
 
@@ -463,29 +493,44 @@ class KB:
 
     # ---------------------------------------------------------------- graph writes
 
-    def _upsert(self, table, key: str, rows: list[dict], schema: pa.Schema) -> None:
-        if not rows:
-            return
-        latest = {r[key]: r for r in rows}  # the last write of a key wins
+    @staticmethod
+    def _merge(table, key: str, data: pa.Table) -> None:
         (
             table.merge_insert(key)
             .when_matched_update_all()
             .when_not_matched_insert_all()
-            .execute(pa.Table.from_pylist(list(latest.values()), schema=schema))
+            .execute(data)
         )
 
-    async def add_edges(self, edges: list[tuple]) -> None:
-        rows = [
-            {
-                "ekey": _edge_key(str(s), r, str(d)),
-                "src": str(s),
-                "rel": r,
-                "dst": str(d),
-                "props": json.dumps(p or {}, default=str),
-            }
-            for s, d, r, p in edges
-        ]
+    def _upsert(self, table, key: str, rows: list[dict], schema: pa.Schema) -> None:
+        if not rows:
+            return
+        latest = {r[key]: r for r in rows}  # the last write of a key wins
+        self._merge(table, key, pa.Table.from_pylist(list(latest.values()), schema=schema))
+        self._unindexed += len(latest)
+
+    def index_lookups(self, force: bool = True) -> None:
+        """Create the scalar indexes of ``_INDEXED``, or bring them up to date with the rows written since.
+        Rows no index covers yet are still found (they are read), so this only decides how fast a lookup is.
+        Without ``force`` it waits until enough rows are new."""
+        if not force and self._unindexed < max(_REINDEX_ROWS, self._nodes.count_rows() // 10):
+            return
         with self.writing():
+            for table, columns in ((self._nodes, _INDEXED[NODES]), (self._edges, _INDEXED[EDGES])):
+                if table.count_rows() < _INDEX_FROM:
+                    continue
+                dataset = table._dataset()
+                have = {i["name"] for i in dataset.list_indices()}
+                if have and self._unindexed:
+                    dataset.optimize.optimize_indices()
+                for column in columns:
+                    if f"{column}_idx" not in have:
+                        table.create_scalar_index(column, replace=True)
+        self._unindexed = 0
+
+    async def add_edges(self, edges: list[tuple]) -> None:
+        with self.writing():
+            rows = [_edge_row(s, d, r, p) for s, d, r, p in edges]
             self._upsert(self._edges, "ekey", rows, _EDGE_SCHEMA)
 
     async def delete_edge_triples(self, triples: list) -> None:
@@ -499,14 +544,31 @@ class KB:
             for chunk in _chunks(keys):
                 self._edges.delete(f"ekey IN ({_quote(chunk)})")
 
-    async def delete_nodes(self, ids: list[str]) -> None:
-        """Delete the nodes and every edge that touches them."""
+    async def delete_nodes(self, ids: list[str], edges_last: bool = False) -> None:
+        """Delete the nodes and every edge that touches them: the edges first, because a rerun finds the nodes
+        by their type and name; ``edges_last`` is for nodes that are found through their edges."""
         ids = [str(i) for i in dict.fromkeys(ids)]
         with self.writing():
             for chunk in _chunks(ids):
                 q = _quote(chunk)
-                self._nodes.delete(f"id IN ({q})")
-                self._edges.delete(f"src IN ({q}) OR dst IN ({q})")
+                deletions = [
+                    (self._edges, f"src IN ({q}) OR dst IN ({q})"),
+                    (self._nodes, f"id IN ({q})"),
+                ]
+                for table, where in reversed(deletions) if edges_last else deletions:
+                    table.delete(where)
+
+    async def delete_points(self, ids: Iterable[str]) -> None:
+        """Delete the nodes with their edges, and their vectors in every collection (the vectors first: without
+        its node nothing would find a vector again)."""
+        ids = [str(i) for i in dict.fromkeys(ids)]
+        if not ids:
+            return
+        with self.writing():
+            for name in self._db.table_names(limit=None):
+                if name not in (NODES, EDGES):
+                    await self.delete_data_points(name, ids)
+            await self.delete_nodes(ids)
 
     async def add_data_points(
         self,
@@ -519,56 +581,57 @@ class KB:
         """Store ``points`` (and optional ``graph_only_points``) and every DataPoint they reach in
         a single node upsert and a single edge upsert (nested + ``custom_edges`` combined), and
         embed all index fields of ``points`` together in one batched pass unless ``graph_only``."""
-        embed_nodes: dict[str, DataPoint] = {}
+        self.commit(self.prepare(points, graph_only_points, custom_edges, graph_only=graph_only))
+
+    def prepare(
+        self,
+        points: list[DataPoint],
+        graph_only_points: list[DataPoint] | None = None,
+        custom_edges: list[tuple] | None = None,
+        graph_only: bool = False,
+    ) -> Batch:
+        """The rows of ``points`` and every DataPoint they reach, embedded, with nothing written yet. A point
+        listed in ``graph_only_points`` is not embedded, even when one of ``points`` reaches it."""
+        reached: dict[str, DataPoint] = {}
         edges: list[tuple] = []
         for p in points:
-            _walk(p, embed_nodes, edges)
-        all_nodes = dict(embed_nodes)
+            _walk(p, reached, edges)
+        stored = dict(reached)
         if graph_only_points:
-            graph_nodes: dict[str, DataPoint] = {}
+            others: dict[str, DataPoint] = {}
             for p in graph_only_points:
-                _walk(p, graph_nodes, edges)
-            all_nodes.update(graph_nodes)
-        edge_rows = [
-            {
-                "ekey": _edge_key(str(s), r, str(d)),
-                "src": str(s),
-                "rel": r,
-                "dst": str(d),
-                "props": json.dumps(p_ or {}, default=str),
-            }
-            for s, d, r, p_ in (*edges, *(custom_edges or ()))
-        ]
-        with self.writing():
-            self._upsert(
-                self._nodes, "id", [_node_row(n) for n in all_nodes.values()], _NODE_SCHEMA
-            )
-            self._upsert(self._edges, "ekey", edge_rows, _EDGE_SCHEMA)
-            if not graph_only and embed_nodes:
-                self._index(list(embed_nodes.values()))
+                _walk(p, others, edges)
+            stored.update(others)
+        unembedded = {p.id for p in graph_only_points or ()} - {p.id for p in points}
+        embed = [] if graph_only else [p for p in reached.values() if p.id not in unembedded]
+        return Batch(
+            nodes=[_node_row(n) for n in stored.values()],
+            edges=[_edge_row(s, d, r, p) for s, d, r, p in (*edges, *(custom_edges or ()))],
+            vectors=self._embed_fields(embed),
+        )
 
-    def _index(self, points: list[DataPoint]) -> None:
-        by_collection: dict[str, list[tuple[str, str]]] = {}
+    def commit(self, batch: Batch, before_nodes: Callable[[], None] | None = None) -> None:
+        """Write a prepared batch: vectors, edges, then the nodes that mark it as stored (see the module
+        docstring). ``before_nodes`` writes whatever else must be there before that mark."""
+        with self.writing():
+            for collection, (ids, vectors) in batch.vectors.items():
+                self._write_vectors(collection, ids, vectors)
+            self._upsert(self._edges, "ekey", batch.edges, _EDGE_SCHEMA)
+            if before_nodes:
+                before_nodes()
+            self._upsert(self._nodes, "id", batch.nodes, _NODE_SCHEMA)
+            self.index_lookups(force=False)
+
+    def _embed_fields(self, points: list[DataPoint]) -> dict[str, tuple[list[str], list[np.ndarray]]]:
+        """The index fields of ``points``, embedded in one pass: collection -> (ids, vectors)."""
+        texts: dict[str, tuple[list[str], list[str]]] = {}
         for p in points:
             for field in p.metadata.get("index_fields") or []:
-                by_collection.setdefault(f"{p.type}_{field}", []).append(
-                    (p.id, str(getattr(p, field) or ""))
-                )
-        if not by_collection:
-            return
-        flat_texts: list[str] = []
-        slices: list[tuple[str, list[tuple[str, str]], int, int]] = []
-        for collection, items in by_collection.items():
-            start = len(flat_texts)
-            flat_texts.extend(t for _, t in items)
-            slices.append((collection, items, start, len(flat_texts)))
-        vectors = embed_batch(flat_texts, self.embedder)
-        for collection, items, start, end in slices:
-            rows = [
-                {"id": i, "vector": v.tolist()}
-                for (i, _), v in zip(items, vectors[start:end])
-            ]
-            self._upsert(self._vectors(collection, create=True), "id", rows, self._vector_schema())
+                ids, values = texts.setdefault(f"{p.type}_{field}", ([], []))
+                ids.append(p.id)
+                values.append(str(getattr(p, field) or ""))
+        vectors = iter(embed_batch([t for _, values in texts.values() for t in values], self.embedder))
+        return {name: (ids, [next(vectors) for _ in ids]) for name, (ids, _) in texts.items()}
 
     # ---------------------------------------------------------------- vectors
 
@@ -579,13 +642,31 @@ class KB:
             return None
         return self._db.create_table(collection, schema=self._vector_schema())
 
+    def _write_vectors(self, collection: str, ids: list[str], vectors: list[np.ndarray]) -> None:
+        dims = self.embedder.dims
+        matrix = np.stack(vectors).astype(np.float32, copy=False)
+        if matrix.shape[1] != dims:
+            raise ValueError(f"{collection}: vectors have {matrix.shape[1]} dims, the index has {dims}")
+        column = pa.FixedSizeListArray.from_arrays(pa.array(matrix.reshape(-1)), dims)
+        data = pa.Table.from_arrays([pa.array(ids, pa.string()), column], schema=self._vector_schema())
+        self._merge(self._vectors(collection, create=True), "id", data)
+
     def upsert_vectors(self, collection: str, items: list[tuple[str, Any]]) -> None:
         """Upsert pre-computed (id, vector) pairs into ``collection`` under the write lock."""
-        if not items:
-            return
-        rows = [{"id": str(i), "vector": np.asarray(v, dtype=np.float32).tolist()} for i, v in items]
-        with self.writing():
-            self._upsert(self._vectors(collection, create=True), "id", rows, self._vector_schema())
+        latest = {str(i): np.asarray(v, dtype=np.float32) for i, v in items}
+        if latest:
+            with self.writing():
+                self._write_vectors(collection, list(latest), list(latest.values()))
+
+    def all_vectors(self, collection: str) -> dict[str, np.ndarray]:
+        """Every stored vector of ``collection`` by id ({} when there is no such collection)."""
+        table = self._vectors(collection)
+        if table is None or not table.count_rows():
+            return {}
+        rows = table.query().limit(None).select(["id", "vector"]).to_arrow().combine_chunks()
+        vectors = rows.column("vector").combine_chunks()
+        matrix = vectors.flatten().to_numpy().reshape(len(rows), -1).astype(np.float32, copy=False)
+        return dict(zip(rows.column("id").to_pylist(), matrix))
 
     async def has_collection(self, collection: str) -> bool:
         return self._vectors(collection) is not None
@@ -595,7 +676,7 @@ class KB:
         if table is None:
             return
         with self.writing():
-            for chunk in _chunks([str(i) for i in ids]):
+            for chunk in _chunks([str(i) for i in ids]) if table.count_rows() else ():
                 table.delete(f"id IN ({_quote(chunk)})")
 
     async def retrieve(
@@ -804,5 +885,6 @@ def compact_main(argv=None) -> None:
         kw_dir = a.db / "system"
         if kw_dir.exists():
             kw = KeywordIndex(a.db, create=False)
+            kw.compact()
             kw.tidy()
     print(json.dumps(out, indent=2))

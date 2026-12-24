@@ -1,6 +1,7 @@
 """Exact mentions of observed product, system, part and cable identifiers."""
 
 from collections.abc import Iterable
+from functools import lru_cache
 import re
 
 # Default controlled-part and engineering prefixes. New KBs write this list into docmem.json under
@@ -13,6 +14,11 @@ DEFAULT_PREFIXES = (
 
 
 def compile_pattern(prefixes: Iterable[str] | None = None) -> re.Pattern[str]:
+    return _pattern(None if prefixes is None else tuple(prefixes))
+
+
+@lru_cache(maxsize=16)
+def _pattern(prefixes: tuple[str, ...] | None) -> re.Pattern[str]:
     clean = [str(p).strip() for p in (DEFAULT_PREFIXES if prefixes is None else prefixes) if str(p).strip()]
     if not clean:
         return re.compile(r'(?!x)x')  # matches nothing when user clears id_prefixes
@@ -34,13 +40,13 @@ def _active_prefixes(prefixes: Iterable[str] | None) -> Iterable[str]:
 
 def mentions(text: str, prefixes: Iterable[str] | None = None) -> list[dict]:
     pat = compile_pattern(_active_prefixes(prefixes))
-    offsets = [0]
-    for char in text:
-        offsets.append(offsets[-1] + len(char.encode('utf-8')))
     result = []
+    at = seen = 0  # bytes and characters up to the last match
     for match in pat.finditer(text):
         anchor = match.group()
-        result.append({'offset': offsets[match.start()], 'length': offsets[match.end()] - offsets[match.start()],
+        at += len(text[seen:match.start()].encode('utf-8'))
+        seen = match.start()
+        result.append({'offset': at, 'length': len(anchor.encode('utf-8')),
                        'anchor': anchor, 'target': re.sub(r'[ \t\-]+', '', anchor),
                        'kind': 'id', 'fragment': ''})
     return result
