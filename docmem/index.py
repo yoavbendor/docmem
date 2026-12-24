@@ -34,13 +34,25 @@ class Stats(dict):
 DOC_TYPES = ("DocFile", "DocSection", "DocPassage", "DocSummary", "DocGap")
 
 
+async def stored_files(graph) -> dict[str, str]:
+    """{DocFile id: sha256} of every document in the store, with a blank hash for one whose passages were written
+    but not its file: the run was cut off between the two."""
+    DocFile = store.models()[0]
+    files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}])
+    stored = {i: props.get("sha256", "") for i, props in files}
+    for uri in graph.names("DocPassage") - {props["name"] for _, props in files}:
+        cut = DocFile(name=uri, key=store.key("file", uri), title="", sha256="", size=0, mtime=0)
+        stored[cut.id] = ""
+    return stored
+
+
 async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict], force: bool, st: Stats,
                    gap_paths: set | None = None, links: list[dict] | None = None,
                    stored: dict[str, str] | None = None):
     """The writes for one scanned document: {"embed", "graph", "delete", ...}, or None when it is unchanged.
     With gap_paths (a refresh), an unchanged document is not skipped: its passages in those sections are
-    enriched again, and nothing is re-embedded. ``stored`` ({DocFile id: sha256}, read once for a whole run)
-    lets an unchanged document be skipped without a lookup of its own."""
+    enriched again, and nothing is re-embedded. ``stored`` (``stored_files``, read once for a whole run)
+    lets an unchanged or a new document do without a lookup of its own."""
     DocFile, DocSection, DocPassage, *_ = store.models()
     uri = doc["uri"]
     f = DocFile(name=uri, key=store.key("file", uri), title=doc["title"], sha256=doc["sha256"],
@@ -50,13 +62,15 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
         st["docs_unchanged"] += 1
         return None
     old = defaultdict(dict)  # type -> {id: properties} of what the index holds for this document
-    for n in await store.nodes_of(graph, DOC_TYPES, [uri]):
-        old[n["type"]][n["id"]] = n
+    if stored is None or f.id in stored:
+        for n in await store.nodes_of(graph, DOC_TYPES, [uri]):
+            old[n["type"]][n["id"]] = n
     old_file, old_pas, old_secs = old["DocFile"].get(f.id), old["DocPassage"], old["DocSection"]
     if old_file and not f.file_name:  # a re-index that does not know the file name keeps the one stored
         f.file_name = old_file.get("file_name", "")
-    # a blank hash: a run was cut off while it changed this document, so what is stored may lack vectors or keywords
-    force = force or (old_file is not None and not old_file.get("sha256"))
+    # a blank hash, or passages without a file: a run was cut off while it wrote this document, so what is stored
+    # may lack vectors or keywords
+    force = force or bool(old_pas if old_file is None else not old_file.get("sha256"))
     unchanged = bool(old_file) and old_file.get("sha256") == doc["sha256"] and not force
     if unchanged and not gap_paths:
         st["docs_unchanged"] += 1
@@ -309,13 +323,11 @@ async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None, *, de
 
 
 async def prune(graph, roots: list[str], seen: set[str], st: Stats, kw: KeywordIndex | None = None):
-    nodes, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}], include_edges=False)
-    gone = []
-    for n in nodes:
-        props = store.node_props({"id": n[0], **n[1]}) if isinstance(n, (tuple, list)) else store.node_props(n)
-        uri = props.get("name") or ""
-        if any(uri == r or uri.startswith(r.rstrip("/") + "/") for r in roots) and uri not in seen:
-            gone.append(uri)
+    files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}], include_edges=False)
+    # (a run cut off within a new document leaves passages without a file)
+    indexed = {props["name"] for _, props in files} | graph.names("DocPassage")
+    gone = sorted(uri for uri in indexed - seen
+                  if any(uri == r or uri.startswith(r.rstrip("/") + "/") for r in roots))
     if not gone:
         return
     nodes = await store.nodes_of(graph, DOC_TYPES, gone)
@@ -360,8 +372,7 @@ async def run(lines, a):
     kw = None if a.no_keywords else KeywordIndex(a.db, create=True)
     do_hierarchy = bool(getattr(a, "hierarchy", False)) or await vector.has_collection(store.UNITS)
     learned_terms = catalog.active_terms(a.db, graph)
-    files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}])
-    stored = {i: props.get("sha256", "") for i, props in files}
+    stored = await stored_files(graph)
     pend = Pending()
     doc, sections, passages, links = None, [], [], []
     scan_end = None

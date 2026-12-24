@@ -1,6 +1,7 @@
 """Extract compact diagram structure from Visio ``.vsdx`` files (stdlib OPC/XML only)."""
 from __future__ import annotations
 
+import io
 import json
 import logging
 import math
@@ -1653,12 +1654,29 @@ def _parse_page_xml(page_xml: bytes, *, page_num: int, page_name: str) -> VsdxPa
     )
 
 
-def extract_vsdx(path: Path) -> VsdxDiagramDoc:
-    """Parse a ``.vsdx`` zip and return structured diagram data per page."""
+def _page_names_by_file(zf: zipfile.ZipFile) -> dict[str, str]:
+    """page file -> page name, by the relationships of pages.xml: the files are not always numbered in page order."""
+    try:
+        pages, rels = (ET.fromstring(zf.read(f"visio/pages/{n}")) for n in ("pages.xml", "_rels/pages.xml.rels"))
+    except KeyError:
+        return {}
+    files = {r.get("Id"): f"visio/pages/{r.get('Target', '').rsplit('/', 1)[-1]}" for r in rels}
+    out = {}
+    for page in _find_children(pages, "Page"):
+        rel = _find_child(page, "Rel")
+        name = page.get("Name") or page.get("NameU")
+        file = files.get(next((v for k, v in rel.attrib.items() if _local(k) == "id"), None)) if rel is not None else None
+        if file and name:
+            out[file] = name
+    return out
+
+
+def extract_vsdx(path: Path, raw: bytes | None = None) -> VsdxDiagramDoc:
+    """Parse a ``.vsdx`` zip (its bytes ``raw``, when already read) and return structured diagram data per page."""
     src = path.expanduser().resolve()
     pages: list[VsdxPage] = []
-    with zipfile.ZipFile(src, "r") as zf:
-        page_names = _read_page_names(zf)
+    with zipfile.ZipFile(src if raw is None else io.BytesIO(raw), "r") as zf:
+        page_names, by_file = _read_page_names(zf), _page_names_by_file(zf)
         page_files = sorted(
             (n for n in zf.namelist() if re.match(r"visio/pages/page\d+\.xml$", n, re.I)),
             key=_page_sort_key,
@@ -1667,7 +1685,7 @@ def extract_vsdx(path: Path) -> VsdxDiagramDoc:
             raise ValueError(f"No visio/pages/page*.xml found in {src.name}")
 
         for idx, page_file in enumerate(page_files, start=1):
-            page_name = page_names.get(idx, f"Page {idx}")
+            page_name = by_file.get(page_file) or page_names.get(idx, f"Page {idx}")
             page = _parse_page_xml(zf.read(page_file), page_num=idx, page_name=page_name)
             pages.append(page)
 

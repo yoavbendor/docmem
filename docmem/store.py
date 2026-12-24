@@ -6,11 +6,14 @@ embedding model the index was built with (questions must be embedded with the sa
 ever written there.
 
 What is stored, per document: a DocFile node (URI, SHA-256, size, title), a DocSection node per
-heading (heading path, byte offset and length, line) and a DocPassage node per passage (byte offset
-and length, lines, SHA-256 of the bytes), with edges passage -> section -> file. The vector tables hold
-one vector per passage (the embedding of "heading path + passage text") and per section (its heading
-path). Passage text is in neither store: DocPassage's embedded field is excluded from the graph node,
-and vector rows hold only an id and a vector.
+heading (heading path, byte offset and length, line) and a row of the ``passages`` table per passage, with
+edges passage -> section -> file. A passage's row holds its place (byte offset and length, lines, SHA-256 of
+the bytes), the embedding of "heading path + passage text" and a Lance blob link to its source. Its text is
+nowhere in the store.
+
+Offsets count bytes from the start of the document's text. For a text file that is the file, and the link names
+exactly the passage. A PDF, Word, Visio or Excel file or a wiki page is converted as a whole first, so its link
+names the whole source, and offset and length apply to the text that comes out (``extractor`` says how).
 """
 import json
 import sys
@@ -18,13 +21,13 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-PASSAGES = "DocPassage_embed_text"
+PASSAGES = "passages"
 SECTIONS = "DocSection_path"
-UNITS = "DocUnit_embed_text"
+UNITS = "units"
 ENTITIES = "DocEntity_name"
 SECTION_CENTROIDS = "DocSection_centroid"
 FILE_CENTROIDS = "DocFile_centroid"
-STORE_FORMAT = "kb1"  # docmem.kb tables; an index without it was built through cognee and Ladybug
+STORE_FORMAT = "kb2"  # passages and units in tables of their own, with blob links; no older index can be read
 DEFAULT_ID_PREFIXES = (
     "ITM", "CAB", "CAM", "AS", "IT", "SY", "BH",
     "REQ", "ICD", "ECU", "PCB", "PN", "BOM",
@@ -67,8 +70,8 @@ def configure(db: Path, embed: str | None = None, embed_dims_: int | None = None
     if cfg_path.exists():
         cfg = json.loads(cfg_path.read_text())
         if cfg.get("store") != STORE_FORMAT:
-            raise SystemExit(f"docmem: {db} was built through cognee (Ladybug graph); this docmem reads only "
-                             f"its own store: index into a new --db")
+            raise SystemExit(f"docmem: {db} was built by an older docmem, whose store this one does not read: "
+                             f"index its documents again into a new --db")
         if embed and (embed != cfg["embed"] or (embed_dims_ and embed_dims_ != cfg["dims"])):
             raise SystemExit(f"docmem: {db} was built with {cfg['embed']} ({cfg['dims']} dims); "
                              f"a different model needs a new --db")
@@ -88,6 +91,7 @@ def configure(db: Path, embed: str | None = None, embed_dims_: int | None = None
         raise SystemExit(f"docmem: no index at {db} (run docmem index first)")
     import os
 
+    models(), unit_model()  # the store reads each type's rows by its declaration
     _cfg = cfg
     resolved_base = api_base or os.environ.get("DOCMEM_API_BASE")
     resolved_key = api_key or os.environ.get("DOCMEM_API_KEY")
@@ -124,6 +128,10 @@ def embed_entities_enabled() -> bool:
     if _cfg is not None and "embed_entities" in _cfg:
         return bool(_cfg["embed_entities"])
     return True
+
+
+def is_open() -> bool:
+    return _kb is not None
 
 
 def kb_():
@@ -209,11 +217,14 @@ def models():
             # text the extractor makes from the source whose hash is doc_sha256 (a wiki revision)
             extractor: str = ""
             doc_sha256: str = ""
-            # embedded, then dropped: not in the graph node (exclude); vector rows never hold text
+            # embedded, then dropped: no column holds it (exclude)
             embed_text: str = Field(default="", exclude=True)
             section: DocSection
             mentions: list[DocEntity] = []
-            metadata: dict = {"index_fields": ["embed_text"], "identity_fields": ["key"]}
+            metadata: dict = {"table": PASSAGES, "index_fields": ["embed_text"], "identity_fields": ["key"]}
+
+            def link(self):
+                return source_link(self.name, self.offset, self.length, self.extractor)
 
         class DocSummary(DataPoint):
             name: str
@@ -265,7 +276,10 @@ def unit_model():
             extractor: str = ""
             doc_sha256: str = ""
             embed_text: str = Field(default="", exclude=True)
-            metadata: dict = {"index_fields": ["embed_text"], "identity_fields": ["key"]}
+            metadata: dict = {"table": UNITS, "index_fields": ["embed_text"], "identity_fields": ["key"]}
+
+            def link(self):
+                return source_link(self.name, self.offset, self.length, self.extractor)
 
         _unit_model = DocUnit
     return _unit_model
@@ -300,6 +314,20 @@ def uri_path(uri: str) -> Path:
     if u.scheme != "file":
         raise ValueError(f"not a file:// URI: {uri}")
     return Path(unquote(u.path))
+
+
+def source_link(uri: str, offset: int, length: int, extractor: str) -> tuple[str, int | None, int | None] | None:
+    """(address, position, size) of the source bytes a span is made from: the span itself in a text file, else the
+    whole source (no position and size). None for a source that a plain read does not give: a page behind a login
+    or a bridge."""
+    from . import sources
+
+    if uri.startswith("file://"):
+        path = f"file://{unquote(urlparse(uri).path)}"  # nanolance takes the path as it stands, not %-encoded
+        if sources.converted(extractor):
+            return path, None, None
+        return (path, offset, length) if length else None
+    return (sources.wikipedia_raw_url(uri), None, None) if sources.WIKI_OLDID.match(uri) else None
 
 
 def read_span(uri: str, offset: int, length: int, sha256: str | None = None):

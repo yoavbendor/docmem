@@ -61,20 +61,15 @@ def ranked(hits: list[dict]) -> list[dict]:
 
 async def retrieve(question: str, k: int, candidates: int | None = None):
     """The nearest passages: [{rank, distance, uri, path, offset, length, line, end_line, sha256, ...}]."""
-    graph, vector = await store.engines()
+    _, vector = await store.engines()
     t = time.perf_counter()
     query_vector = (await vector.embed_text([question]))[0]
     t_embed = time.perf_counter()
-    results = await vector.search(store.PASSAGES, query_vector=query_vector, limit=candidates or k)
+    results = await vector.search(store.PASSAGES, query_vector=query_vector, limit=candidates or k, nodes=True)
     t_vec = time.perf_counter()
-    ids = [str(r.id) for r in results]
-    nodes = {n["id"]: store.node_props(n) for n in await graph.get_nodes(ids)}
-    t_nodes = time.perf_counter()
     hits = []
     for r in results:
-        n = nodes.get(str(r.id))
-        if n is None:
-            continue  # a vector without its graph node: the indexer was interrupted mid-write
+        n = r.payload
         hits.append({"distance": round(float(r.score), 4), **{k_: n[k_] for k_ in (
             "id", "name", "path", "offset", "length", "line", "end_line", "sha256", "section_offset",
             "section_length")}, "extractor": n.get("extractor", ""), "doc_sha256": n.get("doc_sha256", "")})
@@ -83,7 +78,6 @@ async def retrieve(question: str, k: int, candidates: int | None = None):
     return hits, {"vector_ms": round((t_vec - t) * 1000, 1),
                   "embed_ms": round((t_embed - t) * 1000, 1),
                   "lance_search_ms": round((t_vec - t_embed) * 1000, 1),
-                  "graph_lookup_ms": round((t_nodes - t_vec) * 1000, 1),
                   "total_ms": round((time.perf_counter() - t) * 1000, 1)}
 
 
@@ -142,7 +136,7 @@ async def link_neighbours(graph, passage_ids: list[str]):
 async def hits_for(ids, distance: dict):
     """Hit dicts (as retrieve makes them) for passage ids, in the given order."""
     graph, _ = await store.engines()
-    nodes = {nd["id"]: store.node_props(nd) for nd in await graph.get_nodes(list(ids))}
+    nodes = {nd["id"]: nd for nd in await graph.get_nodes(list(ids), ["DocPassage"])}
     out = []
     for pid in ids:
         nd = nodes.get(pid)

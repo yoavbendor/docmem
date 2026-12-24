@@ -161,10 +161,47 @@ def fetch(url: str, headers: dict | None = None, data: bytes | None = None, open
     raise AssertionError("unreachable")
 
 
+def wikipedia_raw_url(uri: str) -> str:
+    return f"{uri}&action=raw"
+
+
 @lru_cache(maxsize=32)
 def _wikipedia_raw(oldid: int) -> bytes | None:
-    """One English Wikipedia revision's wikitext (action=raw), fetched once per process."""
-    return fetch(f"https://en.wikipedia.org/w/index.php?oldid={oldid}&action=raw")
+    """One English Wikipedia revision's wikitext (action=raw), fetched once per process: through the blob link of
+    its passages when the open index has them, else directly."""
+    uri = f"https://en.wikipedia.org/w/index.php?oldid={oldid}"
+    try:
+        raw = None if os.environ.get("DOCMEM_CA_BUNDLE") else _through_link(uri)
+    except FileNotFoundError:
+        return None
+    return fetch(wikipedia_raw_url(uri)) if raw is None else raw
+
+
+def web_reader_settings() -> None:
+    """What nanolance's web reader should send, unless the environment says otherwise."""
+    os.environ.setdefault("NANOS3READER_HTTP_USER_AGENT", user_agent())
+
+
+def _through_link(uri: str) -> bytes | None:
+    """The source of a web document, read by nanolance through the index's blob link; None when the index has no
+    link to it or nanolance cannot read it. It tries once: ``fetch`` knows how long to wait for a busy server."""
+    if not store.is_open():
+        return None
+    web_reader_settings()
+    os.environ.setdefault("NANOS3READER_HTTP_RETRIES", "0")
+    try:
+        return store.kb_().linked_bytes("DocPassage", uri)
+    except ValueError as e:
+        if re.search(r": HTTP (404|410)\b", str(e)):
+            raise FileNotFoundError(uri) from e
+        return None
+
+
+def converted(extractor: str | None) -> bool:
+    """Whether offsets in a file:// document count in the text ``extractor`` makes from it, not in the file."""
+    from . import readers
+
+    return extractor in STRUCTURED_LOCAL or (bool(extractor) and readers.get(extractor) is not None)
 
 
 def revision_wikitext(uri: str, doc_sha256: str | None = None):
@@ -420,11 +457,8 @@ def _read_span_impl(
     doc_sha256: str | None = None,
     title: str | None = None,
 ):
-    if uri.startswith("file://") and extractor not in STRUCTURED_LOCAL:
-        from . import readers
-
-        if not extractor or readers.get(extractor) is None:
-            return _file_span(uri, offset, length, sha256, doc_sha256)
+    if uri.startswith("file://") and not converted(extractor):
+        return _file_span(uri, offset, length, sha256, doc_sha256)
     md, status = _document(uri, extractor, doc_sha256, title)
     if status != "ok":
         return "", status

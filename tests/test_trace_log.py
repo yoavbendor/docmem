@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from docmem import trace_log
+from docmem import store, trace_log
 
 
 def test_parse_global_args_and_redaction(monkeypatch):
@@ -74,7 +74,7 @@ def test_lazy_embedder_allows_non_embedding_commands_without_api_base(tmp_path):
     db = tmp_path / "kb_openai"
     db.mkdir()
     (db / "docmem.json").write_text(
-        json.dumps({"protocol": 1, "store": "kb1", "embed": "openai:text-embedding-3-small", "dims": 8}),
+        json.dumps({"protocol": 1, "store": store.STORE_FORMAT, "embed": "openai:text-embedding-3-small", "dims": 8}),
         encoding="utf-8",
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOCMEM_")}

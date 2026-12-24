@@ -9,7 +9,8 @@ registered reader by ``tests/test_reader_contract.py``.
 Built-in readers: ``html`` (headings, paragraphs, lists, tables, links), ``rst`` (underlined
 headings), ``pdf`` (page text with headings from font size, PyMuPDF) and ``csv``, ``excel`` and
 ``arxml`` (the row renderers of ``docmem.structured``), and ``reqif`` (ReqIF 1.2 ``.reqif``/``.reqifz`` from
-Polarion or DOORS: one section per requirement, headed by its ID; ``docmem.reqif``).
+Polarion or DOORS: one section per requirement, headed by its ID; ``docmem.reqif``), and ``docx`` and ``visio``
+(Word documents and Visio drawings; ``docmem.office``).
 
 Adding a format without touching docmem: publish a ``Reader`` under the ``docmem.readers`` entry
 point group, for example in your package's ``pyproject.toml``::
@@ -418,7 +419,7 @@ def _reqif_sample():
 
 
 def _builtins():
-    from . import structured
+    from . import office, structured
     register(Reader("reqif-md/1", "reqif", (".reqif", ".reqifz"), _reqif_render,
                     "ReqIF 1.2 requirements (Polarion, DOORS): one section per requirement, headed by its ID",
                     sample=_reqif_sample))
@@ -430,6 +431,12 @@ def _builtins():
     register(Reader("pdf-text/1", "pdf", (".pdf",), pdf_markdown,
                     "PDF text (PyMuPDF), headings from font size, one section per page otherwise", links=False,
                     sample=_pdf_sample))
+    register(Reader("docx-md/1", "docx", (".docx", ".docm"), office.docx_markdown,
+                    "Word documents: headings, paragraphs, lists, tables, links and footnotes",
+                    sample=office.docx_sample))
+    register(Reader("vsdx-md/1", "visio", (".vsdx", ".vsdm"), office.vsdx_markdown,
+                    "Visio drawings: per page, the shapes' texts and what is connected to what", links=False,
+                    sample=office.vsdx_sample))
     register(Reader(structured.CSV, "csv", (".csv",), _structured(structured.CSV), "CSV: one row per passage",
                     sample=_csv_sample))
     register(Reader(structured.EXCEL, "excel", (".xlsx", ".xlsm"), _structured(structured.EXCEL), "Excel rows"))

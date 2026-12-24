@@ -152,7 +152,7 @@ def test_inplace_upgrade_idempotent_zero_text_and_prune(tmp_path, monkeypatch):
 
     db = tmp_path / "kb"
     store.configure(db, create=True)
-    # Step 1: Index WITHOUT --hierarchy (simulating an existing legacy kb1 database).
+    # Step 1: Index WITHOUT --hierarchy (simulating an existing database that has no units).
     a_idx = index.parser().parse_args(["--db", str(db), "--no-enrich"])
     _run(index.run(_scan_lines(corpus), a_idx))
 
