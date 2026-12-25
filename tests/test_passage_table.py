@@ -213,6 +213,20 @@ def test_a_busy_wiki_is_left_to_fetch_which_waits(wiki, monkeypatch):
     assert len(fetched) == 1 and len(_Wiki.asked) <= 1
 
 
+def test_a_nanolance_without_http_leaves_the_wiki_to_fetch(wiki, monkeypatch):
+    from nanolance.lance._errors import NotSupportedError
+
+    kb, uri = wiki
+
+    def refused(*args):
+        raise NotSupportedError("cannot size external blob http://x: unsupported URI scheme")
+
+    monkeypatch.setattr(kb, "linked_bytes", refused)
+    fetched = []
+    monkeypatch.setattr(sources, "fetch", lambda url, **k: fetched.append(url) or _Wiki.page)
+    assert {status for _, status in _spans(kb)} == {"ok"} and len(fetched) == 1
+
+
 # ---------------------------------------------------------------- searching
 
 

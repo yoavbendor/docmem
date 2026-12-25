@@ -106,4 +106,4 @@ What changed in the data structures:
 - If an update is interrupted and the file is then reverted, some unused vector and keyword rows stay.
 - Centroids are computed again at each run of a KB with a hierarchy, even when nothing changed. Skipping this safely
   needs its own "done" mark.
-- The map and cards are JSON files next to the store. Moving them into tables is a separate decision.
+- The map and cards were JSON files next to the store. They are in Lance tables now ([where](MAP.md#where-it-is-stored)).

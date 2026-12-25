@@ -129,7 +129,8 @@ async def document(graph, uri):
     hits = [{**n, 'uri': n['name']} for n in sorted(nodes, key=lambda n: n['offset'])]
     read = ask.read_hits(hits, 'passage', 0)
     return {'title': files[0]['title'], 'uri': uri, 'node_id': files[0].get('id'),
-            'passages': [{'path': h['path'], 'line': h.get('line'), 'status': h['status'],
+            'passages': [{'path': h['path'], 'line': h.get('line'), 'offset': h['offset'], 'length': h.get('length'),
+                          'extractor': h.get('extractor') or '', 'status': h['status'],
                           'text': h['text'] if h['status'] == 'ok' else '',
                           **({'error': h['error']} if h.get('error') else {})} for h in read]}
 

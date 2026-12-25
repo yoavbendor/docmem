@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-from . import documents, store, surf, sysmap
+from . import documents, mapstore, store, surf, sysmap
 
 SYSTEM = "You help a librarian select from numbered lists for a technical request. You answer only with JSON."
 CHUNK_LINES = 40  # lines offered in one call
@@ -249,7 +249,7 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
     """The facts for ``request`` with their sources, and how they were found."""
     log = log or (lambda *a: None)
     began, ask = time.monotonic(), Picker(chat, request)
-    data = sysmap._read(sysmap._dir(kb.root) / "joined.json", {})
+    data = mapstore.joined(kb.root)
     joined = sysmap.Joined(data)
     cs = sysmap.cards(kb.root, joined)
     offered: list[dict] = []  # everything the model will select from
@@ -267,7 +267,7 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
     log(f"components: {', '.join(chosen) or 'none'}")
 
     # which documents: authorities named by the map are opened in full
-    uris = {r["label"]: r["uri"] for r in sysmap.records(kb.root)}
+    uris = {r["label"]: r["uri"] for r in mapstore.documents(kb.root)}
     auth = [d for d in data.get("key_documents", []) if d["document"] in uris]
     opened = [auth[i]["document"] for i in ask.pick(
         "The documents that are the authority for something:", [f"{d['document']}: {d['for']}" for d in auth],
