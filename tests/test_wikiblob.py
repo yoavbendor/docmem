@@ -98,7 +98,7 @@ def server(monkeypatch):
 def _read(dataset, ids):
     try:
         return wikiblob.read(dataset, ids)
-    except ValueError as e:
+    except (ValueError, NotImplementedError) as e:
         if "need a build with" in str(e) or "unsupported" in str(e).lower():
             pytest.skip("this nanolance is built without http")
         raise

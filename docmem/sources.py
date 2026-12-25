@@ -191,7 +191,7 @@ def _through_link(uri: str) -> bytes | None:
     os.environ.setdefault("NANOS3READER_HTTP_RETRIES", "0")
     try:
         return store.kb_().linked_bytes("DocPassage", uri)
-    except ValueError as e:
+    except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: a nanolance built without libcurl
         if re.search(r": HTTP (404|410)\b", str(e)):
             raise FileNotFoundError(uri) from e
         return None

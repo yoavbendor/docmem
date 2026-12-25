@@ -3,7 +3,8 @@
 # itself is not installed: docmem writes its own store with nanolance.
 # Run from anywhere inside the clone:  bash tools/work/setup.sh
 # Needs: git, uv (https://docs.astral.sh/uv/) and network access to your package index; to build nanolance
-# from source also a C++17 compiler and access to the nanolance git repository.
+# from source also a C++17 compiler and access to the nanolance git repository, and libcurl's development files (for
+# example libcurl4-openssl-dev) if nanolance is to read web pages through links; else docmem downloads them itself.
 # Variables (all optional): DOCMEM_VENV, DOCMEM_PYTHON (3.12), and where nanolance comes from,
 # NANOLANCE_INSTALL:
 #   git (default)   build it from NANOLANCE_GIT_URL (the GitHub repo; set your mirror's URL) at NANOLANCE_REF (main)
