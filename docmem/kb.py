@@ -21,7 +21,7 @@ Single user, local directory. Writes hold a file lock in the directory, so two d
 A write is several table commits, and a process can stop between any two. So texts are embedded before
 anything is written, and the node rows go last: a DocFile's row holds the file's hash, and a hash that is
 stored means "everything of this document is stored" (``index`` blanks it before it changes a document).
-Rows of a type with its own table are replaced by a deletion and an append, two commits like any others here.
+Rows of one table are replaced in one commit, so a search that runs meanwhile sees the old rows or the new ones.
 Deletions keep to the end what a rerun finds the rest by. An interrupted write is simply done again.
 """
 
@@ -746,8 +746,8 @@ class KB:
         return str(self.root / "store" / f"{table}.lance")
 
     def _replace(self, own: TypeTable, points: list[DataPoint], vectors: dict[str, np.ndarray]) -> None:
-        """Write the points' rows, in place of those they have. A point that was not embedded now keeps the vector
-        it has. (A deletion and an append: nanolance's merge does not take links to files outside the store.)"""
+        """Write the points' rows, in place of those they have, in one commit. A point that was not embedded now keeps
+        the vector it has."""
         import nanolance.lance as lance
 
         table = self._vectors(own.name)
@@ -756,13 +756,16 @@ class KB:
                 for r in self._rows(table, f"id IN ({_quote(chunk)}) AND vector IS NOT NULL", ["id", "vector"]):
                     vectors[r["id"]] = np.asarray(r["vector"], dtype=np.float32)
         data = own.data(points, [vectors.get(p.id) for p in points], self.embedder.dims)
-        if table is not None:
-            for chunk in _chunks([p.id for p in points]):
-                where = f"id IN ({_quote(chunk)})"
-                if table.count_rows(where):
-                    table.delete(where)
-        lance.write_dataset(data, self._path(own.name), mode="create" if table is None else "append",
-                            data_storage_version="2.2", allow_external_blob_outside_bases=True)
+        old = [] if table is None else [
+            where for chunk in _chunks([p.id for p in points]) if table.count_rows(where := f"id IN ({_quote(chunk)})")]
+        merge = lance.dataset(self._path(own.name)).merge_insert("id") if old else None
+        if hasattr(merge, "allow_external_blob_outside_bases"):
+            merge.allow_external_blob_outside_bases().when_matched_update_all().when_not_matched_insert_all().execute(data)
+        else:  # all new; or a nanolance from before 25 December 2026, with commits between which the old rows are missing
+            for where in old:
+                table.delete(where)
+            lance.write_dataset(data, self._path(own.name), mode="create" if table is None else "append",
+                                data_storage_version="2.2", allow_external_blob_outside_bases=True)
         self._unindexed += len(points)
 
     def _embed_fields(self, points: list[DataPoint]) -> dict[str, tuple[list[str], list[np.ndarray]]]:
