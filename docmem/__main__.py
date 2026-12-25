@@ -58,6 +58,7 @@ USAGE = """usage: docmem <command> ...
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
   next-fact  generate the next verified, provenance-backed modeling fact(s) from a named scope
   models     inspect or pre-download the bundled Apache 2.0 local Gemma 4 E2B weights
+  relink     store links to the web pages of an index made before docmem did
   compact    compact Lance fragments, materialize deletions, and prune old table versions
   decide-check  send one request to a decision model (DOCMEM_DECIDER_*) and print the parsed and raw answer
 """
@@ -85,7 +86,7 @@ _ALL_COMMANDS = (
     "find", "read", "outline", "trace", "note", "map", "gather", "librarian", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "images", "topology",
     "linked-documents", "stats",
-    "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
+    "compact", "relink", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
     "upgrade-hierarchy", "upgrade-enrichment", "ontology", "classify", "concepts",
     "wiki-categories", "model-resolve", "model-show", "model-export", "model-check",
@@ -227,6 +228,8 @@ def main():
         from .catalog import upgrade_enrichment_main as m
     elif cmd == "catalog":
         from .catalog import catalog_main as m
+    elif cmd == "relink":
+        from .store import relink_main as m
     elif cmd == "compact":
         from .kb import compact_main as m
     elif cmd == "models":

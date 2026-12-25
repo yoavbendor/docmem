@@ -355,16 +355,41 @@ def _file_address(uri: str) -> str:
 
 def source_link(uri: str, offset: int, length: int, extractor: str) -> tuple[str, int | None, int | None] | None:
     """(address, position, size) of the source bytes a span is made from: the span itself in a text file, else the
-    whole source (no position and size). None for a source that a plain read does not give: a page behind a login
-    or a bridge."""
-    from . import sources
+    whole source (no position and size, which Lance stores as 0 and 0). A page of a MediaWiki or of Confluence is one
+    pinned version; the link has no login, so one behind a login opens only for a reader that has its own. None for the
+    local bridge, which has only the current file."""
+    from . import confluence, mediawiki, sources
 
     if uri.startswith("file://"):
         path = _file_address(uri)
         if sources.converted(extractor):
             return path, None, None
         return (path, offset, length) if length else None
-    return (sources.wikipedia_raw_url(uri), None, None) if sources.WIKI_OLDID.match(uri) else None
+    if page := confluence.URI.match(uri):
+        return confluence.source_url(page["base"], page["id"], int(page["version"])), None, None
+    if mediawiki.INDEX_URI.match(uri) and not sources.on_this_machine(uri):
+        return sources.wikipedia_raw_url(uri), None, None
+    return None
+
+
+def relink(kb) -> dict[str, int]:
+    """Store the links that ``source_link`` names for passages and units indexed when it named none."""
+    unit_model(), models()
+    return {name: kb.relink(name, lambda r: source_link(r["name"], r["offset"], r["length"], r["extractor"] or ""))
+            for name in ("DocPassage", "DocUnit")}
+
+
+def relink_main(argv=None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="docmem relink", description="Store a link to the source for passages that have none: "
+                                 "pages of Confluence and of MediaWikis indexed by an older docmem. Nothing is read from the "
+                                 "web or embedded again.")
+    ap.add_argument("--db", type=Path, required=True)
+    a = ap.parse_args(argv)
+    configure(a.db)
+    done = relink(kb_())
+    print(f"docmem relink: {done['DocPassage']} passages and {done['DocUnit']} units got a link")
 
 
 def read_span(uri: str, offset: int, length: int, sha256: str | None = None):

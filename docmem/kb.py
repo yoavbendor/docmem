@@ -755,9 +755,14 @@ class KB:
             for chunk in _chunks([p.id for p in points if p.id not in vectors]):
                 for r in self._rows(table, f"id IN ({_quote(chunk)}) AND vector IS NOT NULL", ["id", "vector"]):
                     vectors[r["id"]] = np.asarray(r["vector"], dtype=np.float32)
-        data = own.data(points, [vectors.get(p.id) for p in points], self.embedder.dims)
+        self._commit(own, table, own.data(points, [vectors.get(p.id) for p in points], self.embedder.dims))
+
+    def _commit(self, own: TypeTable, table, data: pa.Table) -> None:
+        """Write these rows, in place of those with the same ids."""
+        import nanolance.lance as lance
+
         old = [] if table is None else [
-            where for chunk in _chunks([p.id for p in points]) if table.count_rows(where := f"id IN ({_quote(chunk)})")]
+            where for chunk in _chunks(data.column("id").to_pylist()) if table.count_rows(where := f"id IN ({_quote(chunk)})")]
         merge = lance.dataset(self._path(own.name)).merge_insert("id") if old else None
         if hasattr(merge, "allow_external_blob_outside_bases"):
             merge.allow_external_blob_outside_bases().when_matched_update_all().when_not_matched_insert_all().execute(data)
@@ -766,7 +771,32 @@ class KB:
                 table.delete(where)
             lance.write_dataset(data, self._path(own.name), mode="create" if table is None else "append",
                                 data_storage_version="2.2", allow_external_blob_outside_bases=True)
-        self._unindexed += len(points)
+        self._unindexed += len(data)
+
+    def relink(self, type_name: str, link: Callable[[dict], tuple | None], at_once: int = 5000) -> int:
+        """Give the rows without a content link the one ``link`` names for them, and return how many got one. The rest
+        of the row, its vector included, stays as it is."""
+        import nanolance.lance as lance
+
+        own = DataPoint.tables[type_name]
+        with self.writing():
+            table = self._vectors(own.name)
+            if table is None:
+                return 0
+            rows = lance.dataset(self._path(own.name)).to_table(
+                columns=["id", "name", "offset", "length", "extractor", "content"], blob_handling="all_descriptions").to_pylist()
+            links = {r["id"]: at for r in rows if not (r["content"] or {}).get("blob_uri") and (at := link(r))}
+            ids = list(links)
+            for some in (ids[i:i + at_once] for i in range(0, len(ids), at_once)):
+                table = self._vectors(own.name)
+                found = pa.concat_tables([
+                    table.query().where(f"id IN ({_quote(chunk)})").limit(None).select([*own.fields.names, "vector"]).to_arrow()
+                    for chunk in _chunks(some)])
+                blobs = [lance.Blob.from_uri(*links[i]) for i in found.column("id").to_pylist()]
+                self._commit(own, table, pa.Table.from_arrays(
+                    [*(found.column(n) for n in found.column_names), lance.blob_array(blobs)],
+                    schema=pa.schema([*found.schema, lance.blob_field("content")])))
+            return len(ids)
 
     def _embed_fields(self, points: list[DataPoint]) -> dict[str, tuple[list[str], list[np.ndarray]]]:
         """The index fields of ``points``, embedded in one pass: collection -> (ids, vectors)."""

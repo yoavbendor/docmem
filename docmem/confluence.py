@@ -50,6 +50,12 @@ def space_root(base: str, space: str) -> str:
     return f"{base}/spaces/{urllib.parse.quote(space, safe='')}/"
 
 
+def source_url(base: str, page_id: str, version: int) -> str:
+    """Where one request gives this version of a page: JSON, with the page's source in ``body.storage.value``."""
+    query = urllib.parse.urlencode({"status": "historical", "version": version, "expand": "body.storage,version"})
+    return f"{base}/rest/api/content/{page_id}?{query}"
+
+
 def _headers(url: str) -> dict:
     base = base_url()
     if not (url == base or url.startswith(base + "/")):
