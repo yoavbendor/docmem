@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from . import PROTOCOL, confluence, index, mediawiki, scan_confluence, scan_mediawiki, sources, store
+from . import PROTOCOL, bridge_pictures, confluence, index, mediawiki, scan_confluence, scan_mediawiki, sources, store
 from .crawl_queue import CrawlQueue
 from . import bridge_supervisor
 
@@ -204,6 +204,8 @@ def crawl_one(row, queue, args, site):
         for record in records:
             if record.get('type') == 'doc' and file_name:
                 record['file_name'] = file_name
+    if row['kind'] == 'bridge':
+        bridge_pictures.add(records, file_name)
     result = index_records(records, args)
     if row['kind'] == 'bridge':
         from . import docx_pdf

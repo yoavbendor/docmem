@@ -16,6 +16,7 @@ exactly the passage. A PDF, Word, Visio or Excel file or a wiki page is converte
 names the whole source, and offset and length apply to the text that comes out (``extractor`` says how).
 """
 import json
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +26,8 @@ PASSAGES = "passages"
 SECTIONS = "DocSection_path"
 UNITS = "units"
 IMAGES = "images"
+# a picture in a document behind the local bridge (docmem.bridge_pictures)
+BRIDGE_PICTURE = re.compile(r"(?:http|docmem-docx)://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/[^#]*#page=\d", re.I)
 ENTITIES = "DocEntity_name"
 SECTION_CENTROIDS = "DocSection_centroid"
 FILE_CENTROIDS = "DocFile_centroid"
@@ -270,6 +273,8 @@ def models():
             metadata: dict = {"table": IMAGES, "index_fields": ["embed_text"], "identity_fields": ["key"]}
 
             def link(self):
+                if BRIDGE_PICTURE.match(self.source):  # as for text: the bridge has only the current file
+                    return None
                 address = self.source.partition("#")[0]  # the picture's own bytes where they lie as they are, else all
                 return (_file_address(address) if address.startswith("file://") else address), *(self.at or (None, None))
 

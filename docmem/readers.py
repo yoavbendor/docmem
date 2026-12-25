@@ -46,7 +46,7 @@ class Reader:
     links: bool = True  # read markdown links from the rendered text
     sample: Callable[[], tuple[str, bytes]] | None = field(default=None, compare=False)  # (file name, bytes)
     # for a format with pictures: (bytes, path) -> (the text ``render`` gives, image records of docmem.images, each with
-    # "part", which names the picture within the file, and "offset" in the text); and (bytes, part) -> the picture file
+    # "part", which names the picture within the file, and "offset" in the text (and a "page_name" if it has one)); and (bytes, part) -> the picture file
     pictures: Callable[[bytes, Path], tuple[str, list[dict]]] | None = None
     picture: Callable[[bytes, str], bytes | None] | None = None
 
@@ -125,7 +125,7 @@ def render_with_pictures(path: Path, reader: Reader) -> tuple[bytes, bytes, list
     raw = Path(path).read_bytes()
     text, found = reader.pictures(raw, Path(path))
     uri, digest = Path(path).resolve().as_uri(), "sha256:" + hashlib.sha256(raw).hexdigest()
-    return raw, text.encode("utf-8"), [{**{k: v for k, v in x.items() if k != "part"}, "source": f"{uri}#{x['part']}",
+    return raw, text.encode("utf-8"), [{**{k: v for k, v in x.items() if k not in ("part", "page_name")}, "source": f"{uri}#{x['part']}",
                                         "hash": digest} for x in found]
 
 
