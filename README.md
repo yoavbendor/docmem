@@ -316,7 +316,7 @@ in no passage at all.
 
 ```sh
 docmem scan docs/ | docmem index --db ~/kb                                  # Markdown files: their images too
-docmem scan --reader docx --reader pdf docs/ | docmem index --db ~/kb        # Word and PDF files, likewise
+docmem scan --reader docx --reader pdf --reader visio docs/ | docmem index --db ~/kb  # Word, PDF and Visio files, likewise
 docmem scan-wiki --titles FILE --cache DIR --images | docmem index --db ~/kb  # Wikipedia: with --images
 docmem images --db ~/kb "how the lander is steered"                         # caption, place, address, author, licence
 docmem images --db ~/kb "how the lander is steered" --save out/             # and the files, each checked by its hash
@@ -329,8 +329,8 @@ never the file. Images appear only in `docmem images`; `find`, `ask` and the oth
 
 An index that already holds the documents gets their images from the next scan, without embedding the text again. A
 changed picture is noticed by the next scan of a local file, and by `--save`, which says `changed` and saves nothing. An
-image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images in Visio
-files, HTML, Confluence, SharePoint and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
+image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images in
+HTML, Confluence, SharePoint and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
 for 14 of 20 questions ([docs/WIKI_BLOBS.md](docs/WIKI_BLOBS.md)).
 
 ### Pictures in Word and PDF files
@@ -348,6 +348,15 @@ document), else to the whole document.
   unless it is one stored image. Images without a caption are reported too; drawings without one are not.
 - **Left out:** icons under 32 pixels, uncaptioned images shown more than three times (logos), a Word file's charts and
   SmartArt, headers and footers.
+
+### Visio pages
+
+Each page of a `.vsdx` or `.vsdm` file is one picture, `file:///…/plant.vsdx#page=2` (its place among the tabs), found by
+the page's name and the texts in it. A background page is not listed, it is drawn with the pages that use it; an empty
+page is left out. Scanning only reads the file. `--save` and `--look` draw the page with LibreOffice as a PNG cut to
+what is on it: 0.2 to 0.6 seconds per file on this sandbox, then about 0.1 per further page. LibreOffice is searched on the
+`PATH`, in the usual places and with `module load libreoffice`, or name it in `DOCMEM_LIBREOFFICE_BIN`. Without it the
+search still works and says why no picture was saved. LibreOffice's drawing can differ from Visio's in fonts and effects.
 
 On eight public PDFs (1,466 pages of papers, a chip datasheet and manual, a scanned NASA report) this found 602 pictures;
 all 51 that were read back were right by their hash. The right one was in the first 5 for 13 of 20 questions.

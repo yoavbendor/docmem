@@ -301,6 +301,8 @@ class VsdxPage:
     unresolved_edges: list[VsdxUnresolvedEdge] = field(default_factory=list)
     text_bindings: list[VsdxTextBinding] = field(default_factory=list)
     host_owners: dict[str, str] = field(default_factory=dict)
+    file: str = ""  # its name in the zip
+    empty: bool = False  # it has no shapes at all; ``shapes`` leaves out those without text
 
     @property
     def shape_count(self) -> int:
@@ -1651,23 +1653,24 @@ def _parse_page_xml(page_xml: bytes, *, page_num: int, page_name: str) -> VsdxPa
         unresolved_edges=unresolved,
         text_bindings=bindings,
         host_owners=host_owners,
+        empty=shapes_el is None or not _find_children(shapes_el, "Shape"),
     )
 
 
-def _page_names_by_file(zf: zipfile.ZipFile) -> dict[str, str]:
-    """page file -> page name, by the relationships of pages.xml: the files are not always numbered in page order."""
+def page_list(zf: zipfile.ZipFile) -> list[tuple[str, str, bool]]:
+    """(page file, page name, whether it is a background) in the order of the drawing, by the relationships of pages.xml:
+    the files are not always numbered in page order. Empty when the file does not say."""
     try:
         pages, rels = (ET.fromstring(zf.read(f"visio/pages/{n}")) for n in ("pages.xml", "_rels/pages.xml.rels"))
     except KeyError:
-        return {}
+        return []
     files = {r.get("Id"): f"visio/pages/{r.get('Target', '').rsplit('/', 1)[-1]}" for r in rels}
-    out = {}
+    out = []
     for page in _find_children(pages, "Page"):
         rel = _find_child(page, "Rel")
-        name = page.get("Name") or page.get("NameU")
+        name = page.get("Name") or page.get("NameU") or ""
         file = files.get(next((v for k, v in rel.attrib.items() if _local(k) == "id"), None)) if rel is not None else None
-        if file and name:
-            out[file] = name
+        out.append((file or "", name, page.get("Background", "0").lower() in ("1", "true")))
     return out
 
 
@@ -1676,7 +1679,7 @@ def extract_vsdx(path: Path, raw: bytes | None = None) -> VsdxDiagramDoc:
     src = path.expanduser().resolve()
     pages: list[VsdxPage] = []
     with zipfile.ZipFile(src if raw is None else io.BytesIO(raw), "r") as zf:
-        page_names, by_file = _read_page_names(zf), _page_names_by_file(zf)
+        page_names, by_file = _read_page_names(zf), {file: name for file, name, _ in page_list(zf)}
         page_files = sorted(
             (n for n in zf.namelist() if re.match(r"visio/pages/page\d+\.xml$", n, re.I)),
             key=_page_sort_key,
@@ -1687,6 +1690,7 @@ def extract_vsdx(path: Path, raw: bytes | None = None) -> VsdxDiagramDoc:
         for idx, page_file in enumerate(page_files, start=1):
             page_name = by_file.get(page_file) or page_names.get(idx, f"Page {idx}")
             page = _parse_page_xml(zf.read(page_file), page_num=idx, page_name=page_name)
+            page.file = page_file
             pages.append(page)
 
     return VsdxDiagramDoc(source=src.name, pages=pages)

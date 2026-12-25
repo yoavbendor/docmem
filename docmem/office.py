@@ -7,11 +7,13 @@ file's bytes alone and stay the same: raise the reader's number in ``readers`` w
 from __future__ import annotations
 
 from collections import Counter
+from functools import lru_cache
 import io
 import mimetypes
 from pathlib import Path
 import posixpath
 import re
+import tempfile
 from xml.etree import ElementTree as ET
 import zipfile
 
@@ -28,6 +30,7 @@ _DRAWN = ("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawi
           "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}anchor",
           "{http://schemas.openxmlformats.org/drawingml/2006/picture}pic", "{urn:schemas-microsoft-com:vml}shape")
 _FILE_NAME = re.compile(r"^(?:[A-Za-z]:\\|\\\\)|^\S*\.\w{3,4}$|[\\/][^\\/]*\.\w{3,4}$|\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|pict)$", re.I)
+_VISIO_DPI, _VISIO_PIXELS = 300, 2000  # a page is drawn 2000 pixels long, a small drawing at most at 300 dpi
 _PICTURES = {"emf": "image/emf", "wmf": "image/wmf", "svg": "image/svg+xml"}
 
 
@@ -314,21 +317,102 @@ def image_size(data: bytes) -> tuple[int, int]:
 def vsdx_markdown(raw: bytes, path: Path) -> str:
     """A Visio drawing, page by page: the texts of its shapes and what is connected to what. A connection that the
     file does not state, only the drawing's geometry suggests, is marked."""
+    return _joined(_visio(raw, path)[0])
+
+
+def _visio(raw: bytes, path: Path) -> tuple[list, list[tuple]]:
+    """(the blocks of the text, and per page that shows something: it, its texts and its first block, None without one)"""
     from .vsdx_extract import extract_vsdx
 
     _open(raw).close()
-    blocks = []
+    blocks, pages = [], []
     for page in extract_vsdx(path, raw).pages:
         texts = list(dict.fromkeys(t for s in page.shapes if (t := " ".join(s.text.split()))))
         edges = [_edge(e, note) for found, note in ((page.edges, ""), (page.inferred_edges, " (from its position)"))
                  for e in found]
         edges = list(dict.fromkeys(e for e in edges if e))
+        if not page.empty:
+            pages.append((page, texts, len(blocks) if texts or edges else None))
         if texts or edges:
             blocks.append((False, "## " + (" ".join(page.page_name.split()) or f"Page {page.page_num}")))
             blocks += [(True, f"- {t}") for t in texts]
         if edges:
             blocks += [(False, "Connections:"), *((True, f"- {e}") for e in edges)]
-    return _joined(blocks)
+    return blocks, pages
+
+
+def vsdx_pictures(raw: bytes, path: Path) -> tuple[str, list[dict]]:
+    """(the text ``vsdx_markdown`` gives, one record per page). A page is found by its name and the texts in it; it is
+    drawn when it is wanted (``vsdx_picture``), so a scan needs no LibreOffice. A background is drawn with its pages."""
+    blocks, pages = _visio(raw, path)
+    starts, at = [], 0
+    for (_, text), piece in zip(blocks, _pieces(blocks)):
+        at += len(piece.encode("utf-8", "replace"))
+        starts.append(at - len(text.encode("utf-8", "replace")))
+    with _open(raw) as archive:
+        numbers = _page_numbers(archive)
+    out = []
+    for page, texts, block in pages:
+        number, background = numbers.get(page.file, (page.page_num, False))
+        if background:
+            continue
+        name = " ".join(page.page_name.split()) or f"Page {page.page_num}"
+        where = {"path": [name]} if block is None else {"offset": starts[block]}
+        out.append({**where, "part": f"page={number}", "file": f"{path.stem} - {name}.png", "mime": "image/png",
+                    "nearby": words(" ".join(texts), 120)})
+    return _joined(blocks), out
+
+
+def _page_numbers(archive: zipfile.ZipFile) -> dict[str, tuple[int, bool]]:
+    """page file -> (its place in the drawing from 1, whether it is a background)"""
+    from .vsdx_extract import page_list
+
+    return {file: (i, background) for i, (file, _, background) in enumerate(page_list(archive), 1)}
+
+
+def vsdx_picture(raw: bytes, part: str) -> bytes | None:
+    """A page as a PNG, drawn by LibreOffice and cut to what is on it. None for an empty page; OSError when LibreOffice
+    is not there or cannot draw it."""
+    import pymupdf
+
+    number = int(part.removeprefix("page="))
+    with _open(raw) as archive:
+        pages = list(_page_numbers(archive).values())
+    if isinstance(pdf := _drawn(raw), str):
+        raise OSError(pdf)
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        if not pages:
+            pages = [(i + 1, False) for i in range(len(doc))]
+        if len(pages) != len(doc):
+            raise OSError(f"LibreOffice drew {len(doc)} pages of a drawing that has {len(pages)}")
+        # it puts the backgrounds last
+        page = doc[[n for n, _ in sorted(pages, key=lambda p: p[1])].index(number)]
+        boxes, area = [pymupdf.Rect(box) for _, box in page.get_bboxlog()], pymupdf.Rect()
+        for box in boxes:
+            if not box.contains(page.rect + (1, 1, -1, -1)):  # the paper itself
+                area |= box
+        if area.is_empty:
+            if len(boxes) < 2:
+                return None
+            area = page.rect
+        area = (area + (-6, -6, 6, 6)) & page.rect
+        return page.get_pixmap(clip=area, dpi=int(min(_VISIO_DPI, _VISIO_PIXELS * 72 / max(area.width, area.height)))).tobytes("png")
+
+
+@lru_cache(maxsize=1)
+def _drawn(raw: bytes) -> bytes | str:
+    """The drawing as a PDF, or why there is none; kept for its next page."""
+    from .libreoffice_convert import prepare_pdf_input
+
+    with tempfile.TemporaryDirectory(prefix="docmem_visio_") as folder:
+        file = Path(folder) / "drawing.vsdx"
+        file.write_bytes(raw)
+        try:
+            pdf, made = prepare_pdf_input(file)
+        except RuntimeError as e:
+            return " ".join(str(e).split())
+        with made:
+            return pdf.read_bytes()
 
 
 def _edge(edge, note: str) -> str:
