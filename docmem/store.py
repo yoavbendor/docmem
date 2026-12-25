@@ -14,6 +14,7 @@ and vector rows hold only an id and a vector.
 """
 import json
 import sys
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -270,6 +271,7 @@ def unit_model():
     return _unit_model
 
 
+@lru_cache(maxsize=4096)
 def target(kind: str, name: str):
     """The DocTarget node for a link target (a wiki title, a URL, a file:// URI, an ID, a category)."""
     DocTarget = models()[7]
@@ -311,6 +313,8 @@ def read_span(uri: str, offset: int, length: int, sha256: str | None = None):
             data = f.read(length)
     except FileNotFoundError:
         return "", "missing"
+    except (IsADirectoryError, NotADirectoryError):  # the path now leads elsewhere
+        return "", "missing"
     status = "ok" if sha256 is None or hashlib.sha256(data).hexdigest() == sha256 else "changed"
     return data.decode("utf-8", "replace"), status
 
@@ -330,9 +334,10 @@ def node_props(node: dict) -> dict:
     return {**props, "id": node.get("id"), "name": node.get("name"), "type": node.get("type")}
 
 
-async def nodes_of(graph, type_name: str, uris: list[str]) -> list[dict]:
-    """Every node of ``type_name`` whose name (URI) is in ``uris``."""
-    nodes, _ = await graph.get_filtered_graph_data([{"type": [type_name], "name": uris}], include_edges=False)
+async def nodes_of(graph, type_name: str | tuple[str, ...], uris: list[str]) -> list[dict]:
+    """Every node of ``type_name`` (or of any of several types) whose name (URI) is in ``uris``."""
+    types = [type_name] if isinstance(type_name, str) else list(type_name)
+    nodes, _ = await graph.get_filtered_graph_data([{"type": types, "name": uris}], include_edges=False)
     out = []
     for n in nodes:
         if isinstance(n, (tuple, list)):

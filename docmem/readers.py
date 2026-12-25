@@ -26,6 +26,7 @@ import hashlib
 import html
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable
@@ -121,12 +122,22 @@ def read_local(uri: str, doc_sha256: str | None, extractor: str):
         return None, "unknown"
     path = store.uri_path(uri)
     try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
+        at = path.stat()
+        return _rendered(reader, path, doc_sha256, at.st_mtime_ns, at.st_size)
+    except (FileNotFoundError, NotADirectoryError):
         return None, "missing"
+
+
+@lru_cache(maxsize=16)
+def _rendered(reader: Reader, path: Path, doc_sha256: str | None, mtime_ns: int, size: int):
+    """A question reads many passages of one document: render it once while the file stays as it is."""
+    raw = path.read_bytes()
     if doc_sha256 and hashlib.sha256(raw).hexdigest() != doc_sha256:
         return None, "changed"
     return reader.render(raw, path).encode("utf-8"), "ok"
+
+
+clear_cache = _rendered.cache_clear
 
 
 # ---------------------------------------------------------------- HTML

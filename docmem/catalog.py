@@ -187,7 +187,8 @@ def active_terms(db: Path, kb=None) -> dict[str, str]:
     """All active learned terms ``{norm: display_term}`` from both Lance and pending sidecar."""
     terms: dict[str, str] = {}
     if kb is not None:
-        for r in kb._rows(kb._nodes, "type = 'DocTarget'"):
+        # the filter only narrows what is decoded (most targets are links and IDs); kind is checked below
+        for r in kb._rows(kb._nodes, "type = 'DocTarget' AND props LIKE '%\"alias\"%'"):
             props = _flat_row(r)
             if props.get("kind") == "alias":
                 name = str(props.get("name") or "").strip()
@@ -682,6 +683,7 @@ async def upgrade_enrichment(
         "docs_selected": len(todo_files),
         "docs_upgraded": 0,
         "docs_unavailable": 0,
+        "docs_failed": 0,
         "entities": 0,
         "summaries": 0,
         "relations": 0,
@@ -761,17 +763,12 @@ async def upgrade_enrichment(
                 *(enricher.group(fdict.get("title", uri), g, raw_passages) for g in groups)
             )
 
-            f_node = DocFile(
-                id=str(fdict["id"]),
-                name=uri,
-                key=fdict["key"],
-                title=fdict.get("title", ""),
-                sha256=fdict.get("sha256", ""),
-                size=int(fdict.get("size", 0)),
-                mtime=float(fdict.get("mtime", 0.0)),
-                url=fdict.get("url", ""),
-                enriched_by=enricher.version,
-            )
+            if groups and all(rec is None for rec, _ in results):
+                summary["docs_failed"] += 1  # nothing came back: keep what an earlier run found, and try again
+                continue
+
+            f_node = DocFile(**{k: v for k, v in fdict.items() if k in DocFile.model_fields and k != "enriched_by"},
+                             enriched_by=enricher.version)
 
             embed_points: list = []
             graph_points: list = [f_node]
@@ -898,19 +895,10 @@ async def upgrade_enrichment(
                     summary["learned_links"] += 1
             graph_points.extend(target_nodes.values())
 
+            batch = kb.prepare(embed_points, graph_points, custom_edges)  # embedded before anything is deleted
             with kb.writing():
-                if delete_ids:
-                    await kb.delete_nodes(delete_ids)
-                if old_ents and await kb.has_collection(store.ENTITIES):
-                    await kb.delete_data_points(store.ENTITIES, old_ents)
-                if old_sums and await kb.has_collection("DocSummary_text"):
-                    await kb.delete_data_points("DocSummary_text", old_sums)
-                await kb.add_data_points(
-                    embed_points,
-                    graph_only=not embed_points,
-                    graph_only_points=graph_points,
-                    custom_edges=custom_edges or None,
-                )
+                await kb.delete_points(delete_ids)
+                kb.commit(batch)
             summary["docs_upgraded"] += 1
     finally:
         await enricher.close() if hasattr(enricher, 'close') else await enricher.client.close()

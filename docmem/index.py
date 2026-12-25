@@ -5,9 +5,11 @@ vectors and provenance, not text.
 
 Run it again after editing files: a document whose SHA-256 is unchanged is skipped; in a changed one
 only new passages are embedded (a passage is identified by its file, its bytes' hash and which
-occurrence of them it is), passages still present get their new offsets, and passages gone are
-deleted from the graph and the vector table. With --prune, files under the scanned roots that the
-scan no longer saw are removed from the index.
+occurrence of them it is) and those whose heading path changed (the path is part of what is embedded),
+passages still present get their new offsets, and what is gone (passages, sections, their summaries and
+gaps, the document's old links) is deleted from the graph and the vector tables. With --prune, files under
+the scanned roots that the scan no longer saw are removed from the index. The result is the index a fresh
+run over the same files would give (link targets that nothing links to any more may remain).
 """
 import argparse
 import asyncio
@@ -15,6 +17,7 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 from . import PROTOCOL, store
@@ -27,31 +30,37 @@ class Stats(dict):
         return 0
 
 
-async def existing(graph, ids: list[str]) -> dict:
-    return {n["id"]: store.node_props(n) for n in await graph.get_nodes(ids)} if ids else {}
+# the nodes whose name is the document's URI
+DOC_TYPES = ("DocFile", "DocSection", "DocPassage", "DocSummary", "DocGap")
 
 
 async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict], force: bool, st: Stats,
-                   gap_paths: set | None = None, links: list[dict] | None = None):
+                   gap_paths: set | None = None, links: list[dict] | None = None,
+                   stored: dict[str, str] | None = None):
     """The writes for one scanned document: {"embed", "graph", "delete", ...}, or None when it is unchanged.
     With gap_paths (a refresh), an unchanged document is not skipped: its passages in those sections are
-    enriched again, and nothing is re-embedded."""
+    enriched again, and nothing is re-embedded. ``stored`` ({DocFile id: sha256}, read once for a whole run)
+    lets an unchanged document be skipped without a lookup of its own."""
     DocFile, DocSection, DocPassage, *_ = store.models()
     uri = doc["uri"]
     f = DocFile(name=uri, key=store.key("file", uri), title=doc["title"], sha256=doc["sha256"],
                 size=doc["size"], mtime=doc["mtime"], url=doc.get("url", ""),
                 file_name=doc.get("file_name", ""))
-    old = await existing(graph, [str(f.id)])
-    if old and not f.file_name:  # a re-index that does not know the file name keeps the one stored
-        f.file_name = old[str(f.id)].get("file_name", "")
-    unchanged = old and old[str(f.id)].get("sha256") == doc["sha256"] and not force
+    if stored is not None and stored.get(f.id) == doc["sha256"] and not force and not gap_paths:
+        st["docs_unchanged"] += 1
+        return None
+    old = defaultdict(dict)  # type -> {id: properties} of what the index holds for this document
+    for n in await store.nodes_of(graph, DOC_TYPES, [uri]):
+        old[n["type"]][n["id"]] = n
+    old_file, old_pas, old_secs = old["DocFile"].get(f.id), old["DocPassage"], old["DocSection"]
+    if old_file and not f.file_name:  # a re-index that does not know the file name keeps the one stored
+        f.file_name = old_file.get("file_name", "")
+    # a blank hash: a run was cut off while it changed this document, so what is stored may lack vectors or keywords
+    force = force or (old_file is not None and not old_file.get("sha256"))
+    unchanged = bool(old_file) and old_file.get("sha256") == doc["sha256"] and not force
     if unchanged and not gap_paths:
         st["docs_unchanged"] += 1
         return None
-    if unchanged:
-        st["docs_refreshed"] += 1
-    else:
-        st["docs_new" if not old else "docs_changed"] += 1
 
     sec_by_path, secs, seen = {}, [], {}
     for s in sections:
@@ -89,33 +98,50 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
                               section_offset=sec.offset, section_length=sec.length,
                               extractor=doc.get("extractor", ""), doc_sha256=doc["sha256"], section=sec))
 
-    old_pas = {n["id"] for n in await store.nodes_of(graph, "DocPassage", [uri])} if old else set()
-    old_secs = {n["id"] for n in await store.nodes_of(graph, "DocSection", [uri])} if old else set()
-    embed = [p for p in pas if force or str(p.id) not in old_pas]
-    keep = [p for p in pas if not force and str(p.id) in old_pas]
-    new_ids = {str(p.id) for p in pas} | {str(s.id) for s in secs}
-    delete = sorted((old_pas | old_secs) - new_ids)
+    if unchanged and {p.id for p in pas} == old_pas.keys():
+        # a refresh: graph writes only, keep its earlier enrichment
+        st["docs_refreshed"] += 1
+        st["passages_kept"] += len(pas)
+        link_nodes, link_edges = plan_links(doc, f, pas, links or [], st)
+        f.enriched_by = old_file.get("enriched_by", "")
+        gaps = {i for i, p in enumerate(pas) if p.path in gap_paths}
+        return {"embed": [], "graph": pas + secs + [f] + link_nodes, "delete": [], "file": f, "passages": pas,
+                "raw": passages, "new": gaps, "units": gaps, "edges": link_edges}
+    st["docs_changed" if old_file else "docs_new"] += 1
+
+    # a passage kept its text but may have a new heading path, which is embedded with it
+    new = {i for i, p in enumerate(pas) if force or p.id not in old_pas or old_pas[p.id].get("path") != p.path}
+    embed = [p for i, p in enumerate(pas) if i in new]
+    keep = [p for i, p in enumerate(pas) if i not in new]
+    sec_embed = [s for s in secs if force or s.id not in old_secs]
+    sec_keep = [s for s in secs if not force and s.id in old_secs]
+    pas_gone = sorted(old_pas.keys() - {p.id for p in pas})
+    secs_gone = sorted(old_secs.keys() - {s.id for s in secs})
     st["passages_embedded"] += len(embed)
     st["passages_kept"] += len(keep)
-    st["nodes_deleted"] += len(delete)
-    # sections are re-embedded with the doc's new passages (their vector is just the heading path);
-    # a doc whose passages all survived keeps its section vectors too
-    sec_embed = [s for s in secs if force or str(s.id) not in old_secs]
-    sec_keep = [s for s in secs if not force and str(s.id) in old_secs]
     link_nodes, link_edges = plan_links(doc, f, pas, links or [], st)
-    new_idx = {i for i, p in enumerate(pas) if force or str(p.id) not in old_pas}
-    if gap_paths:
-        new_idx |= {i for i, p in enumerate(pas) if p.path in gap_paths}
-    if unchanged:  # a refresh of an unchanged document: graph writes only, keep its earlier enrichment
-        f.enriched_by = old[str(f.id)].get("enriched_by", "")
-        return {"embed": [], "graph": pas + secs + [f] + link_nodes, "delete": [], "file": f, "passages": pas,
-                "raw": passages, "new": new_idx, "edges": link_edges}
-    # the keyword index takes each new passage's text once, and forgets the passages that are gone
-    kw_add = [(str(p.id), passages[i]["text"]) for i, p in enumerate(pas) if force or str(p.id) not in old_pas]
-    kw_del = sorted(old_pas - {str(p.id) for p in pas})
+    delete = pas_gone + secs_gone
+    if derived := old["DocSummary"].keys() | old["DocGap"].keys():  # each hangs off a section, maybe one that is gone
+        attached = graph.edges(rels=["section"], src=derived, dst={s.id for s in secs})
+        delete += sorted(derived - {src for src, *_ in attached})
+    st["nodes_deleted"] += len(delete)
     return {"embed": embed + sec_embed + [f], "graph": keep + sec_keep + link_nodes, "delete": delete, "file": f,
-            "edges": link_edges, "kw_add": kw_add, "kw_del": kw_del,
-            "passages": pas, "raw": passages, "new": new_idx}
+            "edges": link_edges, "delete_edges": stale_edges(graph, f, pas, link_edges) if old_file else [],
+            # the keyword index takes each new passage's text once, and forgets the passages that are gone
+            "kw_add": [(p.id, passages[i]["text"]) for i, p in enumerate(pas) if force or p.id not in old_pas],
+            # (a forced run forgets them all, which also repairs a damaged keyword index)
+            "kw_del": sorted(old_pas) if force else pas_gone,
+            "passages": pas, "raw": passages, "new": new, "units": set(range(len(pas)))}
+
+
+def stale_edges(graph, f, pas, link_edges) -> list[tuple]:
+    """The edges an earlier version of the document left that this one does not have: a passage in its former
+    section, and what the file itself links to, is about or is categorised in. Edges other commands add
+    (concepts, topics, learned aliases, assertions) are not touched."""
+    current = {(p.id, p.section.id, "section") for p in pas} | {(s, d, rel) for s, d, rel, _ in link_edges}
+    found = graph.edges(rels=["section", "is_target", "in_category", "links_to"], src=[f.id, *(p.id for p in pas)])
+    return [(s, d, rel) for s, d, rel, _ in found
+            if (rel == "section" or s == f.id) and (s, d, rel) not in current]
 
 
 def plan_links(doc, f, pas, links, st: Stats):
@@ -247,26 +273,37 @@ async def enrich_plans(plans, enricher, a, st: Stats):
             plan["graph"] += list(plan["ents"].values())
 
 
-async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None):
-    """One store write, under the store's lock: deletions, then a single batched node/edge/vector upsert."""
+async def reopen(graph, file_ids: list[str]):
+    """Blank the stored hash of documents about to change: if the write is cut off, the next run does them again,
+    whichever version of the file it then finds."""
+    DocFile = store.models()[0]
+    files = [DocFile(**{**{k: v for k, v in f.items() if k in DocFile.model_fields}, "sha256": ""})
+             for f in await graph.get_nodes(file_ids)]
+    if files:
+        await graph.add_data_points(files, graph_only=True)
+
+
+async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None, *, delete_edges=(), changing=(),
+                before_deletes=None, before_nodes=None):
+    """One store write: the new points are embedded first, so a failing embedding server leaves the store as it
+    was; then, under the store's lock, deletions and a single batched vector/edge/node upsert. ``changing`` are
+    the DocFiles already stored that it changes; the callbacks write the keyword index at the two points where
+    a cut leaves nothing behind."""
     graph, vector = await store.engines()
     t = time.time()
+    batch = graph.prepare(plan_embed, plan_graph, edges)
     with graph.writing():
+        await reopen(graph, list(changing))
+        if before_deletes:
+            before_deletes()
         if delete_ids:
             from . import hierarchy
 
             await hierarchy.delete_units_for_passages(graph, delete_ids)
-            await graph.delete_nodes(delete_ids)
-            for coll in (store.PASSAGES, store.SECTIONS):
-                if await vector.has_collection(coll):
-                    await vector.delete_data_points(coll, delete_ids)
-        if plan_embed or plan_graph or edges:
-            await graph.add_data_points(
-                plan_embed,
-                graph_only=not plan_embed,
-                graph_only_points=plan_graph or None,
-                custom_edges=edges or None,
-            )
+            await graph.delete_points(delete_ids)
+        if delete_edges:
+            await graph.delete_edge_triples(delete_edges)
+        graph.commit(batch, before_nodes)
     st["batches"] += 1
     st["store_seconds"] += time.time() - t
 
@@ -281,13 +318,37 @@ async def prune(graph, roots: list[str], seen: set[str], st: Stats, kw: KeywordI
             gone.append(uri)
     if not gone:
         return
-    passage_ids = [n["id"] for n in await store.nodes_of(graph, "DocPassage", gone)]
-    ids = passage_ids + [n["id"] for t in ("DocSection", "DocFile") for n in await store.nodes_of(graph, t, gone)]
-    st["docs_removed"] += len(gone)
-    await write([], [], ids, st)
+    nodes = await store.nodes_of(graph, DOC_TYPES, gone)
+    passage_ids = [n["id"] for n in nodes if n["type"] == "DocPassage"]
+    entities, _ = await graph.get_filtered_graph_data([{"type": ["DocEntity"]}])  # named by entity, not by URI
+    removed = set(gone)
     if kw:
         kw.delete(passage_ids)
         kw.flush()
+    # the files go in the last write: until then a rerun still finds them gone
+    await write([], [], [n["id"] for n in nodes if n["type"] != "DocFile"]
+                + [i for i, props in entities if props.get("doc_uri") in removed], st)
+    await write([], [], [n["id"] for n in nodes if n["type"] == "DocFile"], st)
+    st["docs_removed"] += len(gone)
+
+
+class Pending:
+    """The writes of the documents planned since the last flush."""
+
+    def __init__(self):
+        self.embed, self.graph, self.delete, self.edges, self.delete_edges = [], [], [], [], []
+        self.kw_add, self.kw_del, self.unit_items = [], [], []
+        self.files: dict[str, str] = {}  # DocFile id -> sha256
+        self.uris: set[str] = set()
+
+    def __bool__(self):
+        return bool(self.embed or self.graph or self.delete)
+
+    def add(self, plan: dict) -> None:
+        for name in ("embed", "graph", "delete", "edges", "delete_edges", "kw_add", "kw_del"):
+            getattr(self, name).extend(plan.get(name, ()))
+        self.files[plan["file"].id] = plan["file"].sha256
+        self.uris.add(plan["file"].name)
 
 
 async def run(lines, a):
@@ -299,9 +360,9 @@ async def run(lines, a):
     kw = None if a.no_keywords else KeywordIndex(a.db, create=True)
     do_hierarchy = bool(getattr(a, "hierarchy", False)) or await vector.has_collection(store.UNITS)
     learned_terms = catalog.active_terms(a.db, graph)
-    pend_embed, pend_graph, pend_delete, pend_edges = [], [], [], []
-    pend_kw_add, pend_kw_del = [], []
-    pend_unit_items = []
+    files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}])
+    stored = {i: props.get("sha256", "") for i, props in files}
+    pend = Pending()
     doc, sections, passages, links = None, [], [], []
     scan_end = None
     window = []
@@ -314,24 +375,19 @@ async def run(lines, a):
                                auth=getattr(a, 'enrich_auth', None))
 
     async def drain_window():
-        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, pend_unit_items, window
+        nonlocal window
         if enricher and window:
             t = time.time()
             await enrich_plans(window, enricher, a, st)
             st["enrich_seconds"] += time.time() - t
         for plan in window:
-            pend_embed += plan["embed"]
-            pend_graph += plan["graph"]
-            pend_delete += plan["delete"]
-            pend_edges += plan.get("edges", [])
-            pend_kw_add += plan.get("kw_add", [])
-            pend_kw_del += plan.get("kw_del", [])
+            pend.add(plan)
             pas = plan["passages"]
             raw = plan["raw"]
             if learned_terms:
                 alias_nodes, alias_edges = catalog.learned_links_for_passages(pas, raw, learned_terms)
-                pend_graph += alias_nodes
-                pend_edges += alias_edges
+                pend.graph += alias_nodes
+                pend.edges += alias_edges
                 st["learned_links"] += len(alias_edges)
             # Ensure controlled-part IDs in newly seen passages are also indexed even if scanner omitted them.
             id_nodes: dict[str, object] = {}
@@ -340,19 +396,18 @@ async def run(lines, a):
                     t_node = store.target("id", m["target"])
                     id_nodes.setdefault(t_node.key, t_node)
                     t_node = id_nodes[t_node.key]
-                    pend_edges.append((
+                    pend.edges.append((
                         str(p.id),
                         str(t_node.id),
                         "links_to",
                         {"anchor": m["anchor"], "edge_text": f"{m['anchor']} -> {m['target']}"},
                     ))
-            if id_nodes:
-                pend_graph += list(id_nodes.values())
+            pend.graph += list(id_nodes.values())
             if do_hierarchy:
                 f = plan["file"]
-                for i in sorted(plan.get("new", ())):
+                for i in sorted(plan["units"]):
                     p = pas[i]
-                    pend_unit_items.append({
+                    pend.unit_items.append({
                         "uri": p.name,
                         "passage_id": str(p.id),
                         "section_id": str(p.section.id),
@@ -366,29 +421,39 @@ async def run(lines, a):
         window = []
 
     async def flush():
-        nonlocal pend_embed, pend_graph, pend_delete, pend_edges, pend_kw_add, pend_kw_del, pend_unit_items
-        if pend_embed or pend_graph or pend_delete or pend_unit_items:
-            unit_count = 0
-            if do_hierarchy and pend_unit_items:
-                from . import hierarchy
+        nonlocal pend
+        if not pend:
+            return
+        batch, pend = pend, Pending()
+        unit_count = 0
+        if batch.unit_items:
+            from . import hierarchy
 
-                unit_points, unit_edges = hierarchy.build_passage_units(pend_unit_items)
-                pend_embed.extend(unit_points)
-                pend_edges.extend(unit_edges)
-                unit_count = len(unit_points)
-            await write(pend_embed, pend_graph, pend_delete, st, pend_edges)
-            st["units_embedded"] += unit_count
-            if kw:  # only once the batch is in the graph and the vector store
-                kw.delete(pend_kw_del)
-                for pid, text in pend_kw_add:
-                    kw.add(pid, text)
-                kw.flush()
-            log(f"docmem index: {st['docs_new'] + st['docs_changed'] + st['docs_unchanged']} docs, "
-                f"{st['passages_embedded']} passages embedded, {st['passages_kept']} kept, "
-                f"{time.time() - t0:.0f}s")
-        pend_embed, pend_graph, pend_delete, pend_edges = [], [], [], []
-        pend_kw_add, pend_kw_del = [], []
-        pend_unit_items = []
+            embedded = {p.id for p in batch.embed if p.type == "DocPassage"}
+            units, moved, unit_edges, gone = hierarchy.refresh_passage_units(graph, batch.unit_items, embedded)
+            batch.embed += units
+            batch.graph += moved
+            batch.edges += unit_edges
+            batch.delete += gone
+            unit_count = len(units)
+
+        def forget_keywords():
+            kw.delete(batch.kw_del)
+            kw.flush()
+
+        def add_keywords():
+            for pid, text in batch.kw_add:
+                kw.add(pid, text)
+            kw.flush()
+
+        await write(batch.embed, batch.graph, batch.delete, st, batch.edges, delete_edges=batch.delete_edges,
+                    changing=[i for i in batch.files if i in stored],
+                    before_deletes=forget_keywords if kw else None, before_nodes=add_keywords if kw else None)
+        stored.update(batch.files)
+        st["units_embedded"] += unit_count
+        log(f"docmem index: {st['docs_new'] + st['docs_changed'] + st['docs_unchanged']} docs, "
+            f"{st['passages_embedded']} passages embedded, {st['passages_kept']} kept, "
+            f"{time.time() - t0:.0f}s")
 
     for n, line in enumerate(lines, 1):
         if not line.strip():
@@ -409,14 +474,17 @@ async def run(lines, a):
         elif t == "end":
             if doc is None or r["uri"] != doc["uri"]:
                 raise SystemExit(f"docmem index: line {n}: 'end' without its 'doc'")
+            if doc["uri"] in pend.uris or any(doc["uri"] == plan["file"].name for plan in window):
+                await drain_window()  # the same document twice in one stream: plan it against its first version
+                await flush()
             plan = await plan_doc(graph, doc, sections, passages, a.force, st,
-                                  (getattr(a, "gaps", None) or {}).get(doc["uri"]), links)
+                                  (getattr(a, "gaps", None) or {}).get(doc["uri"]), links, stored)
             doc = None
             if plan:
                 window.append(plan)
             if len(window) >= (a.enrich_window if enricher else 1):
                 await drain_window()
-            if len(pend_embed) + len(pend_graph) >= a.batch:
+            if len(pend.embed) + len(pend.graph) >= a.batch:
                 await flush()
         elif t == "scan_end":
             scan_end = r
@@ -428,6 +496,7 @@ async def run(lines, a):
         if scan_end is None:
             raise SystemExit("docmem index: --prune needs a complete scan (no scan_end record)")
         await prune(graph, scan_end["roots"], set(scan_end["uris"]), st, kw)
+    graph.index_lookups()
     if do_hierarchy or await vector.has_collection(store.SECTION_CENTROIDS):
         from . import hierarchy
 
@@ -491,12 +560,13 @@ def main(argv=None):
     ap = parser()
     ap.add_argument("input", nargs="?", type=Path, help="read this JSONL file instead of stdin")
     a = ap.parse_args(argv)
-    import os
-
     store.configure(a.db, a.embed, a.embed_dims, a.api_base or os.environ.get("DOCMEM_API_BASE"),
                     a.api_key or os.environ.get("DOCMEM_API_KEY"), create=True)
-    lines = open(a.input, encoding="utf-8") if a.input else sys.stdin
-    asyncio.run(run(lines, a))
+    if a.input:
+        with open(a.input, encoding="utf-8") as lines:
+            asyncio.run(run(lines, a))
+    else:
+        asyncio.run(run(sys.stdin, a))
 
 
 if __name__ == "__main__":

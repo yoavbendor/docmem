@@ -11,6 +11,10 @@ Tables, in <db>/system/databases/docmem_keywords.lancedb:
 Deletion sets ``deleted`` on the passage row (a copy-on-write update), so the postings keep the number until
 ``compact`` rewrites them without the deleted passages and drops those rows.
 
+Passages are numbered when they are flushed, under a file lock and from the tables as they are then, so two
+processes that index into one ``--db`` never give two passages the same number. A flush adds the passage rows
+before their postings; when it was cut off between the two, the next one drops those rows and adds them again.
+
     docmem kwsearch --db DB "query"
 """
 import argparse
@@ -23,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
+from filelock import FileLock
 
 K1, B = 1.2, 0.75
 PASSAGES, POSTINGS = "kw_passages", "kw_postings"
@@ -51,7 +57,7 @@ def _lit(s: str) -> str:
 
 
 def _index(table, column: str) -> None:
-    """A BTree on ``column``: created once, then kept current with each append (optimize_indices), so a
+    """A BTree on ``column``: created once, then brought up to date (optimize_indices), so a
     filter on it reads only the matching rows of indexed fragments."""
     ds = table._dataset()
     if any(i["name"] == f"{column}_idx" for i in ds.list_indices()):
@@ -81,75 +87,89 @@ class KeywordIndex:
                 self._db.create_table(name, schema=schema)
         self._passages = self._db.open_table(PASSAGES)
         self._postings = self._db.open_table(POSTINGS)
-        # write state, read from the tables on first use (see _load)
-        self._live: dict[str, int] | None = None
-        self._next_num = 0
-        self._segment = 0
-        self._pending: dict[str, tuple[int, int, Counter]] = {}  # passage_id -> (num, length, term counts)
-        self._dels: list[int] = []  # committed passage numbers to mark deleted at the next flush
+        self._lock = FileLock(str(self.path / ".write.lock"))
+        # write state, read from the tables on first use and again when another process wrote (see _load)
+        self._live: dict[str, int] | None = None  # passage_id -> num
+        self._seen: tuple[int, int] | None = None  # the table versions _live was read at
+        self._next_num = self._segment = 0
+        self._torn: list[int] = []  # numbers of passage rows whose postings were never written
+        self._pending: dict[str, Counter] = {}  # passage_id -> term counts
+        self._dels: set[str] = set()  # committed passages to mark deleted at the next flush
+
+    def _versions(self) -> tuple[int, int]:
+        return self._passages.version, self._postings.version
 
     def _load(self) -> None:
-        if self._live is not None:
-            return
-        t = self._passages.query().limit(None).select(["num", "passage_id", "deleted"]).to_arrow()
-        nums = t.column("num").to_pylist()
-        self._live = {p: n for n, p, d in zip(nums, t.column("passage_id").to_pylist(),
-                                              t.column("deleted").to_pylist()) if not d}
-        self._next_num = max(nums) + 1 if nums else 0
-        segs = self._postings.query().limit(None).select(["segment"]).to_arrow().column("segment").to_pylist()
-        self._segment = max(segs) + 1 if segs else 0
+        self._seen = self._versions()
+        t = self._passages.query().limit(None).select(["num", "passage_id", "length", "deleted"]).to_arrow()
+        rows = list(zip(*(t.column(c).to_pylist() for c in ("num", "passage_id", "length", "deleted"))))
+        self._next_num = max((num for num, *_ in rows), default=-1) + 1
+        segments = self._postings.query().limit(None).select(["segment"]).to_arrow().column("segment")
+        last = pc.max(segments).as_py()
+        self._segment = 0 if last is None else last + 1
+        # the newest segment holds the highest numbers: a later row that has terms lost its postings
+        reached = -1
+        if last is not None:
+            t = self._postings.query().where(f"segment = {last}").limit(None).select(["nums"]).to_arrow()
+            reached = max((nums[-1] for nums in t.column("nums").to_pylist()), default=-1)
+        self._torn = [num for num, _, length, deleted in rows if num > reached and length and not deleted]
+        torn = set(self._torn)
+        self._live = {pid: num for num, pid, _, deleted in rows if not deleted and num not in torn}
 
     def add(self, passage_id: str, text: str) -> bool:
         """Buffer a passage's terms until flush. False (nothing added) when the passage is already indexed."""
-        self._load()
-        if passage_id in self._live:
+        if self._live is None:
+            self._load()
+        if passage_id in self._pending or (passage_id in self._live and passage_id not in self._dels):
             return False
         counts = Counter(tokenize(text))
         if counts and max(counts.values()) > 65535:
             raise ValueError(f"passage {passage_id}: a term occurs more than 65535 times")
-        num = self._next_num
-        self._next_num += 1
-        self._live[passage_id] = num
-        self._pending[passage_id] = (num, sum(counts.values()), counts)
+        self._pending[passage_id] = counts
         return True
 
     def delete(self, passage_ids: list[str]) -> None:
         """Forget passages: a buffered one is dropped, a flushed one is marked deleted at the next flush."""
-        self._load()
+        if self._live is None:
+            self._load()
         for pid in passage_ids:
-            num = self._live.pop(pid, None)
-            if num is None:
-                continue
-            if pid in self._pending:
-                del self._pending[pid]
-            else:
-                self._dels.append(num)
+            self._pending.pop(pid, None)
+            if pid in self._live:
+                self._dels.add(pid)
 
     def flush(self) -> None:
         """Write the buffered passages (rows, then one postings segment), then apply the deletions."""
-        self._load()
-        if self._pending:
-            pend = sorted(self._pending.values(), key=lambda v: v[0])
-            self._passages.add(pa.Table.from_pylist(
-                [{"num": num, "passage_id": pid, "length": length, "deleted": False}
-                 for pid, (num, length, _) in self._pending.items()], schema=PASSAGE_SCHEMA))
-            by_term: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
-            for num, _, counts in pend:
-                for term, tf in counts.items():
-                    by_term[term][0].append(num)
-                    by_term[term][1].append(tf)
-            seg = self._segment
-            self._segment += 1
-            rows = [{"term": t, "segment": seg, "nums": n, "tfs": f} for t, (n, f) in by_term.items()]
-            self._postings.add(pa.Table.from_pylist(rows, schema=POSTING_SCHEMA))
-            _index(self._passages, "num")
-            if rows:
-                _index(self._postings, "term")
+        if not self._pending and not self._dels:
+            return
+        with self._lock:
+            if self._versions() != self._seen:
+                self._load()
+            gone = [self._live.pop(pid) for pid in self._dels if pid in self._live] + self._torn
+            fresh = {pid: counts for pid, counts in self._pending.items() if pid not in self._live}
+            if fresh:
+                self._append(fresh)
+            for start in range(0, len(gone), 500):
+                nums = ", ".join(map(str, gone[start:start + 500]))
+                self._passages.update(where=f"num IN ({nums})", values={"deleted": True})
+            self._torn = []
             self._pending.clear()
-        if self._dels:
-            self._passages.update(where=f"num IN ({', '.join(map(str, self._dels))})",
-                                  values={"deleted": True})
             self._dels.clear()
+            self._seen = self._versions()
+
+    def _append(self, fresh: dict[str, Counter]) -> None:
+        by_term: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
+        rows = []
+        for num, (pid, counts) in enumerate(fresh.items(), self._next_num):
+            rows.append({"num": num, "passage_id": pid, "length": sum(counts.values()), "deleted": False})
+            for term, tf in counts.items():
+                by_term[term][0].append(num)
+                by_term[term][1].append(tf)
+        postings = [{"term": t, "segment": self._segment, "nums": n, "tfs": f} for t, (n, f) in by_term.items()]
+        self._passages.add(pa.Table.from_pylist(rows, schema=PASSAGE_SCHEMA))
+        self._postings.add(pa.Table.from_pylist(postings, schema=POSTING_SCHEMA))
+        self._live.update((r["passage_id"], r["num"]) for r in rows)
+        self._next_num += len(rows)
+        self._segment += 1
 
     def _meta(self):
         """(num, length, deleted) of every passage row, sorted by num."""
@@ -204,101 +224,98 @@ class KeywordIndex:
         ids = self._ids(num[top])
         return [(ids[int(num[i])], float(scores[i])) for i in top]
 
-    def postings(self, live_only: bool = True) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-        """term -> (nums, tfs), merged over segments and sorted by num; deleted passages left out if live_only."""
-        t = self._postings.query().limit(None).select(["term", "nums", "tfs"]).to_arrow()
-        acc: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
-        for term, nums, tfs in zip(t.column("term").to_pylist(), t.column("nums").to_pylist(),
-                                   t.column("tfs").to_pylist()):
-            acc[term][0].extend(nums)
-            acc[term][1].extend(tfs)
-        live_nums = None
+    def _entries(self, live_only: bool = True):
+        """Every posting as flat arrays (terms, codes, nums, tfs): entry i is terms[codes[i]] in passage nums[i],
+        tfs[i] times. Deleted passages are left out if live_only."""
+        t = self._postings.query().limit(None).select(["term", "nums", "tfs"]).to_arrow().combine_chunks()
+        term = pc.dictionary_encode(t.column("term")).combine_chunks()
+        lengths = pc.list_value_length(t.column("nums")).to_numpy()
+        codes = np.repeat(term.indices.to_numpy(), lengths)
+        nums = pc.list_flatten(t.column("nums")).to_numpy().astype(np.int64)
+        tfs = pc.list_flatten(t.column("tfs")).to_numpy().astype(np.int64)
         if live_only:
             num, _, deleted = self._meta()
-            live_nums = num[~deleted]
-        out = {}
-        for term, (nums, tfs) in acc.items():
-            n = np.asarray(nums, np.int64)
-            f = np.asarray(tfs, np.int64)
-            if live_nums is not None:
-                keep = np.isin(n, live_nums)
-                n, f = n[keep], f[keep]
-            if n.size:
-                order = np.argsort(n, kind="stable")
-                out[term] = (n[order], f[order])
-        return out
+            keep = np.isin(nums, num[~deleted])
+            codes, nums, tfs = codes[keep], nums[keep], tfs[keep]
+        return term.dictionary.to_pylist(), codes, nums, tfs
+
+    def postings(self, live_only: bool = True) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """term -> (nums, tfs), merged over segments and sorted by num; deleted passages left out if live_only."""
+        terms, codes, nums, tfs = self._entries(live_only)
+        order = np.lexsort((nums, codes))
+        codes, nums, tfs = codes[order], nums[order], tfs[order]
+        used, starts = np.unique(codes, return_index=True)
+        ends = np.append(starts[1:], len(codes))
+        return {terms[c]: (nums[a:b], tfs[a:b]) for c, a, b in zip(used, starts, ends)}
+
+    def _nums(self, passage_ids: list[str]) -> list[int]:
+        q = ", ".join(_lit(p) for p in passage_ids)
+        ids = self._passages.query().where(f"passage_id IN ({q})").limit(None).select(["num"]).to_arrow()
+        return ids.column("num").to_pylist()
+
+    def _idf(self, df):
+        n_live = self._passages.count_rows("deleted = false")
+        return np.log(1 + (n_live - df + 0.5) / (df + 0.5))
 
     def rare_terms(self, passage_ids: list[str], n: int = 10) -> list[tuple[str, float]]:
         """The n terms that best characterise these passages: tf * idf summed over them, idf from the live
         passages. Reads every postings row (nothing indexes terms by passage), so it is for expansion, not for
         the search path."""
-        q = ", ".join(_lit(p) for p in passage_ids)
-        ids = self._passages.query().where(f"passage_id IN ({q})").limit(None).select(["num"]).to_arrow()
-        target = set(ids.column("num").to_pylist())
-        num, _, deleted = self._meta()
-        n_live = int((~deleted).sum())
-        live_set = set(num[~deleted].tolist())
-        t = self._postings.query().limit(None).select(["term", "nums", "tfs"]).to_arrow()
-        scored = []
-        for term, nums, tfs in zip(t.column("term").to_pylist(), t.column("nums").to_pylist(),
-                                   t.column("tfs").to_pylist()):
-            if target.isdisjoint(nums):
-                continue
-            df = sum(1 for x in nums if x in live_set)
-            if df == 0:
-                continue
-            idf = math.log(1 + (n_live - df + 0.5) / (df + 0.5))
-            scored.append((term, idf * sum(tf for x, tf in zip(nums, tfs) if x in target)))
-        return sorted(scored, key=lambda s: -s[1])[:n]
+        if not passage_ids:
+            return []
+        terms, codes, nums, tfs = self._entries()
+        inside = np.isin(nums, self._nums(passage_ids))
+        df = np.bincount(codes, minlength=len(terms))
+        tf = np.bincount(codes[inside], weights=tfs[inside], minlength=len(terms))
+        found = np.flatnonzero(tf)
+        score = self._idf(df[found]) * tf[found]
+        return [(terms[found[i]], float(score[i])) for i in np.argsort(-score, kind="stable")[:n]]
 
     def bridge_terms(self, passage_ids: list[str], n: int = 8, max_df: int = 30) -> list[tuple[str, float]]:
         """Terms that can lead from these passages to others: they occur in these passages AND in at least
         one other passage, at most max_df passages in all (rarer is better: scored by idf alone), and are
         not numbers or shorter than 3 characters. Reads every postings row, like rare_terms."""
-        q = ", ".join(_lit(p) for p in passage_ids)
-        ids = self._passages.query().where(f"passage_id IN ({q})").limit(None).select(["num"]).to_arrow()
-        target = set(ids.column("num").to_pylist())
-        num, _, deleted = self._meta()
-        n_live = int((~deleted).sum())
-        live_set = set(num[~deleted].tolist())
-        t = self._postings.query().limit(None).select(["term", "nums"]).to_arrow()
-        acc: dict[str, set] = defaultdict(set)
-        for term, nums in zip(t.column("term").to_pylist(), t.column("nums").to_pylist()):
-            if len(term) >= 3 and not any(c.isdigit() for c in term):
-                acc[term].update(x for x in nums if x in live_set)
-        scored = []
-        for term, ps in acc.items():
-            inside = ps & target
-            if inside and len(ps) > len(inside) and len(ps) <= max_df:
-                scored.append((term, math.log(1 + (n_live - len(ps) + 0.5) / (len(ps) + 0.5))))
-        return sorted(scored, key=lambda s: -s[1])[:n]
+        if not passage_ids:
+            return []
+        terms, codes, nums, _ = self._entries()
+        df = np.bincount(codes, minlength=len(terms))
+        inside = np.bincount(codes[np.isin(nums, self._nums(passage_ids))], minlength=len(terms))
+        found = [c for c in np.flatnonzero((inside > 0) & (df > inside) & (df <= max_df))
+                 if len(terms[c]) >= 3 and not any(ch.isdigit() for ch in terms[c])]
+        score = self._idf(df[found])
+        return [(terms[found[i]], float(score[i])) for i in np.argsort(-score, kind="stable")[:n]]
 
     def compact(self) -> None:
         """Rewrite postings as one segment per term, without deleted passages, and drop those passage rows."""
         self.flush()
-        acc = self.postings(live_only=True)
-        rows = [{"term": term, "segment": 0, "nums": n.tolist(), "tfs": f.tolist()} for term, (n, f) in acc.items()]
-        self._postings = self._db.create_table(POSTINGS, data=pa.Table.from_pylist(rows, schema=POSTING_SCHEMA),
-                                               mode="overwrite")
-        self._passages.delete("deleted = true")
-        self._segment = 1
-        if rows:
-            _index(self._postings, "term")
+        with self._lock:
+            if self._versions() != self._seen:
+                self._load()
+            rows = [{"term": term, "segment": 0, "nums": n.tolist(), "tfs": f.tolist()}
+                    for term, (n, f) in self.postings(live_only=True).items()]
+            self._postings = self._db.create_table(
+                POSTINGS, data=pa.Table.from_pylist(rows, schema=POSTING_SCHEMA), mode="overwrite")
+            self._passages.delete("deleted = true")
+            self._load()
 
     def tidy(self) -> None:
-        """Compact both tables' files and drop their old versions. The keyword tables are derived from
+        """Compact both tables' files, bring their indexes up to date (a run does this once, at its end: a row no
+        index covers is still found, by reading it) and drop their old versions. The keyword tables are derived from
         the passages, so their version history is not kept (the graph and vector tables keep theirs)."""
         import datetime
 
-        for t in (self._passages, self._postings):
+        deleted = self._passages.count_rows("deleted = true")
+        if deleted > 1000 and 4 * deleted > self._passages.count_rows():  # a quarter of the postings is dead weight
+            self.compact()
+        for t, column in ((self._passages, "num"), (self._postings, "term")):
             t.compact_files()
+            if t.count_rows():
+                _index(t, column)
             t.cleanup_old_versions(datetime.timedelta(0))
 
     def stats(self) -> dict:
         num, _, deleted = self._meta()
         postings = self._postings.query().limit(None).select(["term", "nums"]).to_arrow()
-        import pyarrow.compute as pc
-
         entries = pc.sum(pc.list_value_length(postings.column("nums"))).as_py() or 0
         return {"passages": int((~deleted).sum()), "deleted_rows": int(deleted.sum()),
                 "distinct_terms": len(set(postings.column("term").to_pylist())),

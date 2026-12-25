@@ -31,7 +31,7 @@ NAMESPACES = frozenset(
 )
 KINDS = ("wiki", "url", "file", "id", "category", "model")
 INTERLANGUAGE = re.compile(r"[a-z]{2,3}(?:-[a-z0-9]+)*|simple")
-FENCE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+FENCE = re.compile(r"^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
 IMAGE = re.compile(r"!\[[^\[\]]*\]\([^()]*(?:\([^()]*\)[^()]*)*\)")
 WIKI = re.compile(r"\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]")
@@ -89,13 +89,20 @@ def _blank(s: str) -> str:
     return re.sub(r"[^\n]", " ", s)
 
 
+def closes_fence(line, fence) -> bool:
+    """Whether ``line`` ends the code block that ``fence`` (bytes or str, like ``line``) opened: at least as many
+    of the same character and nothing after them, so ```` can hold ``` blocks."""
+    line = line.strip()
+    return line.startswith(fence) and not line.strip(fence[:1])
+
+
 def _mask_code(text: str) -> str:
     """text with fenced code blocks and inline code spans blanked, so no link is searched inside them."""
     out, fence = [], None
     for line in text.splitlines(keepends=True):
         bare = line.rstrip("\r\n")
         if fence is not None:
-            if bare.lstrip().startswith(fence):
+            if closes_fence(bare, fence):
                 fence = None
             out.append(_blank(line))
             continue

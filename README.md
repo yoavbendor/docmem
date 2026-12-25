@@ -174,7 +174,8 @@ in the graph or the vector table. The test below greps the database for passage 
 
 A passage's identity is (file, SHA-256 of its bytes, occurrence). On a re-run:
 - An unchanged file (same hash) is skipped.
-- In a changed file, only new passages are embedded.
+- An interrupted run loses nothing: run it again ([how, and what a review of the core found](docs/CORE_REVIEW.md)).
+- In a changed file, only new passages, and those under a renamed heading, are embedded.
 - Surviving passages get their new offsets, written graph-only with no embedding.
 - Vanished passages are deleted from the graph and the vector tables.
 

@@ -93,6 +93,13 @@ def _alloc_handle(sess: dict, item: dict) -> str:
     return h
 
 
+def _passage_item(n: dict) -> dict:
+    """What a session keeps of a passage (a DocPassage node, or a hit, which names its document "uri")."""
+    text = {k: n.get(k, "") for k in ("path", "sha256", "extractor", "doc_sha256")}
+    at = {k: int(n.get(k) or 0) for k in ("offset", "length", "line", "end_line", "section_offset", "section_length")}
+    return {"id": str(n["id"]), "uri": n.get("uri") or n.get("name", ""), **text, **at}
+
+
 def _read_key(item: dict) -> str:
     return f"{item.get('uri', '')}#{item.get('section_offset', item.get('offset', 0))}"
 
@@ -216,6 +223,7 @@ async def find(
     # 2. Semantic + BM25 + hierarchy retrieval (whichever indexes exist in this KB)
     use_kw = (kb.root / "system").exists()
     use_hier = await kb.has_collection(store.UNITS)
+    warning = ""
     try:
         if use_kw:
             ret_hits, ret_timing = await ask.hybrid(q, fetch_k, kb.root, use_hierarchy=use_hier)
@@ -227,6 +235,11 @@ async def find(
             ret_hits, ret_timing = await ask.retrieve(q, fetch_k, fetch_k)
         if allowed_uris is not None:
             ret_hits = [h for h in ret_hits if h.get("uri") in allowed_uris]
+            if len({(h.get("uri"), h.get("path")) for h in ret_hits}) < limit:
+                # the best of the whole KB are mostly outside the scope: search inside it
+                have = {h["id"] for h in ret_hits}
+                inside = await ask.within(q, allowed_uris, fetch_k, kb.root if use_kw else None)
+                ret_hits += [h for h in inside if h["id"] not in have][:fetch_k - len(ret_hits)]
         trace_log.emit(
             "surf.find.retrieve",
             min_level=2,
@@ -249,6 +262,7 @@ async def find(
             traceback=_tb.format_exc(),
         )
         ret_hits = []
+        warning = f"semantic and keyword search failed ({type(exc).__name__}: {exc}); only catalog matches are shown"
 
     # 3. Optional zero-URI-read SKOS ontology pivot (default-on when a scheme is loaded)
     use_ont = (not no_ontology) and await ontology.has_ontology(kb, kb)
@@ -351,20 +365,7 @@ async def find(
         read_set = set(sess.get("read_keys") or [])
         out_hits = []
         for m in merged:
-            h = _alloc_handle(sess, {
-                "id": str(m["id"]),
-                "uri": m.get("uri", ""),
-                "path": m.get("path", ""),
-                "offset": int(m.get("offset") or 0),
-                "length": int(m.get("length") or 0),
-                "line": int(m.get("line") or 0),
-                "end_line": int(m.get("end_line") or 0),
-                "sha256": m.get("sha256", ""),
-                "section_offset": int(m.get("section_offset") or 0),
-                "section_length": int(m.get("section_length") or 0),
-                "extractor": m.get("extractor", ""),
-                "doc_sha256": m.get("doc_sha256", ""),
-            })
+            h = _alloc_handle(sess, _passage_item(m))
             out_hits.append({
                 "handle": h,
                 "id": str(m["id"]),
@@ -383,13 +384,17 @@ async def find(
             })
         save_session(kb.root, session, sess)
 
-    return {"query": q, "session": session, "hits": out_hits, "concepts": matched_concepts}
+    return {"query": q, "session": session, "hits": out_hits, "concepts": matched_concepts,
+            **({"warning": warning} if warning else {})}
 
 
 def format_find(res: dict, db: Path) -> str:
     hits = res["hits"]
     q = res["query"]
     sess = res["session"]
+    if res.get("warning"):
+        rest = format_find({**res, "warning": ""}, db) if hits else "This does not mean that the KB has no match."
+        return f"WARNING: {res['warning']}.\n{rest}"
     if not hits:
         return (
             f'No matches for "{q}" (session: {sess}).\n'
@@ -441,40 +446,12 @@ async def _resolve_target(kb, target: str, session: str) -> tuple[str, dict | No
     if nodes:
         n = store.node_props(nodes[0])
         if n.get("type") == "DocPassage":
-            item = {
-                "id": str(n["id"]),
-                "uri": n.get("name", ""),
-                "path": n.get("path", ""),
-                "offset": int(n.get("offset") or 0),
-                "length": int(n.get("length") or 0),
-                "line": int(n.get("line") or 0),
-                "end_line": int(n.get("end_line") or 0),
-                "sha256": n.get("sha256", ""),
-                "section_offset": int(n.get("section_offset") or 0),
-                "section_length": int(n.get("section_length") or 0),
-                "extractor": n.get("extractor", ""),
-                "doc_sha256": n.get("doc_sha256", ""),
-            }
-            return t, item
+            return t, _passage_item(n)
 
     # Try as document URI -> first passage of that document
     passages = sorted(await store.nodes_of(kb, "DocPassage", [t]), key=lambda x: x.get("offset", 0))
     if passages:
-        p = passages[0]
-        return t, {
-            "id": str(p["id"]),
-            "uri": p.get("name", t),
-            "path": p.get("path", ""),
-            "offset": int(p.get("offset") or 0),
-            "length": int(p.get("length") or 0),
-            "line": int(p.get("line") or 0),
-            "end_line": int(p.get("end_line") or 0),
-            "sha256": p.get("sha256", ""),
-            "section_offset": int(p.get("section_offset") or 0),
-            "section_length": int(p.get("section_length") or 0),
-            "extractor": p.get("extractor", ""),
-            "doc_sha256": p.get("doc_sha256", ""),
-        }
+        return t, _passage_item(passages[0])
     # As the system map names sources: `unit_b/cards.csv:5` is the passage that holds that line,
     # `unit_b/cards.csv` (or a title) the whole document
     m = re.match(r"^(.+?)(?::(\d+))?$", t)
@@ -695,20 +672,7 @@ async def trace_target(
                     n = p_nodes.get(pid)
                     if not n:
                         continue
-                    h = _alloc_handle(sess, {
-                        "id": pid,
-                        "uri": n.get("name", ""),
-                        "path": n.get("path", ""),
-                        "offset": int(n.get("offset") or 0),
-                        "length": int(n.get("length") or 0),
-                        "line": int(n.get("line") or 0),
-                        "end_line": int(n.get("end_line") or 0),
-                        "sha256": n.get("sha256", ""),
-                        "section_offset": int(n.get("section_offset") or 0),
-                        "section_length": int(n.get("section_length") or 0),
-                        "extractor": n.get("extractor", ""),
-                        "doc_sha256": n.get("doc_sha256", ""),
-                    })
+                    h = _alloc_handle(sess, _passage_item(n))
                     refs.append({"handle": h, "path": n.get("path", ""), "line": int(n.get("line") or 0), "uri": n.get("name", "")})
                 save_session(kb.root, session, sess)
             return {"target": norm_id, "kind": "controlled_id", "outgoing": [], "incoming": refs, "entities": [], "concepts": []}
@@ -796,20 +760,7 @@ async def trace_target(
             n = rel_nodes.get(rpid)
             if not n:
                 continue
-            h = _alloc_handle(sess, {
-                "id": rpid,
-                "uri": n.get("name", ""),
-                "path": n.get("path", ""),
-                "offset": int(n.get("offset") or 0),
-                "length": int(n.get("length") or 0),
-                "line": int(n.get("line") or 0),
-                "end_line": int(n.get("end_line") or 0),
-                "sha256": n.get("sha256", ""),
-                "section_offset": int(n.get("section_offset") or 0),
-                "section_length": int(n.get("section_length") or 0),
-                "extractor": n.get("extractor", ""),
-                "doc_sha256": n.get("doc_sha256", ""),
-            })
+            h = _alloc_handle(sess, _passage_item(n))
             incoming.append({
                 "handle": h,
                 "via": dedup_rel[rpid],

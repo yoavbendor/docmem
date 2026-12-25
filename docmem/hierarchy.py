@@ -344,68 +344,11 @@ def _mean_unit_vec(vecs: list[np.ndarray], iters: int = 10, eps: float = 1e-5) -
     return c.astype(np.float32)
 
 
-def build_centroids(kb) -> dict:
-    """Compute L2-normalized section and file centroids from existing passage vectors (zero embed calls)."""
-    t0 = time.time()
-    ptable = kb._vectors(store.PASSAGES)
-    if ptable is None or ptable.count_rows() == 0:
-        return {"sections": 0, "files": 0, "seconds": 0.0}
-
-    rows = ptable.query().limit(None).select(["id", "vector"]).to_list()
-    pvecs = {str(r["id"]): np.asarray(r["vector"], dtype=np.float32) for r in rows}
-
-    sec_of = {str(p): str(s) for p, s, _, _ in kb.edges(rels=["section"])}
-    doc_of = {str(s): str(f) for s, f, _, _ in kb.edges(rels=["doc"])}
-
-    by_sec: dict[str, list[np.ndarray]] = defaultdict(list)
-    by_file: dict[str, list[np.ndarray]] = defaultdict(list)
-    for pid, vec in pvecs.items():
-        sid = sec_of.get(pid)
-        if sid:
-            by_sec[sid].append(vec)
-            fid = doc_of.get(sid)
-            if fid:
-                by_file[fid].append(vec)
-
-    sec_items = [(sid, v) for sid, vs in by_sec.items() if (v := _mean_unit_vec(vs)) is not None]
-    file_items = [(fid, v) for fid, vs in by_file.items() if (v := _mean_unit_vec(vs)) is not None]
-
-    # Remove stale centroid rows for deleted sections/files, then upsert current ones.
-    for coll, keep_ids in ((store.SECTION_CENTROIDS, {i for i, _ in sec_items}),
-                           (store.FILE_CENTROIDS, {i for i, _ in file_items})):
-        tbl = kb._vectors(coll)
-        if tbl is not None:
-            existing = {str(r["id"]) for r in tbl.query().limit(None).select(["id"]).to_list()}
-            stale = list(existing - keep_ids)
-            if stale:
-                asyncio.run(kb.delete_data_points(coll, stale)) if not _in_loop() else None
-
-    kb.upsert_vectors(store.SECTION_CENTROIDS, sec_items)
-    kb.upsert_vectors(store.FILE_CENTROIDS, file_items)
-    return {
-        "sections": len(sec_items),
-        "files": len(file_items),
-        "seconds": round(time.time() - t0, 2),
-    }
-
-
-def _in_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-        return True
-    except RuntimeError:
-        return False
-
-
 async def build_centroids_async(kb) -> dict:
-    """Async-safe wrapper around ``build_centroids`` that also prunes stale centroid ids."""
+    """Compute L2-normalized section and file centroids from existing passage vectors (zero embed calls), and
+    drop those of sections and files that are gone."""
     t0 = time.time()
-    ptable = kb._vectors(store.PASSAGES)
-    if ptable is None or ptable.count_rows() == 0:
-        return {"sections": 0, "files": 0, "seconds": 0.0}
-
-    rows = ptable.query().limit(None).select(["id", "vector"]).to_list()
-    pvecs = {str(r["id"]): np.asarray(r["vector"], dtype=np.float32) for r in rows}
+    pvecs = kb.all_vectors(store.PASSAGES)
 
     sec_of = {str(p): str(s) for p, s, _, _ in kb.edges(rels=["section"])}
     doc_of = {str(s): str(f) for s, f, _, _ in kb.edges(rels=["doc"])}
@@ -428,9 +371,7 @@ async def build_centroids_async(kb) -> dict:
         tbl = kb._vectors(coll)
         if tbl is not None:
             existing = {str(r["id"]) for r in tbl.query().limit(None).select(["id"]).to_list()}
-            stale = list(existing - keep_ids)
-            if stale:
-                await kb.delete_data_points(coll, stale)
+            await kb.delete_data_points(coll, sorted(existing - keep_ids))
 
     kb.upsert_vectors(store.SECTION_CENTROIDS, sec_items)
     kb.upsert_vectors(store.FILE_CENTROIDS, file_items)
@@ -486,6 +427,22 @@ def build_passage_units(items: list[dict]) -> tuple[list, list[tuple]]:
     return points, edges
 
 
+def refresh_passage_units(kb, items: list[dict], embedded: set[str]) -> tuple[list, list, list[tuple], list[str]]:
+    """The units of ``items`` (see build_passage_units) as (points to embed, points to store only, edges, ids of
+    units to delete). A passage that was kept may have moved: its units get their new offsets, and only those of
+    a passage in ``embedded``, or of one that has no units yet, are embedded again."""
+    points, edges = build_passage_units(items)
+    kept = [it["passage_id"] for it in items if it["passage_id"] not in embedded]
+    before: dict[str, set[str]] = defaultdict(set)
+    for unit, passage, _, _ in kb.edges(rels=["unit_of"], dst=[it["passage_id"] for it in items]) if items else ():
+        before[passage].add(unit)
+    store_only = {pid for pid in kept if before[pid]}
+    known = set().union(*before.values())
+    embed = [p for p in points if p.passage_id not in store_only or p.id not in known]
+    graph = [p for p in points if p.passage_id in store_only and p.id in known]
+    return embed, graph, edges, sorted(known - {p.id for p in points})
+
+
 async def index_passage_units(kb, items: list[dict]) -> int:
     """Cut and index atomic ``DocUnit``s for a list of passage dicts.
 
@@ -507,7 +464,7 @@ async def delete_units_for_passages(kb, passage_ids: list[str]) -> int:
     if not unit_ids:
         return 0
     await kb.delete_data_points(store.UNITS, unit_ids)
-    await kb.delete_nodes(unit_ids)
+    await kb.delete_nodes(unit_ids, edges_last=True)
     return len(unit_ids)
 
 
