@@ -7,7 +7,7 @@ range, so a quote is verified against exactly what was indexed. That contract is
 registered reader by ``tests/test_reader_contract.py``.
 
 Built-in readers: ``html`` (headings, paragraphs, lists, tables, links), ``rst`` (underlined
-headings), ``pdf`` (page text with headings from font size, PyMuPDF) and ``csv``, ``excel`` and
+headings), ``pdf`` (page text with headings from font size; ``docmem.pdf``) and ``csv``, ``excel`` and
 ``arxml`` (the row renderers of ``docmem.structured``), and ``reqif`` (ReqIF 1.2 ``.reqif``/``.reqifz`` from
 Polarion or DOORS: one section per requirement, headed by its ID; ``docmem.reqif``), and ``docx`` and ``visio``
 (Word documents and Visio drawings; ``docmem.office``).
@@ -45,6 +45,10 @@ class Reader:
     description: str = ""
     links: bool = True  # read markdown links from the rendered text
     sample: Callable[[], tuple[str, bytes]] | None = field(default=None, compare=False)  # (file name, bytes)
+    # for a format with pictures: (bytes, path) -> (the text ``render`` gives, image records of docmem.images, each with
+    # "part", which names the picture within the file, and "offset" in the text); and (bytes, part) -> the picture file
+    pictures: Callable[[bytes, Path], tuple[str, list[dict]]] | None = None
+    picture: Callable[[bytes, str], bytes | None] | None = None
 
 
 _REGISTRY: dict[str, Reader] = {}
@@ -112,6 +116,17 @@ def render_file(path: Path, reader: Reader) -> tuple[bytes, bytes]:
     """(raw file bytes, rendered markdown bytes)."""
     raw = Path(path).read_bytes()
     return raw, reader.render(raw, Path(path)).encode("utf-8")
+
+
+def render_with_pictures(path: Path, reader: Reader) -> tuple[bytes, bytes, list[dict] | None]:
+    """``render_file``, and the document's image records; None for a format whose pictures are not reported."""
+    if reader.pictures is None:
+        return *render_file(path, reader), None
+    raw = Path(path).read_bytes()
+    text, found = reader.pictures(raw, Path(path))
+    uri, digest = Path(path).resolve().as_uri(), "sha256:" + hashlib.sha256(raw).hexdigest()
+    return raw, text.encode("utf-8"), [{**{k: v for k, v in x.items() if k != "part"}, "source": f"{uri}#{x['part']}",
+                                        "hash": digest} for x in found]
 
 
 def read_local(uri: str, doc_sha256: str | None, extractor: str):
@@ -329,71 +344,6 @@ def _rst_sample():
                          b"Replace the seal every 2000 h.\n")
 
 
-# ---------------------------------------------------------------- PDF
-
-def pdf_markdown(raw: bytes, path: Path) -> str:
-    """Page text from PyMuPDF. A short line set in a clearly larger font than the page's body text is a
-    heading (larger font = higher level); each page without a heading on top starts with ``## Page N``."""
-    import pymupdf
-
-    doc = pymupdf.open(stream=raw, filetype="pdf")
-    pages = []
-    sizes: list[float] = []
-    for page in doc:
-        lines = []
-        for block in page.get_text("dict").get("blocks", []):
-            if block.get("type") != 0:
-                continue
-            for ln in block.get("lines", []):
-                text = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
-                if not text:
-                    continue
-                size = max((s.get("size", 0) for s in ln.get("spans", [])), default=0)
-                lines.append((round(size, 1), text, block.get("number", 0)))
-                sizes.extend([round(size, 1)] * len(text))
-        pages.append(lines)
-    if not sizes:
-        return ""
-    body = sorted(sizes)[len(sizes) // 2]
-    head_sizes = sorted({s for p in pages for s, t, _ in p if s >= body * 1.25 and len(t.split()) <= 14},
-                        reverse=True)
-    level = {s: min(i + 1, 5) for i, s in enumerate(head_sizes)}
-    out = []
-    for n, lines in enumerate(pages, 1):
-        if not lines or lines[0][0] not in level:
-            out.append(f"## Page {n}")
-        para, last_block = [], None
-        for size, text, blk in lines:
-            if size in level:
-                if para:
-                    out.append(" ".join(para)); para = []
-                out.append("#" * level[size] + " " + text)
-                last_block = None
-                continue
-            if last_block is not None and blk != last_block and para:
-                out.append(" ".join(para)); para = []
-            para.append(text)
-            last_block = blk
-        if para:
-            out.append(" ".join(para))
-    return "\n\n".join(out) + "\n"
-
-
-def _pdf_sample():
-    import pymupdf
-
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 72), "Pump P40 datasheet", fontsize=20)
-    page.insert_text((72, 110), "Ratings", fontsize=15)
-    page.insert_text((72, 140), "The P40 delivers 40 m3/h at 6 bar.", fontsize=10)
-    page.insert_text((72, 155), "Its motor is rated 7.5 kW.", fontsize=10)
-    page = doc.new_page()
-    page.insert_text((72, 72), "Maintenance", fontsize=15)
-    page.insert_text((72, 100), "Replace the seal every 2000 h.", fontsize=10)
-    return "datasheet.pdf", doc.tobytes(deflate=False, garbage=0, no_new_id=True)
-
-
 # ---------------------------------------------------------------- structured rows (docmem.structured)
 
 def _structured(extractor: str):
@@ -419,7 +369,7 @@ def _reqif_sample():
 
 
 def _builtins():
-    from . import office, structured
+    from . import office, pdf, structured
     register(Reader("reqif-md/1", "reqif", (".reqif", ".reqifz"), _reqif_render,
                     "ReqIF 1.2 requirements (Polarion, DOORS): one section per requirement, headed by its ID",
                     sample=_reqif_sample))
@@ -428,12 +378,12 @@ def _builtins():
                     sample=_html_sample))
     register(Reader("rst-md/1", "rst", (".rst",), rst_markdown, "reStructuredText: underlined headings",
                     sample=_rst_sample))
-    register(Reader("pdf-text/1", "pdf", (".pdf",), pdf_markdown,
+    register(Reader("pdf-text/1", "pdf", (".pdf",), pdf.markdown,
                     "PDF text (PyMuPDF), headings from font size, one section per page otherwise", links=False,
-                    sample=_pdf_sample))
+                    sample=pdf.sample, pictures=pdf.pictures, picture=pdf.picture))
     register(Reader("docx-md/1", "docx", (".docx", ".docm"), office.docx_markdown,
                     "Word documents: headings, paragraphs, lists, tables, links and footnotes",
-                    sample=office.docx_sample))
+                    sample=office.docx_sample, pictures=office.docx_pictures, picture=office.docx_picture))
     register(Reader("vsdx-md/1", "visio", (".vsdx", ".vsdm"), office.vsdx_markdown,
                     "Visio drawings: per page, the shapes' texts and what is connected to what", links=False,
                     sample=office.vsdx_sample))

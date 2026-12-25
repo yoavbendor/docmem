@@ -316,6 +316,7 @@ in no passage at all.
 
 ```sh
 docmem scan docs/ | docmem index --db ~/kb                                  # Markdown files: their images too
+docmem scan --reader docx --reader pdf docs/ | docmem index --db ~/kb        # Word and PDF files, likewise
 docmem scan-wiki --titles FILE --cache DIR --images | docmem index --db ~/kb  # Wikipedia: with --images
 docmem images --db ~/kb "how the lander is steered"                         # caption, place, address, author, licence
 docmem images --db ~/kb "how the lander is steered" --save out/             # and the files, each checked by its hash
@@ -327,9 +328,28 @@ never the file. Images appear only in `docmem images`; `find`, `ask` and the oth
 
 An index that already holds the documents gets their images from the next scan, without embedding the text again. A
 changed picture is noticed by the next scan of a local file, and by `--save`, which says `changed` and saves nothing. An
-image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images inside PDF, Word and
-Visio files, HTML, Confluence and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
+image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images in Visio
+files, HTML, Confluence, SharePoint and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
 for 14 of 20 questions ([docs/WIKI_BLOBS.md](docs/WIKI_BLOBS.md)).
+
+### Pictures in Word and PDF files
+
+The address names the picture within its document: `file:///…/pump.docx#word/media/image1.png`,
+`file:///…/pump.pdf#page=3&image=17`, or an area of a page, `#page=3&rect=72,90,300,410` (points). It is checked by the
+document's hash, so after any change of the document it reads `changed` until the next scan. The Lance link leads to
+exactly the picture's bytes where the document holds them as they are (a JPEG in a PDF, an uncompressed file in a Word
+document), else to the whole document.
+
+- **Caption:** a paragraph in Word's caption style, or one that reads "Figure 3. …" ("Fig.", "Abb.", "איור" …), below
+  the picture or above it. Without one the picture is found by its alt text, else by the text around it, which is not
+  stored. File names and paths that Word fills in as alt text are dropped.
+- **PDF:** each captioned figure, also one drawn with lines or part of a scanned page: it is cut from the page as a PNG,
+  unless it is one stored image. Images without a caption are reported too; drawings without one are not.
+- **Left out:** icons under 32 pixels, uncaptioned images shown more than three times (logos), a Word file's charts and
+  SmartArt, headers and footers.
+
+On eight public PDFs (1,466 pages of papers, a chip datasheet and manual, a scanned NASA report) this found 602 pictures;
+all 51 that were read back were right by their hash. The right one was in the first 5 for 13 of 20 questions.
 
 ## Confluence pages (`scan-confluence`)
 
