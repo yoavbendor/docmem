@@ -177,8 +177,10 @@ Per file:
   the picture file ([Images](#images-docmem-images)).
 
 The link is a Lance `blob.v2` external reference (address, position, size), so any Lance reader can follow it: to
-exactly the passage in a text file, and to the whole source where the text is converted first. Pages behind a login or
-a bridge (Confluence, SharePoint) have no link. Edges run passage → section → file, and each heading path has a vector
+exactly the passage in a text file, and to the whole source where the text is converted first (Lance then has position 0
+and size 0). A page of Wikipedia, another MediaWiki or Confluence is linked at its pinned version. The link holds no login:
+docmem reads Confluence with your token, and another Lance reader needs one of its own. What the local bridge gives
+(SharePoint, Polarion) has no link. `docmem relink --db DB` adds missing links to an older index without embedding. Edges run passage → section → file, and each heading path has a vector
 too. **No passage text** is in any table. The test below greps the database for passage sentences and finds none.
 
 ## Updates
@@ -662,8 +664,9 @@ the part of cognee's model docmem used, and nothing else:
 - **Search** is exact. The vectors stay in memory while their table does not change (up to 256 MB; a larger table is
   searched on disk).
 - **Reading the source:** docmem opens local files itself, anew each time, because nanolance keeps a file open and would
-  go on reading one that was replaced. A Wikipedia page is read by nanolance through the link (which needs a nanolance
-  built with libcurl), else by docmem's own download.
+  go on reading one that was replaced. A page of Wikipedia or another MediaWiki is read by nanolance through the link (which
+  needs a nanolance built with libcurl), else by docmem's own download or the wiki's API. Some wikis answer the plain
+  address with a check for robots or a login; docmem notices, since the text must match its hash, and uses the API.
 - **Embeddings** as cognee made them: fastembed locally or an OpenAI-compatible server; an empty text gets a zero
   vector, and a text longer than the local model takes at once is embedded as two overlapping halves, averaged,
   rather than cut off.

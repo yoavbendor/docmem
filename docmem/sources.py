@@ -161,7 +161,12 @@ def fetch(url: str, headers: dict | None = None, data: bytes | None = None, open
     raise AssertionError("unreachable")
 
 
+def on_this_machine(url: str) -> bool:
+    return urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
+
+
 def wikipedia_raw_url(uri: str) -> str:
+    """The source text of a revision, of Wikipedia or another MediaWiki, as it is."""
     return f"{uri}&action=raw"
 
 
@@ -176,6 +181,7 @@ def _wikipedia_raw(oldid: int) -> bytes | None:
 def web_reader_settings() -> None:
     """What nanolance's web reader should send, unless the environment says otherwise."""
     os.environ.setdefault("NANOS3READER_HTTP_USER_AGENT", user_agent())
+    os.environ.setdefault("NANOS3READER_HTTP_RETRIES", "0")
 
 
 def web_bytes(url: str, linked, **options) -> bytes | None:
@@ -183,7 +189,6 @@ def web_bytes(url: str, linked, **options) -> bytes | None:
     (None: no such link); that is tried once, and ``fetch``, which knows how long to wait for a busy server, does it
     (with ``options``) when it fails."""
     web_reader_settings()
-    os.environ.setdefault("NANOS3READER_HTTP_RETRIES", "0")
     data = None
     if not os.environ.get("DOCMEM_CA_BUNDLE"):
         try:
@@ -244,6 +249,29 @@ def _mediawiki_site(api: str):
     return mediawiki.Site(api)
 
 
+_unlinked: set[str] = set()  # wikis whose links did not give the text: behind a login or a check for robots
+
+
+def _linked_wikitext(index: str, revid: int, doc_sha256: str | None) -> str | None:
+    """The text of a revision through the blob link of its passages; None when that does not give exactly the indexed
+    text, and the API is to be asked. A wiki that refused once is not tried again in this process."""
+    if not (doc_sha256 and store.is_open()) or index in _unlinked or os.environ.get("DOCMEM_CA_BUNDLE"):
+        return None
+    web_reader_settings()
+    try:
+        raw = store.kb_().linked_bytes("DocPassage", f"{index}?oldid={revid}")
+    except (ValueError, OSError, RuntimeError) as e:
+        if not re.search(r": HTTP (404|410)\b", str(e)):  # else only this page is gone
+            _unlinked.add(index)
+        return None
+    if raw is None:
+        return None
+    if hashlib.sha256(raw).hexdigest() != doc_sha256:
+        _unlinked.add(index)
+        return None
+    return raw.decode("utf-8")
+
+
 @lru_cache(maxsize=128)
 def _mediawiki_markdown(index: str, revid: int, title: str, doc_sha256: str | None, extractor: str):
     """(markdown bytes or None, status) for one revision of a wiki other than English Wikipedia, read through
@@ -256,6 +284,8 @@ def _mediawiki_markdown(index: str, revid: int, title: str, doc_sha256: str | No
     cached = _disk_cache.get(disk_key, upstream['version']) if disk_key and not _force_disk_refresh else None
     text = cached.decode('utf-8') if cached is not None else (
         _verified_mediawiki_raw.get(key) if key and _disk_cache is None else None)
+    if text is None and not identity:
+        text = _linked_wikitext(index, revid, doc_sha256)
     if text is None:
         text = _mediawiki_site(index[: -len("index.php")] + "api.php").revision_text(revid)
         if text is None:
