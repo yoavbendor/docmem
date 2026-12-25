@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Set up docmem from a fresh clone: one venv with cognee-egress, nanolance and docmem. cognee
-# itself is not installed: docmem writes its own store with nanolance.
+# Set up docmem from a fresh clone: one venv with nanolance and docmem.
 # Run from anywhere inside the clone:  bash tools/work/setup.sh
 # Needs: git, uv (https://docs.astral.sh/uv/) and network access to your package index; to build nanolance
 # from source also a C++17 compiler and access to the nanolance git repository, and libcurl's development files (for
@@ -12,8 +11,8 @@
 #   <path>.whl      that wheel file (a version your index does not carry yet)
 # DOCMEM_EMBED_MODEL: the fastembed model fetched now, so the runtime never downloads it (default
 # BAAI/bge-small-en-v1.5; "none" skips it, for a model you provision yourself under FASTEMBED_CACHE_PATH).
-# With COGNEE_EGRESS_POLICY set, the whole setup runs isolated (no network except the policy's "install"
-# hosts, through cognee_egress.isolate); see docs/egress.md.
+# With DOCMEM_EGRESS_POLICY set (or its old name, COGNEE_EGRESS_POLICY), the whole setup runs isolated (no
+# network except the policy's "install" hosts, through docmem.egress.isolate); see docs/egress.md.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docmem="$(cd "$here/../.." && pwd)"
@@ -33,10 +32,11 @@ case "$nanolance_install" in
   *) echo "NANOLANCE_INSTALL must be git, index or a path to a .whl file, not '$nanolance_install'"; exit 1 ;;
 esac
 
-if [ -n "${COGNEE_EGRESS_POLICY:-}" ] && [ -z "${COGNEE_SETUP_ISOLATED:-}" ]; then
-  echo "== isolated install: only the 'install' hosts of $COGNEE_EGRESS_POLICY are reachable"
-  export COGNEE_SETUP_ISOLATED=1
-  exec env PYTHONPATH="$docmem" python3 -m cognee_egress.isolate --policy "$COGNEE_EGRESS_POLICY" \
+policy="${DOCMEM_EGRESS_POLICY:-${COGNEE_EGRESS_POLICY:-}}"
+if [ -n "$policy" ] && [ -z "${DOCMEM_SETUP_ISOLATED:-}" ]; then
+  echo "== isolated install: only the 'install' hosts of $policy are reachable"
+  export DOCMEM_SETUP_ISOLATED=1
+  exec env PYTHONPATH="$docmem" python3 -m docmem.egress.isolate --policy "$policy" \
     --phase install --without-guard -- bash "${BASH_SOURCE[0]}" "$@"
 fi
 

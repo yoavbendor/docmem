@@ -21,7 +21,7 @@ docmem ask / docmem eval  ── vector search ───┘ ── file:// offse
 ## Setup
 
 ```sh
-bash tools/work/setup.sh      # .venv with nanolance, cognee-egress and docmem; fetches the embedding model
+bash tools/work/setup.sh      # .venv with nanolance and docmem; fetches the embedding model
 ```
 
 or by hand:
@@ -32,7 +32,7 @@ uv pip install <nanolance>/bindings/python -e .
 ```
 
 Everything installed is in `pyproject.toml`: nanolance, numpy, pyarrow, pydantic, filelock, fastembed, openai,
-mwparserfromhell, rdflib and openpyxl (plus vendored `cognee_egress`, standard library only), and their own
+mwparserfromhell, rdflib and openpyxl, and their own
 dependencies, about 45 packages in all. `azure-identity` is optional (`docmem[entra]`).
 
 A server behind a corporate TLS proxy: set `DOCMEM_CA_BUNDLE` to the PEM file of the CA certificates to trust for the
@@ -1052,7 +1052,7 @@ it, but then has only search. For a llama.cpp server set `DOCMEM_API_BASE=http:/
 When no external LLM (`DOCMEM_API_BASE` / `--api-base`) is configured, `docmem ask`, `docmem next-fact`, and `docmem improve` automatically default to local **`gemma4:e2b`** (Apache 2.0):
 
 - Reuses an already-running loopback Gemma 4 server (`127.0.0.1:8002`, `8001`, or Ollama `11434`) when present.
-- Otherwise runs in-process via `llama-cpp-python` (`uv pip install "docmem[local-llm]"`), auto-downloading the Apache 2.0 `gemma-4-E2B-it-Q4_K_M.gguf` weights on first run (checked against `cognee_egress` and `DOCMEM_OFFLINE`), preferring GPU (CUDA / Metal) when available and running on CPU otherwise.
+- Otherwise runs in-process via `llama-cpp-python` (`uv pip install "docmem[local-llm]"`), auto-downloading the Apache 2.0 `gemma-4-E2B-it-Q4_K_M.gguf` weights on first run (checked against the [egress policy](docs/egress.md) and `DOCMEM_OFFLINE`), preferring GPU (CUDA / Metal) when available and running on CPU otherwise.
 - If `DOCMEM_API_BASE` **is** configured and fails, `docmem` fails fast (no silent downgrade); pass `--llm local` to explicitly force local Gemma 4.
 
 ```bash

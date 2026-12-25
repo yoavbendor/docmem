@@ -279,7 +279,7 @@ def test_claude_init_passes_ca_bundle_and_wraps_auth_errors(tmp_path, monkeypatc
 
     monkeypatch.setattr(anthropic, "DefaultHttpxClient", fake_default_httpx_client)
     monkeypatch.setattr(anthropic, "Anthropic", fake_anthropic)
-    monkeypatch.setattr("cognee_egress.check_url", lambda *a, **kw: None)
+    monkeypatch.setattr("docmem.egress.check_url", lambda *a, **kw: None)
 
     c = librarian.Claude("claude-haiku-5-5")
     assert captured["httpx_kw"] == {"verify": "CUSTOM_TLS_CTX"}

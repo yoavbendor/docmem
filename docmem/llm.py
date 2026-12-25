@@ -9,7 +9,7 @@ import os
 import re
 import threading
 
-import cognee_egress
+from . import egress
 
 
 def api_token(api_key: str | None, auth: str | None = None) -> str:
@@ -47,7 +47,7 @@ def openai_client(api_base: str, api_key: str | None, role: str, auth: str | Non
     """An OpenAI client for ``api_base``, checked against the egress policy under ``role``."""
     from openai import DefaultHttpxClient, OpenAI
 
-    cognee_egress.check_url(api_base, role=role, method="POST")  # no-op without a policy
+    egress.check_url(api_base, role=role, method="POST")  # no-op without a policy
     tls = ca_context()
     # openai's own client class: it is built on whichever HTTP library this openai release uses (httpx, later httpx2)
     http_client = DefaultHttpxClient(verify=tls) if tls else None

@@ -1,18 +1,22 @@
-# Egress control: running cognee on a corporate host
+# Egress control: running docmem on a corporate host
 
-One JSON policy file lists the hosts, ports and programs cognee may use. Everything else is refused.
-`cognee_egress` (standard library only) enforces it at three levels; pick the strongest your host
+One JSON policy file lists the hosts, ports and programs docmem may use. Everything else is refused.
+`docmem.egress` (standard library only) enforces it at three levels; pick the strongest your host
 allows.
 
 | level | how | stops | does not stop |
 |---|---|---|---|
 | 1. endpoint check | automatic when a policy is set | a misconfigured LLM, embedding or decider endpoint, including the silent OpenAI defaults: fails at startup | anything else |
-| 2. in-process guard | `COGNEE_EGRESS_POLICY=policy.json` | every Python-level DNS lookup, connection, port bind, subprocess start and http.client request, whichever library makes it (litellm, openai, httpx, requests, aiohttp, boto3, huggingface_hub, telemetry...) | native code that opens its own sockets, and programs you allow to start |
-| 3. isolated runner | `python -m cognee_egress.isolate --policy policy.json -- <command>` | everything: the command runs in a network namespace with only loopback; its one way out is an allowlisting HTTPS proxy | traffic to the hosts you allow |
+| 2. in-process guard | `DOCMEM_EGRESS_POLICY=policy.json` | every Python-level DNS lookup, connection, port bind, subprocess start and http.client request, whichever library makes it (litellm, openai, httpx, requests, aiohttp, boto3, huggingface_hub, telemetry...) | native code that opens its own sockets, and programs you allow to start |
+| 3. isolated runner | `python -m docmem.egress.isolate --policy policy.json -- <command>` | everything: the command runs in a network namespace with only loopback; its one way out is an allowlisting HTTPS proxy | traffic to the hosts you allow |
 
 Level 3 needs unprivileged user namespaces (`unshare -rn true && echo ok`), no root and no Docker.
 It turns level 2 on inside as well. Use level 3 whenever the host allows it; level 2 alone is
-protection against cognee's defaults and misconfiguration, not against a compromised dependency.
+protection against defaults and misconfiguration, not against a compromised dependency.
+
+Until December 2026 this was the package `cognee_egress`, set up with `COGNEE_EGRESS_POLICY` and `COGNEE_EGRESS_PHASE`. Those
+names still work, for imports, commands and settings, and a policy file needs no change. If the old and the new variable
+name different policies, docmem refuses to start.
 
 ## The policy file
 
@@ -44,16 +48,16 @@ Start from `docs/egress.example.json`:
   (requests, urllib, urllib3). Under level 3 every connection is end-to-end TLS, which no proxy can
   look into without breaking it, so treat this as a second line: the first is to allow only mirrors
   you trust, such as an Artifactory remote repository in front of PyPI or Hugging Face.
-- `subprocesses`: executable basenames cognee may start (for example `enola` for code graphs).
+- `subprocesses`: executable basenames docmem may start.
   `ldconfig` is always allowed: it only reads the local library cache (Python's `ctypes` uses it).
-  Python children are allowed only for multiprocessing and cognee's own modules, which load the
+  Python children are allowed only for multiprocessing and docmem's own modules, which load the
   guard again. A program you list here runs outside level 2: list networking programs (`curl`,
   `uv`) only under level 3. git has its own rule (below).
 - `listen`: `loopback` (default) refuses binding a server to any other address.
 - `mode`: `enforce` refuses; `record` allows everything and writes each decision to `log`. Use
   `record` once to learn what a workflow needs, then write the allowlist from the log.
-- `runtime` is what cognee runs with. `install` is used only by
-  `python -m cognee_egress.isolate --phase install -- <setup command>`: this is how hosts such as
+- `runtime` is what docmem runs with. `install` is used only by
+  `python -m docmem.egress.isolate --phase install -- <setup command>`: this is how hosts such as
   public GitHub are allowed while installing and never afterwards (your own git server, listed with
   role `git` in both phases, stays available).
 
@@ -96,18 +100,14 @@ listed with role `proxy`, because a proxy hides the real destination from the gu
 | feature | what happens under a policy | to use it |
 |---|---|---|
 | keyless embeddings (fastembed) and Hugging Face tokenizers | model download from huggingface.co is refused | point `HF_ENDPOINT` at a mirror listed with role `download`, or pre-download the models during install |
-| Ladybug JSON extension | its download (native code) is refused unless `extension.ladybugdb.com` is listed | install it during setup (`tools/work/setup.sh` does), or bundle the binaries |
 | URL ingestion, web scraping, Tavily | refused unless the site is listed | list the internal sites you ingest from |
-| code graphs | `enola` must be listed in `subprocesses`; git clones are allowed from `git` hosts only | list your GitLab with role `git` |
-| graph visualization page | the page loads d3 and fonts from public CDNs in your browser | not covered by this guard (it is your browser) |
-| API server | binds 0.0.0.0 by default, refused with `listen: loopback` | bind it to 127.0.0.1 |
 
 ## Checking a policy
 
 ```sh
-python -m cognee_egress.isolate --policy policy.json -- python -c "import cognee"
-COGNEE_EGRESS_POLICY=policy.json pytest cognee/tests/unit
+python -m docmem.egress.isolate --policy policy.json -- python -c "import docmem"
+DOCMEM_EGRESS_POLICY=policy.json docmem --help
 ```
 
-Every refusal raises `cognee_egress.EgressDenied` (a `PermissionError`) naming the policy file, the
+Every refusal raises `docmem.egress.EgressDenied` (a `PermissionError`) naming the policy file, the
 destination and the reason, and is logged to `log` when one is set.

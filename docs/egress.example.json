@@ -1,5 +1,5 @@
 {
-  "comment": "Copy, replace the corp.example hosts with your own, and point COGNEE_EGRESS_POLICY at the copy. See docs/egress.md.",
+  "comment": "Copy, replace the corp.example hosts with your own, and point DOCMEM_EGRESS_POLICY at the copy. See docs/egress.md.",
   "mode": "enforce",
   "log": "egress.jsonl",
   "runtime": {
@@ -16,8 +16,7 @@
   "install": {
     "hosts": [
       {"host": "artifactory.corp.example", "ports": [443], "role": "download"},
-      {"host": "gitlab.corp.example", "ports": [443], "role": "git"},
-      {"host": "extension.ladybugdb.com", "ports": [80, 443], "role": "download"}
+      {"host": "gitlab.corp.example", "ports": [443], "role": "git"}
     ],
     "subprocesses": ["git", "uv", "c++", "cmake", "ninja"]
   }

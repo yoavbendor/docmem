@@ -8,7 +8,7 @@ Execution order (one clear path, zero silent fallbacks on external API errors):
      Ollama `11434`) unless `DOCMEM_LOCAL_INPROCESS=1`, keeping repeated CLI calls warm.
   2. Otherwise run `gemma-4-E2B-it` in-process via `llama-cpp-python` (`docmem[local-llm]`),
      auto-downloading the Apache 2.0 GGUF weights on first run (checked against
-     `cognee_egress` and `DOCMEM_OFFLINE`), preferring GPU (CUDA / Apple Metal) when
+     `docmem.egress` and `DOCMEM_OFFLINE`), preferring GPU (CUDA / Apple Metal) when
      available and running on CPU otherwise.
 """
 
@@ -28,9 +28,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-import cognee_egress
-
-from . import trace_log
+from . import egress, trace_log
 
 DEFAULT_MODEL_ALIAS = "gemma4:e2b"
 DEFAULT_GGUF_FILENAME = "gemma-4-E2B-it-Q4_K_M.gguf"
@@ -150,7 +148,7 @@ def ensure_weights(
             f"Copy the Apache 2.0 GGUF file there (or set DOCMEM_LOCAL_MODEL_PATH=/path/to/model.gguf)."
         )
 
-    cognee_egress.check_url(download_url, role="model_download", method="GET")
+    egress.check_url(download_url, role="model_download", method="GET")
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(target.suffix + ".part")
 

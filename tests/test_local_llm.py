@@ -61,12 +61,12 @@ def test_ensure_weights_offline_egress_download_and_sha256(tmp_path, monkeypatch
         local_llm.ensure_weights(target)
     monkeypatch.delenv("DOCMEM_OFFLINE", raising=False)
 
-    # 2. Download checks cognee_egress, verifies SHA-256, writes APACHE-2.0 notice
+    # 2. Download checks the egress policy, verifies SHA-256, writes APACHE-2.0 notice
     payload = b"GGUF-fake-gemma4-e2b-weights-for-test"
     good_sha = hashlib.sha256(payload).hexdigest()
     egress_calls = []
     monkeypatch.setattr(
-        local_llm.cognee_egress,
+        local_llm.egress,
         "check_url",
         lambda url, role, method: egress_calls.append((url, role, method)),
     )

@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 
 import anthropic
-import cognee_egress
 
+from . import egress
 from .llm import api_token
 
 
@@ -14,7 +14,7 @@ class ApiVision:
     def __init__(self, model: str, base_url: str):
         self.model = model
         self.base_url = base_url.rstrip('/')
-        cognee_egress.check_url(self.base_url + '/v1/messages', role='llm', method='POST')
+        egress.check_url(self.base_url + '/v1/messages', role='llm', method='POST')
 
     def complete_with_image(self, system: str, user: str, image_path: Path,
                             max_tokens: int = 1024) -> str:
