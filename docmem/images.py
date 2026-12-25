@@ -2,11 +2,17 @@
 
     docmem images --db DB "how the lander is steered"             # the nearest pictures: caption, place, address
     docmem images --db DB "how the lander is steered" --save DIR  # and the picture files, each checked by its hash
+    docmem images --db DB --look                                  # look at the pictures too, for the next searches
 
 A scanner reports the images a document shows (records of type "image"): `docmem scan` those of Markdown files
-and, with ``--reader docx`` and ``--reader pdf``, of Word and PDF files, `docmem scan-wiki --images` those of Wikipedia. The indexer keeps each in the ``images`` table
+and, with ``--reader docx`` and ``--reader pdf``, of Word and PDF files, `docmem scan-wiki --images` those of
+Wikipedia. The indexer keeps each in the ``images`` table
 (``store.IMAGES``): caption, heading path, size, author and licence, a vector of the path and caption, and a Lance
-blob.v2 link to the picture file. The picture itself is never stored, and nothing looks into it: a search sees words.
+blob.v2 link to the picture file. The picture itself is never stored.
+
+A search sees those words. After ``--look`` it also sees what the pictures show (docmem.looks): a local model turns each
+picture in a local file into a vector. The first time this downloads the model, about 1.5 GB. Run it again after
+indexing: only new and changed pictures are looked at.
 """
 
 from __future__ import annotations
@@ -14,17 +20,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import itertools
 import json
 import mimetypes
 from pathlib import Path
 import re
+import sys
 from urllib.parse import unquote, urlencode, urlsplit
 
 import mwparserfromhell
+import numpy as np
 
-from . import readers, sources, store
+from . import looks, readers, sources, store
 from .extract.wikiplain import HEADING
 from .extract.wikivalues import render_values
+from .kb import Hit
 from .links import _mask_code, _target
 
 API = "https://en.wikipedia.org/w/api.php"
@@ -251,10 +261,14 @@ def plan(doc: dict, found: list[dict], stored: dict[str, dict], force: bool = Fa
     return embed, keep, sorted(stored.keys() - {x.id for x in now})
 
 
-async def find(kb, text: str, n: int = 5) -> list[dict]:
-    """The ``n`` nearest pictures, each once, with "also": the other places among the hits that show it."""
+async def find(kb, text: str, n: int = 5, words_only: bool = False) -> list[dict]:
+    """The ``n`` nearest pictures, each once, with "also": the other places among the hits that show it. By what is said
+    about them and, where they were looked at (docmem.looks) and not ``words_only``, by what they show."""
+    seen = None if words_only else looks.nearness(kb, text)
+    hits = await kb.search(store.IMAGES, query_text=text, limit=8 * n, nodes=True) if seen is None else \
+        await _by_words_and_looks(kb, text, 8 * n, *seen)
     out: dict[str, dict] = {}
-    for h in await kb.search(store.IMAGES, query_text=text, limit=8 * n, nodes=True):
+    for h in hits:
         x = h.payload
         if x["source"] in out:
             out[x["source"]]["also"].append(x["path"])
@@ -263,10 +277,39 @@ async def find(kb, text: str, n: int = 5) -> list[dict]:
     return list(out.values())[:n]
 
 
-def read(kb, image: dict) -> tuple[bytes, str]:
-    """(the picture file, status): "ok", "changed" (another picture is there now), "missing", or "unverified" for a
-    web address whose hash the scan did not know."""
-    address, _, part = image["source"].partition("#")
+async def _by_words_and_looks(kb, text: str, limit: int, seen: list[str], likeness: np.ndarray) -> list[Hit]:
+    """The images nearest by both similarities together."""
+    ids, by_words = kb.nearness(store.IMAGES, kb.embedder.embed([text])[0])
+    by_looks = np.full(len(ids), np.nan)
+    at = {id: i for i, id in enumerate(ids)}
+    for id, value in zip(seen, likeness):
+        if id in at:
+            by_looks[at[id]] = value
+    best = np.argsort(-_together(by_words, by_looks), kind="stable")[:limit]
+    found = {x["id"]: x for x in await kb.get_nodes([ids[i] for i in best], ["DocImage"])}
+    return [Hit(ids[i], 1 - float(by_words[i]), found[ids[i]]) for i in best if ids[i] in found]
+
+
+def _together(by_words: np.ndarray, by_looks: np.ndarray) -> np.ndarray:
+    """One score per image: the sum of both similarities, each counted in standard deviations from its mean, because the
+    two models' numbers cannot be compared as they are. An image nobody looked at (nan) has its words only, stretched to
+    the spread of the sums: otherwise it could not win against those that count twice."""
+    def standard(values):
+        return (values - values.mean()) / (values.std() or 1)
+
+    looked = ~np.isnan(by_looks)
+    if not looked.any():
+        return by_words
+    words = standard(by_words)
+    both = words[looked] + standard(by_looks[looked])
+    score = words * (both.std() or 1)
+    score[looked] = both
+    return score
+
+
+def _whole(kb, image: dict) -> tuple[bytes, str]:
+    """(the file the address names, status): for a picture in a document, the document. See ``read``."""
+    address = image["source"].partition("#")[0]
     if address.startswith("file://"):
         try:
             data = store.uri_path(address).read_bytes()
@@ -279,12 +322,39 @@ def read(kb, image: dict) -> tuple[bytes, str]:
     kind, _, want = image["hash"].partition(":")
     if want and hashlib.new(kind, data).hexdigest() != want:
         return b"", "changed"
-    if part:  # within a document, whose hash it was
-        path = store.uri_path(address)
-        data = readers.for_path(path, readers.all_readers()).picture(data, part)
-        if data is None:
-            return b"", "missing"
     return data, "ok" if want else "unverified"
+
+
+def _within(image: dict, data: bytes) -> bytes | None:
+    """The picture in the file ``_whole`` gave."""
+    address, _, part = image["source"].partition("#")
+    if not part or not address.startswith("file://"):
+        return data
+    return readers.for_path(store.uri_path(address), readers.all_readers()).picture(data, part)
+
+
+def read(kb, image: dict) -> tuple[bytes, str]:
+    """(the picture file, status): "ok", "changed" (another picture is there now), "missing", or "unverified" for a
+    web address whose hash the scan did not know."""
+    data, status = _whole(kb, image)
+    data = _within(image, data) if data else data
+    return (data, status) if data is not None else (b"", "missing")
+
+
+def read_all(kb, found: list[dict]):
+    """``read`` for many pictures, as (image, file, status): a document with many of them is read and checked once. A
+    picture that cannot be cut from its document has the error as its status."""
+    document = lambda x: (x["source"].partition("#")[0], x["hash"])  # noqa: E731
+    for _, some in itertools.groupby(sorted(found, key=document), document):
+        whole = None
+        for x in some:
+            whole = whole or _whole(kb, x)
+            data, status = whole
+            try:
+                data = _within(x, data) if data else data
+            except Exception as e:  # one broken picture must not hide the others
+                data, status = b"", f"{type(e).__name__}: {e}"
+            yield (x, data, status) if data is not None else (x, b"", "missing")
 
 
 # ---------------------------------------------------------------- the command
@@ -296,6 +366,13 @@ def _save(directory: Path, number: int, image: dict, data: bytes) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
+
+
+def _looked(done: dict) -> str:
+    return f"Looked at {done['looked_at']} pictures; {done['unchanged']} places already known." + "".join(
+        f" {count} {what}." for count, what in (
+            (len(done["not_readable"]), "could not be read"), (done["on_the_web"], "places show a picture on the web, which is not looked at"),
+            (done["forgotten"], "places gone")) if count)
 
 
 def render(found: list[dict]) -> str:
@@ -317,14 +394,27 @@ def main(argv=None) -> None:
 
     ap = argparse.ArgumentParser(prog="docmem images", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_db_argument(ap)
-    ap.add_argument("text", nargs="+", help="what the picture shows, in your own words")
+    ap.add_argument("text", nargs="*", help="what the picture shows, in your own words")
     ap.add_argument("-n", type=int, default=5, help="how many pictures (default 5)")
     ap.add_argument("--save", type=Path, metavar="DIR", help="also save the picture files there (web images are downloaded)")
+    ap.add_argument("--look", action="store_true", help="look at the new and changed pictures in local files, so that searches "
+                    "find them by what they show (the first time downloads a model of about 1.5 GB)")
+    ap.add_argument("--words-only", action="store_true", help="search by what is said about the pictures, even if they were looked at")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if not a.text and not a.look:
+        ap.error("say what the picture shows, or --look")
     store.configure(a.db)
     kb = store.kb_()
-    found = asyncio.run(find(kb, " ".join(a.text), a.n))
+    if a.look:
+        done = asyncio.run(looks.look(kb, kb._nodes_where(types=["DocImage"]), lambda some: read_all(kb, some),
+                                      lambda line: print(line, file=sys.stderr, flush=True)))
+        for x in done["not_readable"]:
+            print(f"docmem images: not looked at: {x['source']} ({x['why']})", file=sys.stderr)
+        if not a.text:
+            print(json.dumps(done, ensure_ascii=False, indent=2) if a.json else _looked(done))
+            return
+    found = asyncio.run(find(kb, " ".join(a.text), a.n, a.words_only))
     refused = {}  # server -> why; it is not asked again, since each try may wait a minute
     for i, x in enumerate(found, 1) if a.save else ():
         host = urlsplit(x["source"]).netloc

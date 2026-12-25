@@ -320,10 +320,11 @@ docmem scan --reader docx --reader pdf docs/ | docmem index --db ~/kb        # W
 docmem scan-wiki --titles FILE --cache DIR --images | docmem index --db ~/kb  # Wikipedia: with --images
 docmem images --db ~/kb "how the lander is steered"                         # caption, place, address, author, licence
 docmem images --db ~/kb "how the lander is steered" --save out/             # and the files, each checked by its hash
+docmem images --db ~/kb --look                                              # look at the pictures too (see below)
 ```
 
 A picture is found by what the document says about it: its heading path and its caption (else its alt text, else its
-file name). Nothing looks into the picture. The index keeps a row per place that shows one, with a link to the file, and
+file name), and after `--look` also by what it shows. The index keeps a row per place that shows one, with a link to the file, and
 never the file. Images appear only in `docmem images`; `find`, `ask` and the other searches rank passages as before.
 
 An index that already holds the documents gets their images from the next scan, without embedding the text again. A
@@ -350,6 +351,31 @@ document), else to the whole document.
 
 On eight public PDFs (1,466 pages of papers, a chip datasheet and manual, a scanned NASA report) this found 602 pictures;
 all 51 that were read back were right by their hash. The right one was in the first 5 for 13 of 20 questions.
+
+### Finding pictures by what they show (`--look`)
+
+`docmem images --db ~/kb --look` turns every picture in a local file into a vector with SigLIP 2 (Google, Apache 2.0).
+Later searches then use both the words and the look: "two devices holding the same clock line low" finds the timing
+diagram whose caption reads "Synchronization of Two I2C Clock Generators During Arbitration".
+
+- **The first `--look` downloads the model, about 1.5 GB**, into the same folder as the other embedding models. Nothing
+  else downloads it: where it is missing, a search says so and uses the words. It needs no GPU.
+- **Run it again after indexing.** Only new and changed pictures are looked at; those of a Word or PDF file again whenever
+  the file changes, because they are checked by its hash. An interrupted run goes on where it stopped.
+- **Pictures on the web are not looked at**, since each would have to be downloaded. They are still found by their words.
+- The vectors are in the table `looks_siglip2` (3 kB per place that shows a picture); the pictures stay outside.
+- `--words-only` searches as if nothing had been looked at.
+
+On the eight PDFs above, with 61 questions, 41 of them written from the picture alone:
+
+| | words | words and look |
+|---|---|---|
+| right picture first | 12 | 22 |
+| in the first 5 | 28 | 38 |
+
+With only half of the pictures looked at, 29 to 34 were in the first 5. Detailed state diagrams and plain curves are still
+often missed. Looking took 0.19 s per picture on 4 cores, cutting it from its PDF included; a search takes 2.4 s longer,
+nearly all of it for loading the model.
 
 ## Confluence pages (`scan-confluence`)
 
@@ -599,7 +625,8 @@ the part of cognee's model docmem used, and nothing else:
 - **Tables**, Lance format, written by nanolance under `<db>/store/`: `passages`, `images` (and `units`, with `--hierarchy`), a
   row each with typed columns, the vector and the blob link `content`; `graph_nodes` for every other node (id, type, name,
   properties as JSON); `graph_edges` (source, relationship, target, properties); and one vector table per other index
-  field, `<Type>_<field>`, of ids and vectors only. The system map is in the `map_*` tables
+  field, `<Type>_<field>`, of ids and vectors only; `looks_siglip2`, what the pictures look like
+  ([`--look`](#finding-pictures-by-what-they-show---look)). The system map is in the `map_*` tables
   ([docs/MAP.md](docs/MAP.md#where-it-is-stored)). The keyword index is under `<db>/system/databases/`.
 - **DataPoint**: a node's id derives from its `identity_fields`; a field holding another node (or a list of them) is
   an edge named after the field; each `index_fields` field is embedded; a `Field(exclude=True)` field is embedded but

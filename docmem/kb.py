@@ -343,6 +343,11 @@ def _nested(dp: DataPoint) -> dict[str, list[DataPoint]]:
     return out
 
 
+def _of_length_1(vectors: np.ndarray) -> np.ndarray:
+    lengths = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    return vectors / np.where(lengths > 0, lengths, 1)
+
+
 def _walk(dp: DataPoint, nodes: dict, edges: list) -> None:
     if dp.id in nodes:
         return
@@ -814,19 +819,29 @@ class KB:
         matrix = vectors.flatten().to_numpy().astype(np.float32, copy=False)
         return rows.column("id").to_pylist(), matrix.reshape(len(rows), vectors.type.list_size)
 
+    def _read_unit_vectors(self, table) -> tuple[list[str], np.ndarray]:
+        ids, matrix = self._read_vectors(table)
+        return ids, _of_length_1(matrix)
+
     def _unit_vectors(self, collection: str, table) -> tuple[list[str], np.ndarray] | None:
         """(ids, vectors of length 1) of a collection, kept in memory until the table changes: a session asks many
         questions of one store. None when it is too large for that."""
-        if table.count_rows() * self.embedder.dims * 4 > _VECTORS_IN_MEMORY:
+        if table.count_rows() * table.schema.field("vector").type.list_size * 4 > _VECTORS_IN_MEMORY:
             self._in_memory.pop(collection, None)
             return None
         version = table.version
         held = self._in_memory.get(collection)
         if held is None or held[0] != version:
-            ids, matrix = self._read_vectors(table)
-            lengths = np.linalg.norm(matrix, axis=1, keepdims=True)
-            held = self._in_memory[collection] = (version, ids, matrix / np.where(lengths > 0, lengths, 1))
+            held = self._in_memory[collection] = (version, *self._read_unit_vectors(table))
         return held[1:]
+
+    def nearness(self, collection: str, query) -> tuple[list[str], np.ndarray]:
+        """(ids, cosine similarity to ``query``) of every row that has a vector."""
+        table = self._vectors(collection)
+        if table is None or not table.count_rows():
+            return [], np.zeros(0, dtype=np.float32)
+        ids, matrix = self._unit_vectors(collection, table) or self._read_unit_vectors(table)
+        return ids, np.einsum("ij,j->i", matrix, _of_length_1(np.asarray(query, np.float32)), optimize=False)
 
     async def has_collection(self, collection: str) -> bool:
         return self._vectors(collection) is not None
