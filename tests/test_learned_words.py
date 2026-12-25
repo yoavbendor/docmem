@@ -42,7 +42,7 @@ def test_aliases_match_whole_words(term, query, hit):
 
 def _alias_on_wrong_passage(kb, db, term):
     """The state an older docmem left behind: ``term`` points at the harness page only."""
-    rows = [catalog._flat_row(r) for r in kb._rows(kb._nodes, "type = 'DocPassage'")]
+    rows = kb._nodes_where(types=["DocPassage"])
     wrong = [r for r in rows if "harness" in r["name"]]
     (db / catalog.SIDECAR_NAME).write_text("".join(
         json.dumps({"op": "learn", "term": term, "norm": term, "passage_id": str(r["id"]), "source": "read"}) + "\n"

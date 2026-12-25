@@ -14,6 +14,8 @@ import pytest
 
 pytest.importorskip("nanolance")
 
+import nanolance.lance as lance
+
 from docmem import ask, catalog, identifiers, index, kb as kb_mod, links, readers, scan
 from docmem import section_cursor, sources, store, surf
 from docmem.keywords import KeywordIndex
@@ -109,16 +111,19 @@ def _contents(kb, db):
     edges = {r["ekey"]: r["props"] for r in kb._rows(kb._edges)}
     linked = {end for key in edges for end in key.split("|")[::2]}
     nodes = {}
-    for r in kb._rows(kb._nodes):
-        if r["type"] != "DocTarget" or r["id"] in linked:  # a target nobody links to any more is harmless
-            nodes[r["id"]] = (r["type"], {k: v for k, v in json.loads(r["props"]).items() if k != "mtime"})
+    for n in kb._nodes_where():
+        if n["type"] != "DocTarget" or n["id"] in linked:  # a target nobody links to any more is harmless
+            nodes[n["id"]] = {k: v for k, v in n.items() if k != "mtime"}
     vectors = {
         name: {r["id"]: np.round(r["vector"], 3).tolist() for r in kb._rows(kb._db.open_table(name))}
         for name in kb._db.table_names(limit=None) if name not in (kb_mod.NODES, kb_mod.EDGES)
     }
     kw = KeywordIndex(db)
     found = {q: sorted((p, round(s, 5)) for p, s in kw.search(q, None)) for q in ("pump", "valve seal", "req-12")}
-    return {"nodes": nodes, "edges": edges, "vectors": vectors, "keywords": found}
+    links = {r["id"]: r["content"] for name in (store.PASSAGES, store.UNITS) if name in vectors
+             for r in lance.dataset(kb._path(name)).to_table(
+                 columns=["id", "content"], blob_handling="all_descriptions").to_pylist()}
+    return {"nodes": nodes, "edges": edges, "vectors": vectors, "links": links, "keywords": found}
 
 
 @pytest.mark.parametrize("indexed", [False, True], ids=["plain", "scalar-indexes"])
@@ -257,6 +262,8 @@ def test_a_run_cut_off_after_any_commit_is_completed_by_the_next(corpus, tmp_pat
         with monkeypatch.context() as m:
             for name in ("merge_insert", "delete", "add", "update"):
                 m.setattr(table, name, counted(getattr(table, name)))
+            append = lance.write_dataset
+            m.setattr(lance, "write_dataset", counted(lambda self, *a, **k: append(self, *a, **k)))
             try:
                 do_index(corpus, kb.root)
                 done = True
@@ -375,7 +382,7 @@ def test_prune_removes_all_that_was_derived_from_the_document(corpus, tmp_path):
     do_index(corpus, kb.root)
     assert {t: kb.count_nodes(t) for t in ("DocFile", "DocSummary", "DocEntity")} == \
            {"DocFile": 1, "DocSummary": 1, "DocEntity": 1}
-    ids = {r["id"] for r in kb._rows(kb._nodes)}
+    ids = {n["id"] for n in kb._nodes_where()}
     for name in kb._db.table_names(limit=None):
         assert {r["id"] for r in kb._rows(kb._db.open_table(name), columns=["ekey" if name == kb_mod.EDGES else "id"])
                 if "id" in r} <= ids, name

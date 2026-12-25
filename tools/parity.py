@@ -83,7 +83,7 @@ def build(name: str, spec: str, a, edited: bool = False) -> dict:
     cwd = str(a.out)  # not the repository root, whose packages would shadow the side's own
     t = time.time()
     stream = run(python, env, ["-m", "docmem", "scan", str(a.corpus)], cwd=cwd)
-    index = ["-m", "docmem", "index", "--db", str(db)] + (["--prune"] if edited else [])
+    index = ["-m", "docmem", "index", "--no-enrich", "--db", str(db)] + (["--prune"] if edited else [])
     first = last_json(run(python, env, index, stream, cwd))
     t_index = time.time() - t
     again = last_json(run(python, env, index, stream, cwd))

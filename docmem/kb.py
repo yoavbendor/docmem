@@ -7,6 +7,9 @@ The store keeps the parts of cognee's model docmem relies on, and nothing else:
   a field holding another DataPoint (or a list of them) is an edge named after the field; each field in
   ``metadata["index_fields"]`` is embedded into the collection ``<Type>_<field>``; a field declared
   ``Field(exclude=True)`` is embedded but never stored.
+- A type that names a table in ``metadata["table"]`` (passages, units) has all its rows there instead of in the
+  graph and vector tables: a column per field, the vector of its one index field, and ``content``, a Lance blob.v2
+  link to what ``link()`` names in the source (address, position, size). The link is stored, never the content.
 - The graph and vector reads docmem makes, with cognee's result shapes: nodes as flat dicts or
   ``(id, properties)`` pairs, edges as ``(source, target, relationship, properties)``, search hits with
   ``id``, ``score`` (cosine distance) and ``payload``.
@@ -18,6 +21,7 @@ Single user, local directory. Writes hold a file lock in the directory, so two d
 A write is several table commits, and a process can stop between any two. So texts are embedded before
 anything is written, and the node rows go last: a DocFile's row holds the file's hash, and a hash that is
 stored means "everything of this document is stored" (``index`` blanks it before it changes a document).
+Rows of a type with its own table are replaced by a deletion and an append, two commits like any others here.
 Deletions keep to the end what a rerun finds the rest by. An interrupted write is simply done again.
 """
 
@@ -31,7 +35,7 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import pyarrow as pa
@@ -59,6 +63,8 @@ _INDEXED = {NODES: ("id", "name"), EDGES: ("src", "dst")}
 _INDEX_FROM = 5000  # a smaller table is read whole about as fast
 _REINDEX_ROWS = 5000  # bring the indexes up to date after this many new rows (or a tenth of the table)
 
+_VECTORS_IN_MEMORY = 256_000_000  # bytes: a larger collection is searched on disk, by nanolance
+
 _LOCAL_BATCH = 32  # texts the local model runs at a time
 
 
@@ -76,8 +82,20 @@ class DataPoint(BaseModel):
     """A graph node type; see the module docstring for what its fields and ``metadata`` mean."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+    tables: ClassVar[dict[str, "TypeTable"]] = {}  # type name -> its table, for the types that have one
     id: str = ""
     metadata: dict = {}
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        if name := (cls.model_fields["metadata"].default or {}).get("table"):
+            DataPoint.tables[cls.__name__] = TypeTable(cls, name)
+
+    def link(self) -> tuple[str, int | None, int | None] | None:
+        """(uri, position, size) of the bytes this node stands for, without position and size for a whole file.
+        None when no plain address leads to them. Stored for a type with its own table."""
+        return None
 
     def model_post_init(self, _context: Any) -> None:
         if not self.id:
@@ -91,6 +109,35 @@ class DataPoint(BaseModel):
     @property
     def type(self) -> str:
         return type(self).__name__
+
+
+_ARROW = {str: pa.string(), int: pa.int64(), float: pa.float64(), bool: pa.bool_()}
+
+
+class TypeTable:
+    """The table of one DataPoint type: ``id``, a column per plain field, ``vector`` and ``content``."""
+
+    def __init__(self, model: type[DataPoint], name: str):
+        self.type, self.name = model.__name__, name
+        self.fields = pa.schema([("id", pa.string()), *(
+            (n, _ARROW[f.annotation]) for n, f in model.model_fields.items()
+            if n != "id" and not f.exclude and f.annotation in _ARROW)])
+
+    def data(self, points: list[DataPoint], vectors: list[np.ndarray | None], dims: int) -> pa.Table:
+        """Rows ready to append. A point without a vector gets a null one, which no search returns."""
+        from nanolance import lance
+
+        zero = np.zeros(dims, dtype=np.float32)
+        matrix = np.stack([zero if v is None else v for v in vectors]).astype(np.float32, copy=False)
+        if matrix.shape[1] != dims:
+            raise ValueError(f"{self.name}: vectors have {matrix.shape[1]} dims, the index has {dims}")
+        nulls = pa.array([v is None for v in vectors])
+        column = pa.FixedSizeListArray.from_arrays(pa.array(matrix.reshape(-1)), dims, mask=nulls)
+        links = [None if at is None else lance.Blob.from_uri(*at) for at in (p.link() for p in points)]
+        return pa.Table.from_arrays(
+            [*(pa.array([getattr(p, f.name) for p in points], f.type) for f in self.fields), column,
+             lance.blob_array(links)],
+            schema=pa.schema([*self.fields, pa.field("vector", column.type), lance.blob_field("content")]))
 
 
 @dataclass(frozen=True)
@@ -325,6 +372,10 @@ def _flat(row: dict) -> dict:
     }
 
 
+def _pairs(nodes: list[dict]) -> list[tuple[str, dict]]:
+    return [(n.pop("id"), n) for n in nodes]
+
+
 def _edge_key(src: str, rel: str, dst: str) -> str:
     return f"{src}|{rel}|{dst}"
 
@@ -346,6 +397,7 @@ class Batch:
     nodes: list[dict]
     edges: list[dict]
     vectors: dict[str, tuple[list[str], list[np.ndarray]]]  # collection -> (ids, vectors)
+    rows: dict[str, list[DataPoint]]  # type with its own table -> its points
 
 
 class KB:
@@ -362,6 +414,7 @@ class KB:
         self._nodes = self._table(NODES, _NODE_SCHEMA)
         self._edges = self._table(EDGES, _EDGE_SCHEMA)
         self._unindexed = 0  # rows written since the scalar indexes were last brought up to date
+        self._in_memory: dict[str, tuple[int, list[str], np.ndarray]] = {}  # collection -> version, ids, unit vectors
 
     # ---------------------------------------------------------------- tables
 
@@ -394,11 +447,38 @@ class KB:
 
     # ---------------------------------------------------------------- graph reads
 
-    async def get_nodes(self, ids: list[str]) -> list[dict]:
+    def _typed(self) -> Iterable[tuple[TypeTable, Any]]:
+        """The types with a table of their own that has rows, each with that table opened."""
+        names = self._db.table_names(limit=None)
+        for own in DataPoint.tables.values():
+            if own.name in names:
+                yield own, self._db.open_table(own.name)
+
+    def _nodes_where(self, where: str | None = None, types: Iterable[str] | None = None) -> list[dict]:
+        """The nodes of ``types`` (all of them by default) that match ``where``, as flat dicts, whichever table
+        they are in."""
+        types = None if types is None else set(types)
+        out = []
+        if types is None or types - DataPoint.tables.keys():
+            clause = [f"type IN ({_quote(sorted(types))})"] if types is not None else []
+            out += [_flat(r) for r in self._rows(self._nodes, " AND ".join([*clause, *([where] if where else [])]))]
+        for own, table in self._typed():
+            if types is None or own.type in types:
+                out += [{**r, "type": own.type} for r in self._rows(table, where, own.fields.names)]
+        return out
+
+    async def get_nodes(self, ids: list[str], types: Iterable[str] | None = None) -> list[dict]:
+        """The nodes with these ids. Naming their ``types``, when the caller knows them, saves looking in every
+        table."""
         ids = [str(i) for i in dict.fromkeys(ids)]
+        if types is not None:
+            return [n for chunk in _chunks(ids) for n in self._nodes_where(f"id IN ({_quote(chunk)})", types)]
         out = []
         for chunk in _chunks(ids):
-            out += [_flat(r) for r in self._rows(self._nodes, f"id IN ({_quote(chunk)})")]
+            found = [_flat(r) for r in self._rows(self._nodes, f"id IN ({_quote(chunk)})")]
+            if left := set(chunk) - {n["id"] for n in found}:
+                found += self._nodes_where(f"id IN ({_quote(sorted(left))})", DataPoint.tables)
+            out += found
         return out
 
     async def get_filtered_graph_data(self, filters: list[dict], include_edges: bool = False):
@@ -406,33 +486,28 @@ class KB:
         ``(id, properties)`` pairs. Edges are never returned (docmem asks for none)."""
         if include_edges:
             raise ValueError("docmem's store does not return edges from get_filtered_graph_data")
-        clauses = []
+        clauses, types = [], None
         for f in filters:
             for field, values in f.items():
                 if field not in ("id", "type", "name"):
                     raise ValueError(f"cannot filter nodes on {field!r}")
                 if not values:
                     return [], []
-                clauses.append((field, [str(v) for v in values]))
+                if field == "type":
+                    types = set(values) if types is None else types & set(values)
+                else:
+                    clauses.append((field, [str(v) for v in values]))
+        if not clauses:
+            return _pairs(self._nodes_where(None, types)), []
         # the longest value list is sent in chunks; the others go in whole
         clauses.sort(key=lambda c: len(c[1]))
         *fixed, (field, values) = clauses
-        base = " AND ".join(f"{f} IN ({_quote(v)})" for f, v in fixed)
-        nodes = []
-        for chunk in _chunks(values):
-            where = " AND ".join(filter(None, [base, f"{field} IN ({_quote(chunk)})"]))
-            nodes += [
-                (r["id"], {k: v for k, v in _flat(r).items() if k != "id"})
-                for r in self._rows(self._nodes, where)
-            ]
-        return nodes, []
+        base = [f"{f} IN ({_quote(v)})" for f, v in fixed]
+        return [n for chunk in _chunks(values) for n in _pairs(self._nodes_where(
+            " AND ".join([*base, f"{field} IN ({_quote(chunk)})"]), types))], []
 
     async def get_graph_data(self):
-        nodes = [
-            (r["id"], {k: v for k, v in _flat(r).items() if k != "id"})
-            for r in self._rows(self._nodes)
-        ]
-        return nodes, [
+        return _pairs(self._nodes_where()), [
             (r["src"], r["dst"], r["rel"], json.loads(r["props"] or "{}"))
             for r in self._rows(self._edges)
         ]
@@ -478,18 +553,44 @@ class KB:
         for side, typ in (("src", src_type), ("dst", dst_type)):
             if typ is not None and rows:
                 ids = sorted({r[side] for r in rows})
+                table, base = self._nodes, f"type = {_quote([typ])} AND "
+                if own := DataPoint.tables.get(typ):
+                    table, base = self._vectors(own.name), ""
                 typed = {
                     r["id"]
-                    for chunk in _chunks(ids)
-                    for r in self._rows(
-                        self._nodes, f"type = {_quote([typ])} AND id IN ({_quote(chunk)})", ["id"]
-                    )
+                    for chunk in (_chunks(ids) if table is not None else ())
+                    for r in self._rows(table, f"{base}id IN ({_quote(chunk)})", ["id"])
                 }
                 rows = [r for r in rows if r[side] in typed]
         return [(r["src"], r["dst"], r["rel"], json.loads(r["props"] or "{}")) for r in rows]
 
     def count_nodes(self, type_name: str) -> int:
+        if own := DataPoint.tables.get(type_name):
+            table = self._vectors(own.name)
+            return 0 if table is None else table.count_rows()
         return self._nodes.count_rows(f"type = {_quote([type_name])}")
+
+    def names(self, type_name: str) -> set[str]:
+        """The names in use among the nodes of a type that has its own table."""
+        table = self._vectors(DataPoint.tables[type_name].name)
+        if table is None:
+            return set()
+        return set(table.query().limit(None).select(["name"]).to_arrow().column("name").unique().to_pylist())
+
+    def linked_bytes(self, type_name: str, name: str) -> bytes | None:
+        """What the content link of the node named ``name`` leads to, read by nanolance: for a document whose
+        nodes link to all of it. None when no node of that name has a link."""
+        import nanolance.lance as lance
+
+        own = DataPoint.tables[type_name]
+        if own.name not in self._db.table_names(limit=None):
+            return None
+        dataset = lance.dataset(self._path(own.name))
+        row = dataset.to_table(columns=["id"], filter=f"name = {_quote([name])}", limit=1, with_row_id=True)
+        if not row.num_rows:
+            return None
+        blob = dataset.take_blobs("content", ids=row.column("_rowid").to_pylist())[0]
+        return None if blob is None else blob.readall()
 
     # ---------------------------------------------------------------- graph writes
 
@@ -513,10 +614,11 @@ class KB:
         """Create the scalar indexes of ``_INDEXED``, or bring them up to date with the rows written since.
         Rows no index covers yet are still found (they are read), so this only decides how fast a lookup is.
         Without ``force`` it waits until enough rows are new."""
-        if not force and self._unindexed < max(_REINDEX_ROWS, self._nodes.count_rows() // 10):
+        if not force and self._unindexed < max(_REINDEX_ROWS, self._edges.count_rows() // 10):
             return
         with self.writing():
-            for table, columns in ((self._nodes, _INDEXED[NODES]), (self._edges, _INDEXED[EDGES])):
+            for table, columns in ((self._nodes, _INDEXED[NODES]), (self._edges, _INDEXED[EDGES]),
+                                   *((table, _INDEXED[NODES]) for _, table in self._typed())):
                 if table.count_rows() < _INDEX_FROM:
                     continue
                 dataset = table._dataset()
@@ -553,6 +655,7 @@ class KB:
                 q = _quote(chunk)
                 deletions = [
                     (self._edges, f"src IN ({q}) OR dst IN ({q})"),
+                    *((table, f"id IN ({q})") for _, table in self._typed()),
                     (self._nodes, f"id IN ({q})"),
                 ]
                 for table, where in reversed(deletions) if edges_last else deletions:
@@ -560,13 +663,13 @@ class KB:
 
     async def delete_points(self, ids: Iterable[str]) -> None:
         """Delete the nodes with their edges, and their vectors in every collection (the vectors first: without
-        its node nothing would find a vector again)."""
+        its node nothing would find a vector again; a type's own table holds node and vector in one row)."""
         ids = [str(i) for i in dict.fromkeys(ids)]
         if not ids:
             return
         with self.writing():
             for name in self._db.table_names(limit=None):
-                if name not in (NODES, EDGES):
+                if name not in (NODES, EDGES, *(own.name for own in DataPoint.tables.values())):
                     await self.delete_data_points(name, ids)
             await self.delete_nodes(ids)
 
@@ -604,30 +707,64 @@ class KB:
             stored.update(others)
         unembedded = {p.id for p in graph_only_points or ()} - {p.id for p in points}
         embed = [] if graph_only else [p for p in reached.values() if p.id not in unembedded]
+        rows: dict[str, list[DataPoint]] = {}
+        for n in stored.values():
+            if n.type in DataPoint.tables:
+                rows.setdefault(n.type, []).append(n)
         return Batch(
-            nodes=[_node_row(n) for n in stored.values()],
+            nodes=[_node_row(n) for n in stored.values() if n.type not in DataPoint.tables],
             edges=[_edge_row(s, d, r, p) for s, d, r, p in (*edges, *(custom_edges or ()))],
             vectors=self._embed_fields(embed),
+            rows=rows,
         )
 
     def commit(self, batch: Batch, before_nodes: Callable[[], None] | None = None) -> None:
         """Write a prepared batch: vectors, edges, then the nodes that mark it as stored (see the module
         docstring). ``before_nodes`` writes whatever else must be there before that mark."""
         with self.writing():
+            own = {DataPoint.tables[name].name for name in batch.rows}
             for collection, (ids, vectors) in batch.vectors.items():
-                self._write_vectors(collection, ids, vectors)
+                if collection not in own:
+                    self._write_vectors(collection, ids, vectors)
             self._upsert(self._edges, "ekey", batch.edges, _EDGE_SCHEMA)
             if before_nodes:
                 before_nodes()
+            for name, points in batch.rows.items():
+                table = DataPoint.tables[name]
+                self._replace(table, points, dict(zip(*batch.vectors.get(table.name, ((), ())))))
             self._upsert(self._nodes, "id", batch.nodes, _NODE_SCHEMA)
             self.index_lookups(force=False)
+
+    def _path(self, table: str) -> str:
+        return str(self.root / "store" / f"{table}.lance")
+
+    def _replace(self, own: TypeTable, points: list[DataPoint], vectors: dict[str, np.ndarray]) -> None:
+        """Write the points' rows, in place of those they have. A point that was not embedded now keeps the vector
+        it has. (A deletion and an append: nanolance's merge does not take links to files outside the store.)"""
+        import nanolance.lance as lance
+
+        table = self._vectors(own.name)
+        if table is not None:
+            for chunk in _chunks([p.id for p in points if p.id not in vectors]):
+                for r in self._rows(table, f"id IN ({_quote(chunk)}) AND vector IS NOT NULL", ["id", "vector"]):
+                    vectors[r["id"]] = np.asarray(r["vector"], dtype=np.float32)
+        data = own.data(points, [vectors.get(p.id) for p in points], self.embedder.dims)
+        if table is not None:
+            for chunk in _chunks([p.id for p in points]):
+                where = f"id IN ({_quote(chunk)})"
+                if table.count_rows(where):
+                    table.delete(where)
+        lance.write_dataset(data, self._path(own.name), mode="create" if table is None else "append",
+                            data_storage_version="2.2", allow_external_blob_outside_bases=True)
+        self._unindexed += len(points)
 
     def _embed_fields(self, points: list[DataPoint]) -> dict[str, tuple[list[str], list[np.ndarray]]]:
         """The index fields of ``points``, embedded in one pass: collection -> (ids, vectors)."""
         texts: dict[str, tuple[list[str], list[str]]] = {}
         for p in points:
             for field in p.metadata.get("index_fields") or []:
-                ids, values = texts.setdefault(f"{p.type}_{field}", ([], []))
+                collection = p.metadata.get("table") or f"{p.type}_{field}"
+                ids, values = texts.setdefault(collection, ([], []))
                 ids.append(p.id)
                 values.append(str(getattr(p, field) or ""))
         vectors = iter(embed_batch([t for _, values in texts.values() for t in values], self.embedder))
@@ -663,10 +800,31 @@ class KB:
         table = self._vectors(collection)
         if table is None or not table.count_rows():
             return {}
-        rows = table.query().limit(None).select(["id", "vector"]).to_arrow().combine_chunks()
-        vectors = rows.column("vector").combine_chunks()
-        matrix = vectors.flatten().to_numpy().reshape(len(rows), -1).astype(np.float32, copy=False)
-        return dict(zip(rows.column("id").to_pylist(), matrix))
+        return dict(zip(*self._read_vectors(table)))
+
+    @staticmethod
+    def _read_vectors(table) -> tuple[list[str], np.ndarray]:
+        """(ids, matrix) of the rows that have a vector."""
+        rows = table.query().limit(None).select(["id", "vector"]).to_arrow()
+        if rows.column("vector").null_count:
+            rows = rows.filter(rows.column("vector").is_valid())
+        vectors = rows.combine_chunks().column("vector").combine_chunks()
+        matrix = vectors.flatten().to_numpy().astype(np.float32, copy=False)
+        return rows.column("id").to_pylist(), matrix.reshape(len(rows), vectors.type.list_size)
+
+    def _unit_vectors(self, collection: str, table) -> tuple[list[str], np.ndarray] | None:
+        """(ids, vectors of length 1) of a collection, kept in memory until the table changes: a session asks many
+        questions of one store. None when it is too large for that."""
+        if table.count_rows() * self.embedder.dims * 4 > _VECTORS_IN_MEMORY:
+            self._in_memory.pop(collection, None)
+            return None
+        version = table.version
+        held = self._in_memory.get(collection)
+        if held is None or held[0] != version:
+            ids, matrix = self._read_vectors(table)
+            lengths = np.linalg.norm(matrix, axis=1, keepdims=True)
+            held = self._in_memory[collection] = (version, ids, matrix / np.where(lengths > 0, lengths, 1))
+        return held[1:]
 
     async def has_collection(self, collection: str) -> bool:
         return self._vectors(collection) is not None
@@ -687,7 +845,7 @@ class KB:
             return []
         out = []
         for chunk in _chunks([str(i) for i in ids]):
-            for r in self._rows(table, f"id IN ({_quote(chunk)})"):
+            for r in self._rows(table, f"id IN ({_quote(chunk)})", ["id", *(["vector"] if include_vector else [])]):
                 out.append(
                     Hit(
                         r["id"],
@@ -703,9 +861,11 @@ class KB:
         query_text: str | None = None,
         query_vector=None,
         limit: int | None = 15,
+        nodes: bool = False,
         **_ignored,
     ) -> list[Hit]:
-        """Nearest rows by cosine distance (``score``), closest first."""
+        """Nearest rows by cosine distance (``score``), closest first. With ``nodes``, for a type with its own
+        table, each hit's payload is its node (as ``get_nodes`` returns it), read in the same query."""
         table = self._vectors(collection)
         if table is None:
             return []
@@ -720,24 +880,42 @@ class KB:
         import time
         from . import trace_log
 
+        own = next((t for t in DataPoint.tables.values() if t.name == collection), None) if nodes else None
+        if nodes and own is None:
+            raise ValueError(f"{collection} is not the table of a node type")
         t0 = time.perf_counter() if trace_log.enabled(2) else 0.0
-        rows = (
-            table.search(np.asarray(query_vector, dtype=np.float32))
-            .distance_type("cosine")
-            .select(["id"])
-            .limit(limit)
-            .to_list()
-        )
+        query = np.asarray(query_vector, dtype=np.float32)
+        if held := self._unit_vectors(collection, table):
+            ids, matrix = held
+            # einsum and not "@": the threads "@" starts compete with the embedding model's, which slows both
+            distance = 1 - np.einsum("ij,j->i", matrix, query / (np.linalg.norm(query) or 1), optimize=False)
+            near = np.argpartition(distance, limit)[:limit] if limit < len(ids) else np.arange(len(ids))
+            near = near[np.lexsort((near, distance[near]))]
+            hits = [Hit(ids[i], float(distance[i])) for i in near]
+            if own:
+                found = {n["id"]: n for n in await self.get_nodes([h.id for h in hits], [own.type])}
+                for h in hits:
+                    h.payload = found.get(h.id)
+                hits = [h for h in hits if h.payload]  # one deleted meanwhile
+        else:
+            rows = (
+                table.search(query)
+                .distance_type("cosine")
+                .select(own.fields.names if own else ["id"])
+                .limit(limit)
+                .to_list()
+            )
+            hits = [Hit(r["id"], float(r.pop("_distance")), {**r, "type": own.type} if own else None) for r in rows]
         if trace_log.enabled(2):
             trace_log.emit(
                 "kb.search",
                 min_level=2,
                 collection=collection,
                 limit=limit,
-                hits=len(rows),
+                hits=len(hits),
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
-        return [Hit(r["id"], float(r["_distance"])) for r in rows]
+        return hits
 
     async def embed_text(
         self, texts: list[str], *, batch_size: int | None = None
@@ -747,7 +925,9 @@ class KB:
     # ---------------------------------------------------------------- whole store
 
     def counts(self) -> dict:
-        out = {"nodes": self._nodes.count_rows(), "edges": self._edges.count_rows()}
+        """Rows per table; "nodes" counts those of the types with their own table too."""
+        out = {"nodes": self._nodes.count_rows() + sum(table.count_rows() for _, table in self._typed()),
+               "edges": self._edges.count_rows()}
         for name in self._db.table_names(limit=None):
             if name not in (NODES, EDGES):
                 out[name] = self._db.open_table(name).count_rows()

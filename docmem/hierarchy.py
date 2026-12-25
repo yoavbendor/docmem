@@ -1,6 +1,6 @@
 """Multi-level hierarchical embeddings: atomic units (sentences / table rows / list items / vision
 blocks), passages, section centroids, and page centroids — all byte-range attributed, never storing
-source text in the database, and upgradable in place on any existing kb1 store.
+source text in the database, and upgradable in place on any existing store.
 
     docmem upgrade-hierarchy --db ./kb [--centroids-only] [--limit N]
 """
@@ -479,7 +479,7 @@ async def upgrade_hierarchy(
     batch_size: int = 1000,
     no_ontology: bool = False,
 ) -> dict:
-    """Upgrade an existing kb1 database in place with section/file centroids and DocUnit vectors."""
+    """Upgrade an existing database in place with section/file centroids and DocUnit vectors."""
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
     t0 = time.time()
@@ -639,7 +639,7 @@ async def hierarchical_retrieve(
 
     t_s = time.time()
     p_hits = await vector.search(store.PASSAGES, query_vector=qvec, limit=max(want * 4, 30))
-    u_hits = await vector.search(store.UNITS, query_vector=qvec, limit=max(want * 6, 48)) if has_units else []
+    u_hits = await vector.search(store.UNITS, query_vector=qvec, limit=max(want * 6, 48), nodes=True) if has_units else []
     s_hits = await vector.search(store.SECTION_CENTROIDS, query_vector=qvec, limit=max(want * 3, 24)) if has_sec_c else []
     f_hits = await vector.search(store.FILE_CENTROIDS, query_vector=qvec, limit=max(want * 2, 16)) if has_file_c else []
     t_search = time.time() - t_s
@@ -652,30 +652,17 @@ async def hierarchical_retrieve(
 
     # Resolve DocUnit hits -> their parent passages and best unit metadata.
     best_unit_by_passage: dict[str, dict] = {}
-    unit_nodes = {}
-    if u_hits:
-        uids = [str(r.id) for r in u_hits]
-        unit_nodes = {str(n["id"]): store.node_props(n) for n in await graph.get_nodes(uids)}
-        for r in u_hits:
-            uid = str(r.id)
-            un = unit_nodes.get(uid)
-            if not un:
-                continue
-            pid = str(un.get("passage_id", ""))
-            if not pid:
-                continue
-            sim = 1.0 - float(r.score)
-            prev = best_unit_by_passage.get(pid)
-            if prev is None or sim > prev["score"]:
-                best_unit_by_passage[pid] = {
-                    "id": uid,
-                    "kind": un.get("kind", "sentence"),
-                    "origin": un.get("origin", "source_extraction"),
-                    "offset": un["offset"],
-                    "length": un["length"],
-                    "sha256": un["sha256"],
-                    "score": round(sim, 4),
-                }
+    for r in u_hits:
+        un = r.payload
+        pid = un["passage_id"]
+        sim = 1.0 - float(r.score)
+        prev = best_unit_by_passage.get(pid)
+        if pid and (prev is None or sim > prev["score"]):
+            best_unit_by_passage[pid] = {
+                "id": str(r.id),
+                **{f: un[f] for f in ("kind", "origin", "offset", "length", "sha256")},
+                "score": round(sim, 4),
+            }
 
     cand_pids = sorted(set(p_sim) | set(best_unit_by_passage))
     if not cand_pids:
@@ -730,7 +717,7 @@ async def hierarchical_retrieve(
     scored.sort(key=lambda x: -x[0])
     top = scored[:want]
     top_ids = [pid for _, pid, _ in top]
-    nodes = {str(n["id"]): store.node_props(n) for n in await graph.get_nodes(top_ids)}
+    nodes = {n["id"]: n for n in await graph.get_nodes(top_ids, ["DocPassage"])}
 
     hits = []
     for combined, pid, hscores in top:
