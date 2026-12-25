@@ -737,7 +737,7 @@ def cohere_rerank(question: str, hits, k: int, api_base: str, api_key: str | Non
     import json
     from . import sources
     from .llm import api_token
-    import cognee_egress
+    from . import egress
 
     usable = [h for h in hits if h["status"] == "ok"]
     if not usable:
@@ -745,7 +745,7 @@ def cohere_rerank(question: str, hits, k: int, api_base: str, api_key: str | Non
     if not api_base:
         raise SystemExit("docmem: Cohere reranking needs --api-base or DOCMEM_API_BASE")
     url = api_base.rstrip('/') + '/rerank'
-    cognee_egress.check_url(url, role="llm", method="POST")
+    egress.check_url(url, role="llm", method="POST")
     payload = {
         "queries": [{"type": "TEXT", "textQuery": {"text": question}}],
         "sources": [{"type": "INLINE", "inlineDocumentSource": {

@@ -183,11 +183,11 @@ class Claude:
     def __init__(self, model: str, effort: str = "medium", client=None):
         if client is None:
             import anthropic
-            import cognee_egress
+            from . import egress
             from . import llm
 
             base = os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
-            cognee_egress.check_url(base.rstrip("/") + "/v1/messages", role="llm", method="POST")
+            egress.check_url(base.rstrip("/") + "/v1/messages", role="llm", method="POST")
             tls = llm.ca_context()
             client_kw: dict = {"max_retries": 5}
             if tls is not None:

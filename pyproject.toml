@@ -36,4 +36,4 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["docmem*", "cognee_egress*"]
+include = ["docmem*", "cognee_egress*"]  # the second: old names of docmem.egress

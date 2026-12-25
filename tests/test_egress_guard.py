@@ -1,4 +1,4 @@
-"""Tests for cognee_egress. An audit hook cannot be removed, so every case runs in a child process."""
+"""Tests for docmem.egress. An audit hook cannot be removed, so every case runs in a child process."""
 
 import json
 import os
@@ -30,9 +30,9 @@ POLICY = {
 
 PRELUDE = """
 import socket, subprocess, sys
-import cognee_egress
-from cognee_egress import EgressDenied, guard
-cognee_egress.install_from_env()
+from docmem import egress
+from docmem.egress import EgressDenied, guard
+egress.install_from_env()
 
 def denied(fn):
     try:
@@ -57,7 +57,7 @@ def run_child(tmp_path, body, policy=POLICY, env_extra=None):
     pol = tmp_path / "policy.json"
     pol.write_text(json.dumps(policy))
     env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
-    env.update(PYTHONPATH=str(REPO), COGNEE_EGRESS_POLICY=str(pol))
+    env.update(PYTHONPATH=str(REPO), DOCMEM_EGRESS_POLICY=str(pol))
     env.update(env_extra or {})
     code = PRELUDE + textwrap.dedent(body)
     return subprocess.run(  # noqa: PLW1510 - callers check returncode
@@ -141,7 +141,7 @@ def test_subprocess_rules(tmp_path):
             assert denied(lambda: subprocess.run([sys.executable, '-m', 'pip', '--version']))
             assert denied(lambda: subprocess.run([sys.executable, '-c', 'print(1)']))
             assert denied(lambda: __import__('os').system('true'))
-            subprocess.run([sys.executable, '-m', 'cognee_egress.policy'], check=True)
+            subprocess.run([sys.executable, '-m', 'docmem.egress.policy'], check=True)
             """,
         )
     )
@@ -149,14 +149,14 @@ def test_subprocess_rules(tmp_path):
 
 PROBE = """
 import socket
-import cognee_egress
+from docmem import egress
 
 def probe(q):
-    cognee_egress.install_from_env()  # what cognee / cognee_db_workers do on import
+    egress.install_from_env()  # what docmem does on import
     try:
         socket.getaddrinfo('example.com', 443)
         q.put('reached')
-    except cognee_egress.EgressDenied:
+    except egress.EgressDenied:
         q.put('denied')
 """
 
@@ -191,7 +191,7 @@ def test_download_only_and_proxy_tunnels(tmp_path):
             assert denied(lambda: g.on_http_send((Conn(), b'CONNECT evil.example:443 HTTP/1.1\\r\\n\\r\\n')))
             g.on_http_send((Conn(), b'CONNECT llm.corp.example:443 HTTP/1.1\\r\\n\\r\\n'))
             g.on_http_send((Conn(), b'some body bytes'))
-            assert denied(lambda: cognee_egress.check_url('https://files.mirror.corp.example/a', method='PUT'))
+            assert denied(lambda: egress.check_url('https://files.mirror.corp.example/a', method='PUT'))
             """,
         )
     )
@@ -202,11 +202,11 @@ def test_check_url_roles_and_hosts(tmp_path):
         run_child(
             tmp_path,
             """
-            cognee_egress.check_url('https://llm.corp.example/v1', role='llm')
-            cognee_egress.check_url('http://localhost:11434', role='llm')
-            assert denied(lambda: cognee_egress.check_url('https://api.openai.com/v1', role='llm'))
-            assert denied(lambda: cognee_egress.check_url('https://llm.corp.example/v1', role='decider'))
-            assert denied(lambda: cognee_egress.check_url('http://llm.corp.example/v1', role='llm'))
+            egress.check_url('https://llm.corp.example/v1', role='llm')
+            egress.check_url('http://localhost:11434', role='llm')
+            assert denied(lambda: egress.check_url('https://api.openai.com/v1', role='llm'))
+            assert denied(lambda: egress.check_url('https://llm.corp.example/v1', role='decider'))
+            assert denied(lambda: egress.check_url('http://llm.corp.example/v1', role='llm'))
             """,
         )
     )
@@ -242,10 +242,10 @@ def test_policy_cannot_be_switched(tmp_path):
             tmp_path,
             f"""
             import os
-            os.environ['COGNEE_EGRESS_POLICY'] = {str(other)!r}
+            os.environ['DOCMEM_EGRESS_POLICY'] = {str(other)!r}
             try:
-                cognee_egress.install_from_env(); raise SystemExit('switched')
-            except cognee_egress.PolicyError:
+                egress.install_from_env(); raise SystemExit('switched')
+            except egress.PolicyError:
                 pass
             """,
         )
@@ -265,7 +265,7 @@ def test_policy_cannot_be_switched(tmp_path):
 )
 def test_malformed_policies_are_rejected(tmp_path, bad):
     sys.path.insert(0, str(REPO))
-    from cognee_egress import PolicyError, load_policy
+    from docmem.egress import PolicyError, load_policy
 
     p = tmp_path / "p.json"
     p.write_text(json.dumps(bad))
@@ -305,7 +305,7 @@ def test_isolated_runner_has_no_direct_route_and_gateway_refuses_unlisted_hosts(
         c = http.client.HTTPConnection('127.0.0.1', 3128, timeout=10)
         c.request('GET', 'http://example.com/')
         assert c.getresponse().status == 405
-        assert os.environ['COGNEE_EGRESS_POLICY'] == os.environ['EXPECT_POLICY']
+        assert os.environ['DOCMEM_EGRESS_POLICY'] == os.environ['EXPECT_POLICY']
         """
     )
     env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
@@ -314,7 +314,7 @@ def test_isolated_runner_has_no_direct_route_and_gateway_refuses_unlisted_hosts(
         [
             sys.executable,
             "-m",
-            "cognee_egress.isolate",
+            "docmem.egress.isolate",
             "--policy",
             str(pol),
             "--",
@@ -341,7 +341,7 @@ def test_hardened_environment_is_forced_and_reapplied(tmp_path):
             assert os.environ['TELEMETRY_DISABLED'] == '1'
             assert os.environ['GIT_ALLOW_PROTOCOL'] == 'file'
             os.environ['GLINER_AUTO_INSTALL'] = 'true'   # e.g. from a .env file
-            cognee_egress.install_from_env()
+            egress.install_from_env()
             assert os.environ['GLINER_AUTO_INSTALL'] == 'false'
             """,
             env_extra={"TELEMETRY_DISABLED": "", "GLINER_AUTO_INSTALL": "true"},
@@ -389,3 +389,94 @@ def test_without_git_hosts_git_is_local_only(tmp_path):
             """,
         )
     )
+
+
+# ---------------------------------------------------------------- the old names, cognee_egress and COGNEE_EGRESS_*
+
+
+def child(*args, **env_extra):
+    env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and "_EGRESS_" not in k}
+    env.update({"PYTHONPATH": str(REPO)} | env_extra)
+    return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True, timeout=60, check=False)
+
+
+@pytest.fixture
+def policy(tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(POLICY))
+    return str(path)
+
+
+DENIES = """
+import socket, sys
+try:
+    socket.getaddrinfo('example.com', 443)
+except PermissionError as e:
+    sys.exit(0 if 'egress policy' in str(e) else 2)
+except OSError:
+    pass
+sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("module", ["docmem", "docmem.egress", "cognee_egress", "cognee_egress.guard"])
+@pytest.mark.parametrize("variable", ["DOCMEM_EGRESS_POLICY", "COGNEE_EGRESS_POLICY"])
+def test_either_variable_guards_whatever_is_imported(policy, module, variable):
+    assert_ok(child("-c", f"import {module}" + DENIES, **{variable: policy}))
+
+
+def test_without_a_variable_there_is_no_guard():
+    assert_ok(child("-c", "from docmem import egress; assert egress.active_policy() is None"))
+
+
+def test_two_policies_are_refused(policy, tmp_path):
+    proc = child("-c", "import docmem", DOCMEM_EGRESS_POLICY=policy, COGNEE_EGRESS_POLICY=str(tmp_path / "other.json"))
+    assert proc.returncode != 0 and "disagree" in proc.stderr
+    assert_ok(child("-c", "import docmem" + DENIES, DOCMEM_EGRESS_POLICY=policy, COGNEE_EGRESS_POLICY=policy))
+
+
+def test_the_old_phase_variable_counts(policy):
+    code = "from docmem import egress; assert egress.guard._guard.phase_name == 'install'"
+    assert_ok(child("-c", code, DOCMEM_EGRESS_POLICY=policy, COGNEE_EGRESS_PHASE="install"))
+
+
+def test_the_old_modules_are_the_new_ones(policy):
+    assert_ok(child("-c", """
+import cognee_egress, cognee_egress.guard, cognee_egress.policy, cognee_egress.isolate, cognee_egress.gateway
+from cognee_egress import guard
+from docmem import egress
+import docmem.egress.isolate, docmem.egress.gateway
+assert guard is cognee_egress.guard is egress.guard and guard._guard is not None
+assert cognee_egress.policy is egress.policy and cognee_egress.isolate is egress.isolate
+assert cognee_egress.gateway is egress.gateway
+assert all(getattr(cognee_egress, n) is getattr(egress, n) for n in egress.__all__)
+""", COGNEE_EGRESS_POLICY=policy))
+
+
+@pytest.mark.parametrize("package", ["docmem.egress", "cognee_egress"])
+def test_the_runner_and_its_gateway_start_without_the_guard(policy, package):
+    for module in ("isolate", "gateway"):  # with the guard, isolate could not start unshare
+        proc = child("-m", f"{package}.{module}", "--help", DOCMEM_EGRESS_POLICY=policy)
+        assert proc.returncode == 0 and "--phase" in proc.stdout and "Warning" not in proc.stderr, proc.stderr
+
+
+def test_no_other_command_starts_without_the_guard(policy, tmp_path):
+    """Naming the runner somewhere on the command line is not running it."""
+    (tmp_path / "probe.py").write_text("import docmem" + DENIES)
+    path = f"{REPO}{os.pathsep}{tmp_path}"
+    for args in (("-m", "probe", "-m", "docmem.egress.isolate"), (str(tmp_path / "probe.py"), "-m", "docmem.egress.isolate"),
+                 ("-c", "import docmem" + DENIES, "-m", "docmem.egress.isolate"),
+                 ("-c", "import sys; sys.argv = ['-m']; import docmem" + DENIES, "x")):
+        assert_ok(child(*args, DOCMEM_EGRESS_POLICY=policy, PYTHONPATH=path))
+
+
+@pytest.mark.skipif(not _userns_available(), reason="needs unprivileged user namespaces (unshare -rn)")
+@pytest.mark.parametrize("package", ["docmem.egress", "cognee_egress"])
+@pytest.mark.parametrize("variable", ["DOCMEM_EGRESS_POLICY", "COGNEE_EGRESS_POLICY"])
+def test_the_runner_with_the_policy_from_the_environment(policy, package, variable):
+    both = ("import os; e = os.environ; from docmem import egress; assert egress.active_policy();"
+            "assert e['DOCMEM_EGRESS_POLICY'] == e['COGNEE_EGRESS_POLICY'] == e['EXPECT']")
+    assert_ok(child("-m", f"{package}.isolate", "--", sys.executable, "-c", both, EXPECT=policy, **{variable: policy}))
+    none = "import os; assert not [k for k in os.environ if '_EGRESS_' in k]"
+    assert_ok(child("-m", f"{package}.isolate", "--phase", "install", "--without-guard", "--", sys.executable, "-c", none,
+                    **{variable: policy}))

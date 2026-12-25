@@ -23,7 +23,7 @@ cd docmem
 bash tools/work/setup.sh
 ```
 
-This creates `.venv` with nanolance (built from `yoavbendor/nanolance@main`), cognee-egress and
+This creates `.venv` with nanolance (built from `yoavbendor/nanolance@main`) and
 docmem, fetches the embedding model, then checks that they import. cognee and Ladybug are not installed (since
 docmem 0.2; the packages are listed in `pyproject.toml`, about 45 with their dependencies).
 Variables, all optional: `DOCMEM_VENV` (venv path), `DOCMEM_PYTHON` (default 3.12), `DOCMEM_EMBED_MODEL`
@@ -47,11 +47,11 @@ decider, and your GitLab with role `git` in both `install` and `runtime`, so git
 during setup and at runtime), and export it before setup and before every run:
 
 ```sh
-export COGNEE_EGRESS_POLICY=$HOME/cognee-egress.json
+export DOCMEM_EGRESS_POLICY=$HOME/docmem-egress.json
 NANOLANCE_INSTALL=index bash tools/work/setup.sh       # nanolance from your Artifactory
 # or a wheel your Artifactory does not have yet:  NANOLANCE_INSTALL=/path/to/nanolance-*.whl bash ...
 # or build it:  NANOLANCE_GIT_URL=https://<your-gitlab>/<group>/nanolance bash ...
-.venv/bin/python -m cognee_egress.isolate -- bash tools/work/run_eval.sh
+.venv/bin/python -m docmem.egress.isolate -- bash tools/work/run_eval.sh
 ```
 
 When nanolance is built from source (`NANOLANCE_INSTALL=git`), its C++ build clones five dependencies. Point them at your mirrors too, either all under one
