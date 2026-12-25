@@ -147,6 +147,7 @@ One JSON object per line; per document:
 {"type":"doc","uri":"file:///…/a.md","sha256":"…","size":696658,"mtime":…,"title":"Afghanistan"}
 {"type":"section","uri":"…","path":["Afghanistan","Economy"],"level":2,"offset":81234,"length":5120,"line":290}
 {"type":"passage","uri":"…","path":[…],"offset":81260,"length":912,"line":292,"end_line":294,"sha256":"…","text":"…"}
+{"type":"image","uri":"…","path":[…],"line":301,"source":"file:///…/a.png","file":"a.png","caption":"…","hash":"sha256:…"}
 {"type":"end","uri":"…","sections":384,"passages":849}
 ```
 
@@ -154,6 +155,8 @@ then `{"type":"scan_end","roots":[…],"uris":[…]}`.
 - **Byte ranges:** offsets and lengths count bytes from the start of the document's text. That is the file itself for
   markdown, code and text. A PDF, Word, Visio, Excel or HTML file or a wiki page is read whole and converted first, and
   they count in the text that comes out; the document's `extractor` names the conversion.
+- **Images:** a scanner that looks for them puts their number in the doc record (`"images":3`); without it the indexer
+  leaves the document's stored images alone.
 - **Text:** a passage carries its `text` for the indexer to embed; the indexer does not keep it.
 - **Other scanners:** any program that writes this stream can feed the indexer: a web-docs crawler, a PDF scanner. For
   them `uri` may be `https://…`. The `file://` reader in `ask` is the only part that would need a sibling.
@@ -168,7 +171,9 @@ Per file:
 - a `DocFile` node: URI, SHA-256, size, title;
 - a `DocSection` node per heading: path, byte range, line;
 - a row of the `passages` table per passage: byte range, lines, SHA-256, its section's range, its vector, and a link to
-  its source.
+  its source;
+- a row of the `images` table per picture it shows: caption, heading path, address, hash, size, its vector, and a link to
+  the picture file ([Images](#images-docmem-images)).
 
 The link is a Lance `blob.v2` external reference (address, position, size), so any Lance reader can follow it: to
 exactly the passage in a text file, and to the whole source where the text is converted first. Pages behind a login or
@@ -291,6 +296,8 @@ added, maintenance categories are dropped and cycles are broken (the closing edg
 `docmem ontology load --skos FILE.ttl --scheme NAME`. `FILE.doc_categories.json` (next to the Turtle file) maps each
 indexed title to its kept categories, for evaluation. Nothing calls an LLM; category texts are not written to disk.
 
+`--images` also reports each article's pictures (next section).
+
 ### Value templates (`--extractor wikiplain/2`)
 
 `wikiplain/1` drops every template, so values written as templates vanish ("throttle between  and  of the  thrust").
@@ -304,6 +311,25 @@ indexes are unchanged; a document's `extractor` says which one made its passages
 ("Mission: Apollo 8; LV: SA-503; CSM: CSM-103; ..."), a caption a line of its own, a nested table part of its
 cell. Row and column spans are not followed. Without it, a wiki table's facts (a mission list, a spec sheet) are
 in no passage at all.
+
+## Images (`docmem images`)
+
+```sh
+docmem scan docs/ | docmem index --db ~/kb                                  # Markdown files: their images too
+docmem scan-wiki --titles FILE --cache DIR --images | docmem index --db ~/kb  # Wikipedia: with --images
+docmem images --db ~/kb "how the lander is steered"                         # caption, place, address, author, licence
+docmem images --db ~/kb "how the lander is steered" --save out/             # and the files, each checked by its hash
+```
+
+A picture is found by what the document says about it: its heading path and its caption (else its alt text, else its
+file name). Nothing looks into the picture. The index keeps a row per place that shows one, with a link to the file, and
+never the file. Images appear only in `docmem images`; `find`, `ask` and the other searches rank passages as before.
+
+An index that already holds the documents gets their images from the next scan, without embedding the text again. A
+changed picture is noticed by the next scan of a local file, and by `--save`, which says `changed` and saves nothing. An
+image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images inside PDF, Word and
+Visio files, HTML, Confluence and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
+for 14 of 20 questions ([docs/WIKI_BLOBS.md](docs/WIKI_BLOBS.md)).
 
 ## Confluence pages (`scan-confluence`)
 
@@ -550,8 +576,8 @@ docmem decide-check                     # one request: prints the parsed answer 
 Since 0.2 docmem writes its own store, `docmem/kb.py`, instead of going through cognee and its Ladybug graph. It keeps
 the part of cognee's model docmem used, and nothing else:
 
-- **Tables**, Lance format, written by nanolance under `<db>/store/`: `passages` (and `units`, with `--hierarchy`), a row
-  each with typed columns, the vector and the blob link `content`; `graph_nodes` for every other node (id, type, name,
+- **Tables**, Lance format, written by nanolance under `<db>/store/`: `passages`, `images` (and `units`, with `--hierarchy`), a
+  row each with typed columns, the vector and the blob link `content`; `graph_nodes` for every other node (id, type, name,
   properties as JSON); `graph_edges` (source, relationship, target, properties); and one vector table per other index
   field, `<Type>_<field>`, of ids and vectors only. The system map is in the `map_*` tables
   ([docs/MAP.md](docs/MAP.md#where-it-is-stored)). The keyword index is under `<db>/system/databases/`.

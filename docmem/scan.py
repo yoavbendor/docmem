@@ -6,8 +6,11 @@ The stream (protocol 1), per document:
   {"type": "passage", "uri", "path": [...], "offset", "length", "line", "end_line", "sha256", "text"}
   {"type": "link", "uri", "offset", "length", "anchor", "target", "kind", "fragment"}              (one per link,
                                                                                     after the passages)
+  {"type": "image", "uri", "path": [...], "line", "source", "file", "caption", "alt", "hash", "size", "mime", ...}
+                                                    (one per picture shown, after the links; docmem.images)
   {"type": "end", "uri", "sections", "passages", "links"}
-and once at the end: {"type": "scan_end", "roots": [...], "uris": [...]}.
+The doc has "images", their number, when the scanner looked for them; without it the index leaves those it has.
+Once at the end: {"type": "scan_end", "roots": [...], "uris": [...]}.
 
 Offsets and lengths are in bytes of the file as it was scanned; "sha256" of a passage hashes exactly
 those bytes, so a reader can tell when the file has changed under the index. "text" is the passage's
@@ -34,6 +37,7 @@ import sys
 from pathlib import Path
 
 from . import PROTOCOL
+from .images import markdown_images
 from .links import closes_fence, markdown_links
 
 # a closing run of # needs a space before it ("# Learn C#" is about C#)
@@ -251,7 +255,7 @@ def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), tex
 
 
 def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, max_words: int,
-               links=None, id_patterns=(), markdown: bool = True, context=None):
+               links=None, id_patterns=(), markdown: bool = True, context=None, images=None):
     """Cut markdown ``data`` into the doc's records. ``doc`` holds the doc record's fields (uri, sha256,
     size, mtime, and for a derived text "format", "extractor", ...); title None means the first "# "
     heading, else fallback_title. Offsets are into ``data``. ``markdown=False`` cuts code or text: no headings,
@@ -259,8 +263,10 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
 
     ``links`` are the document's links (docmem.links), given by a derived text's extractor. Without them a
     markdown document (no "extractor") has its links read from ``data`` with ``id_patterns``; a derived text
-    without them has none."""
+    without them has none. ``images`` likewise: records with their "path", or an "offset" into ``data``."""
     uri = doc["uri"]
+    if images is None and markdown and "extractor" not in doc and uri.startswith("file://"):
+        images = markdown_images(data, uri)
     if links is None:
         links = [] if "extractor" in doc else markdown_links(data, uri, id_patterns)
     links = sorted(links, key=lambda r: r["offset"])
@@ -273,7 +279,7 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     title = doc.get("title") or next((t for kind, lvl, t, *_ in events if kind == "heading" and lvl == 1),
                                      fm_title or fallback_title)
     split = split_long if markdown else split_lines
-    yield {"type": "doc", **doc, "title": title}
+    yield {"type": "doc", **doc, "title": title, **({} if images is None else {"images": len(images)})}
 
     # sections: (path, level, start, line) in order; a section spans to the next heading of the same or
     # a higher level. The text before the first heading is the section with path [title].
@@ -327,6 +333,15 @@ def scan_bytes(data: bytes, doc: dict, fallback_title: str, target_words: int, m
     for r in links:
         yield {"type": "link", "uri": uri, "offset": r["offset"], "length": r["length"], "anchor": r["anchor"],
                "target": r["target"], "kind": r["kind"], "fragment": r["fragment"]}
+    at, line = 0, 1
+    for r in sorted(images or (), key=lambda r: r.get("offset", 0)):
+        r = dict(r)
+        if (offset := r.pop("offset", None)) is not None:
+            line += data.count(b"\n", at, offset)
+            at = offset
+            inside = [p for p, _, s, _ in sections if s <= offset]
+            r = {"path": inside[-1] if inside else [title], "line": line, **r}
+        yield {"type": "image", "uri": uri, **r}
     yield {"type": "end", "uri": uri, "sections": len(sections), "passages": n_passages, "links": len(links)}
 
 

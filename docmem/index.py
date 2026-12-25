@@ -20,7 +20,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import PROTOCOL, store
+from . import PROTOCOL, images, store
 from .keywords import KeywordIndex
 from .store import log
 
@@ -325,12 +325,12 @@ async def write(plan_embed, plan_graph, delete_ids, st: Stats, edges=None, *, de
 async def prune(graph, roots: list[str], seen: set[str], st: Stats, kw: KeywordIndex | None = None):
     files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}], include_edges=False)
     # (a run cut off within a new document leaves passages without a file)
-    indexed = {props["name"] for _, props in files} | graph.names("DocPassage")
+    indexed = {props["name"] for _, props in files} | graph.names("DocPassage") | graph.names("DocImage")
     gone = sorted(uri for uri in indexed - seen
                   if any(uri == r or uri.startswith(r.rstrip("/") + "/") for r in roots))
     if not gone:
         return
-    nodes = await store.nodes_of(graph, DOC_TYPES, gone)
+    nodes = await store.nodes_of(graph, (*DOC_TYPES, "DocImage"), gone)
     passage_ids = [n["id"] for n in nodes if n["type"] == "DocPassage"]
     entities, _ = await graph.get_filtered_graph_data([{"type": ["DocEntity"]}])  # named by entity, not by URI
     removed = set(gone)
@@ -374,7 +374,10 @@ async def run(lines, a):
     learned_terms = catalog.active_terms(a.db, graph)
     stored = await stored_files(graph)
     pend = Pending()
-    doc, sections, passages, links = None, [], [], []
+    doc, sections, passages, links, pictures = None, [], [], [], []
+    stored_images = defaultdict(dict)  # document -> {id: DocImage}
+    for x in graph._nodes_where(types=["DocImage"]):
+        stored_images[x["name"]][x["id"]] = x
     scan_end = None
     window = []
     enricher = None
@@ -475,19 +478,30 @@ async def run(lines, a):
             if r.get("protocol") != PROTOCOL:
                 raise SystemExit(f"docmem index: stream protocol {r.get('protocol')}, expected {PROTOCOL}")
         elif t == "doc":
-            doc, sections, passages, links = r, [], [], []
+            doc, sections, passages, links, pictures = r, [], [], [], []
         elif t == "section":
             sections.append(r)
         elif t == "passage":
             passages.append(r)
         elif t == "link":
             links.append(r)
+        elif t == "image":
+            pictures.append(r)
         elif t == "end":
             if doc is None or r["uri"] != doc["uri"]:
                 raise SystemExit(f"docmem index: line {n}: 'end' without its 'doc'")
             if doc["uri"] in pend.uris or any(doc["uri"] == plan["file"].name for plan in window):
                 await drain_window()  # the same document twice in one stream: plan it against its first version
                 await flush()
+            if "images" in doc:
+                embed, keep, gone = images.plan(doc, pictures, stored_images.pop(doc["uri"], {}), a.force)
+                pend.embed += embed
+                pend.graph += keep
+                pend.delete += gone
+                st["images_embedded"] += len(embed)
+                st["images_deleted"] += len(gone)
+                for x in embed + keep:  # the same document may come again
+                    stored_images[doc["uri"]][x.id] = x.model_dump()
             plan = await plan_doc(graph, doc, sections, passages, a.force, st,
                                   (getattr(a, "gaps", None) or {}).get(doc["uri"]), links, stored)
             doc = None

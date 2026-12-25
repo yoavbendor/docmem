@@ -10,6 +10,7 @@ USAGE = """usage: docmem <command> ...
   crawl        process the shared crawl frontier
   scan-mediawiki   pages of any MediaWiki by title, category or links, linked to their revisions (JSON lines)
   media  resolve a published Visio file page to its original and PNG preview
+  images    find the pictures of the indexed documents by what is said about them, and save them
   topology  expose Visio shapes, connections and geometry
   identifiers  find passages linked to an exact engineering identifier
   documents  enumerate indexed Visio or DOCX files, or read verified passages of one document
@@ -82,7 +83,7 @@ _COMMAND_HINTS = {
 
 _ALL_COMMANDS = (
     "find", "read", "outline", "trace", "note", "map", "gather", "librarian", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
-    "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "topology",
+    "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "images", "topology",
     "linked-documents", "stats",
     "compact", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
     "scan-sysml", "crawl", "crawl-heads", "refresh", "refresh-topic", "rebuild", "improve",
@@ -128,6 +129,8 @@ def main():
         from .surf import trace_main as m
     elif cmd == "note":
         from .surf import note_main as m
+    elif cmd == "images":
+        from .images import main as m
     elif cmd == "map":
         from .sysmap import main as m
     elif cmd == "librarian":

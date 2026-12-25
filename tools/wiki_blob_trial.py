@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Wikipedia through Lance blob links: the passages of a docmem index, and a trial of images (docmem.wikiblob).
+"""Wikipedia through Lance blob links: the passages and images of a docmem index, read back and searched.
 
-    python tools/wiki_blob_trial.py --work DIR fetch      # the listed articles, at one pinned revision each
+    python tools/wiki_blob_trial.py --work DIR fetch      # the listed articles, at one pinned revision each, and
+                                                          # where their images are (slow: see below)
     docmem index --db DIR/kb --no-enrich DIR/scan.jsonl
     python tools/wiki_blob_trial.py --work DIR text       # read every passage back from Wikipedia
-    python tools/wiki_blob_trial.py --work DIR details    # image addresses, hashes, licences (slow: see below)
-    python tools/wiki_blob_trial.py --work DIR images     # image links: search and read back
+    python tools/wiki_blob_trial.py --work DIR images     # search the images, and read some back
 
 Requests go one at a time, and wait as long as Wikipedia asks. Its API may ask for about a minute per 50 images from a
-shared address; ``details`` keeps what it has, so it can be stopped and run again.
+shared address; ``fetch`` keeps what it has, so it can be stopped and run again.
 """
 
 import argparse
+import asyncio
 from collections import Counter
-import hashlib
 import json
 from pathlib import Path
-import shutil
 import sys
 import time
 import urllib.error
@@ -26,7 +25,7 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from docmem import scan_wiki, sources, store, wikiblob  # noqa: E402
+from docmem import images, scan_wiki, sources, store  # noqa: E402
 
 API = "https://en.wikipedia.org/w/api.php"
 EXTRACTOR = "wikiplain/3"
@@ -53,10 +52,6 @@ def pages(work: Path) -> list[dict]:
             for p in found if "revisions" in p]
 
 
-def raw_of(work: Path, page: dict) -> bytes:
-    return (work / "raw" / f"{page['revid']}.wiki").read_bytes()
-
-
 def size_mb(path: Path) -> float:
     return round(sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 1e6, 2)
 
@@ -71,16 +66,21 @@ def fetch(work: Path, titles: Path) -> None:
         query = {"action": "query", "titles": "|".join(names), "redirects": 1, "prop": "revisions", "rvprop": "ids",
                  "format": "json", "formatversion": 2}
         (work / "pages.json").write_bytes(patient(f"{API}?{urlencode(query)}"))
+    raw = {}
+    for page in pages(work):
+        path = work / "raw" / f"{page['revid']}.wiki"
+        if not path.exists():
+            path.write_bytes(patient(sources.wikipedia_raw_url(f"https://en.wikipedia.org/w/index.php?oldid={page['revid']}")))
+            time.sleep(1)
+        raw[page["revid"]] = path.read_bytes()
+    wiki = images.WikiImages(work / "images.json", patient)
+    wiki.ask(x["file"] for page in pages(work) for x in images.wiki_images(raw[page["revid"]], page["title"]))
     uris = []
     with (work / "scan.jsonl").open("w", encoding="utf-8") as out:
         out.write(json.dumps({"type": "scan_start", "protocol": 1}) + "\n")
         for page in pages(work):
-            path = work / "raw" / f"{page['revid']}.wiki"
-            if not path.exists():
-                path.write_bytes(patient(sources.wikipedia_raw_url(f"https://en.wikipedia.org/w/index.php?oldid={page['revid']}")))
-                time.sleep(1)
-            uris.append(scan_wiki.emit(out, {**page, "text": raw_of(work, page).decode("utf-8"), "mtime": 0}, 180, 320,
-                                       extractor=EXTRACTOR))
+            uris.append(scan_wiki.emit(out, {**page, "text": raw[page["revid"]].decode("utf-8"), "mtime": 0}, 180, 320,
+                                       extractor=EXTRACTOR, images=wiki))
         out.write(json.dumps({"type": "scan_end", "roots": [], "uris": uris}) + "\n")
     print(f"{len(uris)} articles in {work / 'scan.jsonl'}")
 
@@ -95,83 +95,46 @@ def text(work: Path) -> None:
           f"{len(downloads)} pages not through the link but by docmem's own download")
 
 
-def details(work: Path) -> None:
-    out = work / "details.json"
-    known = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
-    files = [x["file"] for p in pages(work) for x in wikiblob.images(raw_of(work, p), p["title"])]
-    files = [f for f in dict.fromkeys(files) if f not in known]
-    for start in range(0, len(files), 50):
-        known.update(wikiblob.image_details(files[start:start + 50], patient))
-        out.write_text(json.dumps(known, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"{len(known)} images", flush=True)
-        time.sleep(10)
-
-
-def images(work: Path) -> None:
-    kb, known, rows = store.kb_(), json.loads((work / "details.json").read_text(encoding="utf-8")), {}
-    uses = [{**x, "revid": p["revid"]} for p in pages(work) for x in wikiblob.images(raw_of(work, p), p["title"])]
-    for x in uses:
-        if x["file"] in known:
-            key = hashlib.sha256(f"{x['revid']}|{x['path']}|{x['file']}".encode()).hexdigest()[:32]
-            about = dict(known[x["file"]])
-            rows.setdefault(key, {"id": key, "page": f"https://en.wikipedia.org/w/index.php?oldid={x['revid']}",
-                                  "path": x["path"], "file": x["file"], "caption": x["caption"], "alt": x["alt"],
-                                  "bytes": about.pop("size"), **about})
-    rows = list(rows.values())
-    words = [f"{r['path']}\n\n{r['caption'] or r['alt'] or r['file'].rsplit('.', 1)[0]}" for r in rows]
-    for r, v in zip(rows, kb.embedder.embed(words)):
-        r["vector"] = v
-    path = work / "wiki_images.lance"
-    shutil.rmtree(path, ignore_errors=True)  # overwriting would keep the last version's files
-    table = wikiblob.write(str(path), rows)
-    print(f"{len(rows)} image uses of {len(uses)} in the pages, {len({r['file'] for r in rows})} files, "
-          f"{sum(not r['caption'] for r in rows)} without a caption, {sum(not r['licence'] for r in rows)} without a "
-          f"licence; the table is {size_mb(path)} MB, what it links to "
-          f"{sum({r['file']: r['bytes'] for r in rows}.values()) / 1e6:.0f} MB")
-
-    places = []
-    for q in _questions("apollo_image_questions.jsonl"):
-        found = _nearest(kb, table, q["question"], 40, ["file", "content"])
-        files = list(dict.fromkeys(r["file"] for r in found))[:5]
+def pictures(work: Path) -> None:
+    kb = store.kb_()
+    rows = kb._nodes_where(types=["DocImage"])
+    print(f"{len(rows)} uses of {len({r['source'] for r in rows})} images, {sum(not r['caption'] for r in rows)} without a "
+          f"caption, {sum(not r['licence'] for r in rows)} without a licence; the table is "
+          f"{size_mb(Path(kb._path(store.IMAGES)))} MB, what it links to "
+          f"{sum({r['source']: r['size'] for r in rows}.values()) / 1e6:.0f} MB")
+    places, seconds = [], []
+    lines = (ROOT / "examples" / "apollo_image_questions.jsonl").read_text(encoding="utf-8").splitlines()
+    for q in map(json.loads, lines):
+        start = time.time()
+        files = [x["file"] for x in asyncio.run(images.find(kb, q["question"]))]
+        seconds.append(time.time() - start)
         place = next((i for i, f in enumerate(files, 1) if f in q["files"]), 0)
         places.append(place)
         print(f"  {q['id']} {place or '-'} {q['question']}" + ("" if place else f"  [got: {files[0]}; {files[1]}]"))
-    print(f"right image first: {places.count(1)}, in the first 5: {sum(p > 0 for p in places)}, of {len(places)}")
-
-    some = [r for r in wikiblob.rows_of(table) if r["bytes"] < 500_000]
-    some = list({r["mime"] + str(i % 3): r for i, r in enumerate(some)}.values())
-    for r in some:
+    print(f"right image first: {places.count(1)}, in the first 5: {sum(p > 0 for p in places)}, of {len(places)}; "
+          f"{sorted(seconds)[len(seconds) // 2] * 1000:.0f} ms a search")
+    some = {r["mime"] + str(i % 3): r for i, r in enumerate(rows) if r["size"] < 500_000}
+    for r in some.values():
         try:
-            data = wikiblob.read(table, [r["_rowid"]])[0]
-        except ValueError as e:  # the image server refuses busy addresses for minutes
+            data, status = images.read(kb, r)
+        except OSError as e:  # the image server refuses busy addresses for minutes
             print(f"  stopped: {e}")
             break
-        print(f"  read {r['file'][:60]}: {wikiblob.image_status(data, r)}, {len(data or b'')} bytes, {r['licence']}")
+        print(f"  read {r['file'][:60]}: {status}, {len(data)} bytes, {r['licence']}")
         time.sleep(2)
-
-
-def _questions(name: str) -> list[dict]:
-    return [json.loads(line) for line in (ROOT / "examples" / name).read_text(encoding="utf-8").splitlines()]
-
-
-def _nearest(kb, table, question: str, k: int, columns: list[str]) -> list[dict]:
-    query = {"column": "vector", "q": kb.embedder.embed([question])[0], "k": k, "metric": "cosine"}
-    return wikiblob.rows_of(table, columns=columns, nearest=query)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--titles", type=Path, default=ROOT / "examples" / "apollo_titles.txt")
-    ap.add_argument("step", choices=["fetch", "text", "details", "images"])
+    ap.add_argument("step", choices=["fetch", "text", "images"])
     a = ap.parse_args()
     if a.step == "fetch":
         fetch(a.work, a.titles)
-    elif a.step == "details":
-        details(a.work)
     else:
         store.configure(a.work / "kb")
-        {"text": text, "images": images}[a.step](a.work)
+        {"text": text, "images": pictures}[a.step](a.work)
 
 
 if __name__ == "__main__":

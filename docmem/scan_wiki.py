@@ -259,7 +259,7 @@ def sample(index: Index, n: int, seed: int, size: int):
 
 
 def emit(out, rec: dict, target_words: int, max_words: int, field: str | None = None,
-         extractor: str = DEFAULT_EXTRACTOR) -> str:
+         extractor: str = DEFAULT_EXTRACTOR, images=None) -> str:
     text = rec["text"]
     data = text.encode("utf-8")
     revid, title = rec["revid"], rec["title"]
@@ -278,7 +278,13 @@ def emit(out, rec: dict, target_words: int, max_words: int, field: str | None = 
     if field is not None:
         doc["field"] = field
     md, links = RENDERERS[extractor](title, text)
-    for r in scan_bytes(md.encode("utf-8"), doc, title, target_words, max_words, links=links):
+    pictures = None
+    if images is not None:
+        try:
+            pictures = images.records(data, title)
+        except OSError as e:
+            log(f"no images of {title!r}: Wikipedia did not say where they are ({e}); scan it again later")
+    for r in scan_bytes(md.encode("utf-8"), doc, title, target_words, max_words, links=links, images=pictures):
         out.write(json.dumps(r, ensure_ascii=False) + "\n")
     return doc["uri"]
 
@@ -512,7 +518,7 @@ def candidate_articles(source: DumpSource, targets: dict[str, set[str]],
 
 
 def titles_selection(source: DumpSource, titles: list[tuple[str, str]], out, target_words: int,
-                     max_words: int, extractor: str = DEFAULT_EXTRACTOR) -> list[str]:
+                     max_words: int, extractor: str = DEFAULT_EXTRACTOR, images=None) -> list[str]:
     """Write the listed articles to out, in the order of titles; returns the revision URIs written."""
     located = source.locate({t for t, _ in titles})
     for t, _ in titles:
@@ -528,12 +534,12 @@ def titles_selection(source: DumpSource, titles: list[tuple[str, str]], out, tar
         if art is None:
             log(f"not an article (a redirect, another namespace or empty): {title!r}")
             continue
-        uris.append(emit(out, art, target_words, max_words, field=field or None, extractor=extractor))
+        uris.append(emit(out, art, target_words, max_words, field=field or None, extractor=extractor, images=images))
     return uris
 
 
 def seeded_selection(source: DumpSource, seeds, n: int, rng: random.Random, out, target_words: int,
-                     max_words: int, extractor: str = DEFAULT_EXTRACTOR) -> list[str]:
+                     max_words: int, extractor: str = DEFAULT_EXTRACTOR, images=None) -> list[str]:
     """Write the stratified sample of the seeds' articles to out; returns the revision URIs written."""
     fields = list(dict.fromkeys(f for _, f in seeds))
     targets = seed_targets(source, seeds)
@@ -555,7 +561,7 @@ def seeded_selection(source: DumpSource, seeds, n: int, rng: random.Random, out,
         art = article_of(rec)
         if art is None:
             raise RuntimeError(f"article {pid} was a candidate but is not an article on the second read")
-        uris.append(emit(out, art, target_words, max_words, field=field_of[pid], extractor=extractor))
+        uris.append(emit(out, art, target_words, max_words, field=field_of[pid], extractor=extractor, images=images))
 
     source.read(wanted, write)
     return uris
@@ -587,7 +593,15 @@ def main(argv=None):
         "--target-words", type=int, default=180, help="merge blocks up to this many words"
     )
     ap.add_argument("--max-words", type=int, default=320, help="split blocks longer than this")
+    ap.add_argument("--images", action="store_true",
+                    help="also report the images of each article, for `docmem images`; asks Wikipedia where the files are, "
+                         "one request per article with images it does not know yet (kept in --cache)")
     a = ap.parse_args(argv)
+    images = None
+    if a.images:
+        from .images import WikiImages
+
+        images = WikiImages(a.cache / "images.json")
 
     t0 = time.time()
     path = ensure_index(a.cache)
@@ -602,17 +616,17 @@ def main(argv=None):
     if a.titles is not None:
         stats = {"streams": 0, "bytes": 0, "draws": 0}
         source = DumpSource(index, path, size, stats)
-        uris = titles_selection(source, read_seeds(a.titles), out, a.target_words, a.max_words, a.extractor)
+        uris = titles_selection(source, read_seeds(a.titles), out, a.target_words, a.max_words, a.extractor, images)
     elif a.seed_pages is not None:
         stats = {"streams": 0, "bytes": 0, "draws": 0}
         source = DumpSource(index, path, size, stats)
         seeds = read_seeds(a.seed_pages)
         uris = seeded_selection(source, seeds, a.sample, random.Random(a.seed), out, a.target_words,
-                                a.max_words, a.extractor)
+                                a.max_words, a.extractor, images)
     else:
         uris, stats = [], {"streams": 0, "bytes": 0, "draws": 0}
         for i, (rec, stats) in enumerate(sample(index, a.sample, a.seed, size), 1):
-            uris.append(emit(out, rec, a.target_words, a.max_words, extractor=a.extractor))
+            uris.append(emit(out, rec, a.target_words, a.max_words, extractor=a.extractor, images=images))
             if i % 100 == 0:
                 log(
                     f"{i}/{a.sample} articles, {stats['draws']} draws, {stats['streams']} streams, "

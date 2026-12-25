@@ -578,16 +578,16 @@ class KB:
             return set()
         return set(table.query().limit(None).select(["name"]).to_arrow().column("name").unique().to_pylist())
 
-    def linked_bytes(self, type_name: str, name: str) -> bytes | None:
-        """What the content link of the node named ``name`` leads to, read by nanolance: for a document whose
-        nodes link to all of it. None when no node of that name has a link."""
+    def linked_bytes(self, type_name: str, value: str, by: str = "name") -> bytes | None:
+        """What the content link of the node with this name (or ``by="id"``) leads to, read by nanolance: by name for
+        a document whose nodes link to all of it. None when there is no such node or it has no link."""
         import nanolance.lance as lance
 
         own = DataPoint.tables[type_name]
         if own.name not in self._db.table_names(limit=None):
             return None
         dataset = lance.dataset(self._path(own.name))
-        row = dataset.to_table(columns=["id"], filter=f"name = {_quote([name])}", limit=1, with_row_id=True)
+        row = dataset.to_table(columns=["id"], filter=f"{by} = {_quote([value])}", limit=1, with_row_id=True)
         if not row.num_rows:
             return None
         blob = dataset.take_blobs("content", ids=row.column("_rowid").to_pylist())[0]
