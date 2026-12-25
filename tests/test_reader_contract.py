@@ -161,3 +161,17 @@ def test_plugin_reader_registers_and_scans(tmp_path):
                                  doc_sha256=recs[0]["sha256"])[1] == "ok"
     finally:
         readers._REGISTRY.pop("upper-md/1", None)
+
+
+@pytest.mark.parametrize("reader", [r for r in SAMPLED if r.pictures], ids=lambda r: r.short)
+def test_reporting_pictures_changes_no_text_and_each_can_be_read(tmp_path, reader):
+    f, raw, recs = _scan(tmp_path, reader)
+    text, found = reader.pictures(raw, f)
+    assert text == reader.render(raw, f)
+    images = [r for r in recs if r["type"] == "image"]
+    assert images and recs[0]["images"] == len(images) == len(found)
+    paths = {tuple(r["path"]) for r in recs if r["type"] == "section"}
+    for r in images:
+        address, _, part = r["source"].partition("#")
+        assert address == f.as_uri() and r["hash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
+        assert tuple(r["path"]) in paths and reader.picture(raw, part)

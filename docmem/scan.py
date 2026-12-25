@@ -235,12 +235,20 @@ def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), tex
     cuts it with no heading detection, so its one section is the file: passages carry the path [parent/file name]
     and the file has no links. A YAML file's passages also carry the names of their enclosing nodes."""
     if reader is not None and not text:
-        from .readers import render_file
-        raw, md = render_file(path, reader)
+        from .readers import render_file, render_with_pictures
+        images = None
+        try:
+            raw, md, images = render_with_pictures(path, reader)
+        except Exception as e:  # the text matters more; without "images" the index keeps those it has
+            if reader.pictures is None:
+                raise
+            raw, md = render_file(path, reader)
+            print(f"docmem scan: no pictures of {path}: {type(e).__name__}: {e}", file=sys.stderr)
         doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
                "mtime": path.stat().st_mtime, "title": None, "format": path.suffix.lower(), "extractor": reader.name}
         links = markdown_links(md, doc["uri"], id_patterns) if reader.links else []
-        yield from scan_bytes(md, doc, file_label(path, path.stem), target_words, max_words, links=links)
+        yield from scan_bytes(md, doc, file_label(path, path.stem), target_words, max_words, links=links,
+                              images=images)
         return
     data = path.read_bytes()
     doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),

@@ -256,8 +256,8 @@ def models():
             caption: str = ""
             alt: str = ""
             file: str = ""  # the picture's file name
-            source: str  # its address
-            hash: str = ""  # "sha256:..." or "sha1:..." of the file, "" when not known
+            source: str  # its address; after a "#", the part of a document (docmem.office, docmem.pdf)
+            hash: str = ""  # "sha256:..." or "sha1:..." of the file ``source`` names, "" when not known
             size: int = 0
             mime: str = ""
             width: int = 0
@@ -266,10 +266,12 @@ def models():
             licence: str = ""
             licence_url: str = ""
             embed_text: str = Field(default="", exclude=True)
+            at: tuple[int, int] | None = Field(default=None, exclude=True)  # its (offset, length) in a document
             metadata: dict = {"table": IMAGES, "index_fields": ["embed_text"], "identity_fields": ["key"]}
 
             def link(self):
-                return _file_address(self.source) if self.source.startswith("file://") else self.source, None, None
+                address = self.source.partition("#")[0]  # the picture's own bytes where they lie as they are, else all
+                return (_file_address(address) if address.startswith("file://") else address), *(self.at or (None, None))
 
         _models = (DocFile, DocSection, DocPassage, DocEntity, DocSummary, DocTopic, DocGap, DocTarget, DocImage)
     return _models

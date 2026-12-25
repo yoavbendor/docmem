@@ -3,8 +3,8 @@
     docmem images --db DB "how the lander is steered"             # the nearest pictures: caption, place, address
     docmem images --db DB "how the lander is steered" --save DIR  # and the picture files, each checked by its hash
 
-A scanner reports the images a document shows (records of type "image"): `docmem scan` those of Markdown files,
-`docmem scan-wiki --images` those of Wikipedia articles. The indexer keeps each in the ``images`` table
+A scanner reports the images a document shows (records of type "image"): `docmem scan` those of Markdown files
+and, with ``--reader docx`` and ``--reader pdf``, of Word and PDF files, `docmem scan-wiki --images` those of Wikipedia. The indexer keeps each in the ``images`` table
 (``store.IMAGES``): caption, heading path, size, author and licence, a vector of the path and caption, and a Lance
 blob.v2 link to the picture file. The picture itself is never stored, and nothing looks into it: a search sees words.
 """
@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 import mwparserfromhell
 
-from . import sources, store
+from . import readers, sources, store
 from .extract.wikiplain import HEADING
 from .extract.wikivalues import render_values
 from .links import _mask_code, _target
@@ -226,8 +226,9 @@ def nodes(doc: dict, found: list[dict]) -> list:
         path = " › ".join(r["path"])
         n = seen[path, r["source"]] = seen.get((path, r["source"]), -1) + 1
         about = {k: r[k] for k in DocImage.model_fields.keys() & r.keys() if k not in ("path", "name", "key")}
+        said = r.get("caption") or r.get("alt") or r.get("nearby") or describe(r)
         out.append(DocImage(**about, name=doc["uri"], key=store.key("image", doc["uri"], path, r["source"], n), path=path,
-                            embed_text=f"{path}\n\n{describe(r)}"))
+                            embed_text=f"{path}\n\n{said}"))
     return out
 
 
@@ -242,7 +243,8 @@ def plan(doc: dict, found: list[dict], stored: dict[str, dict], force: bool = Fa
     for x in now:
         old = stored.get(x.id)
         same = {k: getattr(x, k) == old.get(k) for k in type(x).model_fields if k in old} if old else {}
-        if force or not old or not (same["caption"] and same["alt"]):
+        # (without a caption the text around the picture may be what it is found by, and that is not stored)
+        if force or not old or not (same["caption"] and same["alt"] and (x.caption or x.alt or same["hash"])):
             embed.append(x)
         elif not all(same.values()):
             keep.append(x)
@@ -264,9 +266,10 @@ async def find(kb, text: str, n: int = 5) -> list[dict]:
 def read(kb, image: dict) -> tuple[bytes, str]:
     """(the picture file, status): "ok", "changed" (another picture is there now), "missing", or "unverified" for a
     web address whose hash the scan did not know."""
-    if image["source"].startswith("file://"):
+    address, _, part = image["source"].partition("#")
+    if address.startswith("file://"):
         try:
-            data = store.uri_path(image["source"]).read_bytes()
+            data = store.uri_path(address).read_bytes()
         except OSError:
             data = None
     else:
@@ -276,6 +279,11 @@ def read(kb, image: dict) -> tuple[bytes, str]:
     kind, _, want = image["hash"].partition(":")
     if want and hashlib.new(kind, data).hexdigest() != want:
         return b"", "changed"
+    if part:  # within a document, whose hash it was
+        path = store.uri_path(address)
+        data = readers.for_path(path, readers.all_readers()).picture(data, part)
+        if data is None:
+            return b"", "missing"
     return data, "ok" if want else "unverified"
 
 
@@ -300,7 +308,7 @@ def render(found: list[dict]) -> str:
                   f"   {x['source']}" + (f" ({about})" if about else "")]
         if "status" in x:
             lines.append(f"   [status: {x['status']}]" + (f" {x['saved']}" if x.get("saved") else ""))
-    return "\n".join(lines) or "No images in this index. `docmem scan` reports those of Markdown files, `docmem scan-wiki " \
+    return "\n".join(lines) or "No images in this index. `docmem scan` reports those of Markdown, Word and PDF files, `docmem scan-wiki " \
         "--images` those of Wikipedia; index again to add them."
 
 

@@ -6,17 +6,29 @@ file's bytes alone and stay the same: raise the reader's number in ``readers`` w
 
 from __future__ import annotations
 
+from collections import Counter
 import io
+import mimetypes
 from pathlib import Path
+import posixpath
 import re
 from xml.etree import ElementTree as ET
 import zipfile
+
+from .captions import is_caption, is_table_caption, words
 
 MAX_UNZIPPED = 256 * 1024 * 1024  # a file that unpacks to more is refused (zip bomb)
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"  # the same content once more
+_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+_IMAGEDATA = "{urn:schemas-microsoft-com:vml}imagedata"
+_DRAWN = ("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}inline",
+          "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}anchor",
+          "{http://schemas.openxmlformats.org/drawingml/2006/picture}pic", "{urn:schemas-microsoft-com:vml}shape")
+_FILE_NAME = re.compile(r"^(?:[A-Za-z]:\\|\\\\)|^\S*\.\w{3,4}$|[\\/][^\\/]*\.\w{3,4}$|\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|pict)$", re.I)
+_PICTURES = {"emf": "image/emf", "wmf": "image/wmf", "svg": "image/svg+xml"}
 
 
 def _open(raw: bytes) -> zipfile.ZipFile:
@@ -43,15 +55,18 @@ class _Word:
             raise ValueError("not a Word document: it has no word/document.xml")
         self.links = {r.get("Id"): r.get("Target", "") for r in _children(_xml(archive, "word/_rels/document.xml.rels"))
                       if r.get("TargetMode") == "External"}
-        self.levels, self.lists = self._styles(_xml(archive, "word/styles.xml"))
+        self.parts = {r.get("Id"): r.get("Target", "") for r in _children(_xml(archive, "word/_rels/document.xml.rels"))
+                      if r.get("TargetMode") != "External"}
+        self.levels, self.lists, self.captions = self._styles(_xml(archive, "word/styles.xml"))
+        self.found, self.alt = [], ""  # the pictures and captions of the block being read, see ``pictures``
         self.notes = {n.get(_W + "id"): self._block_text(n) for n in _children(_xml(archive, "word/footnotes.xml"))
                       if n.get(_W + "type") is None}
 
     @staticmethod
-    def _styles(styles: ET.Element | None) -> tuple[dict[str, int], set[str]]:
-        """(style id -> heading level, ids of list styles). A heading's level is in its name ("heading 2", in every
+    def _styles(styles: ET.Element | None) -> tuple[dict[str, int], set[str], set[str]]:
+        """(style id -> heading level, ids of list styles, ids of picture caption styles). A heading's level is in its name ("heading 2", in every
         language of Word), else the outline level it sets, else that of the style it is based on."""
-        found, based, lists = {}, {}, set()
+        found, based, lists, captions = {}, {}, set(), set()
         for style in _children(styles):
             sid = style.get(_W + "styleId")
             name = _value(style.find(_W + "name")).lower()
@@ -62,6 +77,8 @@ class _Word:
                 found[sid] = min(int(m[1]), 6)
             elif outline.isdigit() and int(outline) < 6:
                 found[sid] = int(outline) + 1
+            if name == "caption":
+                captions.add(sid)
             if style.find(f"{_W}pPr/{_W}numPr") is not None:
                 lists.add(sid)
             based[sid] = _value(style.find(_W + "basedOn"))
@@ -72,7 +89,10 @@ class _Word:
                 at = based[at]
             if at in found:
                 found[sid] = found[at]
-        return found, lists
+        for sid in based:  # a caption style of the document's own, made from Word's
+            if based[sid] in captions and "tab" not in sid.lower():
+                captions.add(sid)
+        return found, lists, captions
 
     def _inline(self, node: ET.Element) -> str:
         """The text of a paragraph or a part of it, with its links; not what a tracked change deleted."""
@@ -91,13 +111,30 @@ class _Word:
                 text, target = self._inline(child), self.links.get(child.get(_R + "id"))
                 out.append(f"[{text}]({target})" if text.strip() and target else text)
             elif tag == _W + "p":  # a paragraph within a drawing (a text box)
-                out.append(f" {self._inline(child)} ")
+                out.append(f" {self._paragraph(child)} ")
+            elif tag in _DRAWN:
+                was, self.alt = self.alt, _alt(child) or self.alt
+                out.append(self._inline(child))
+                self.alt = was
+            elif tag in (_BLIP, _IMAGEDATA):
+                if part := self.parts.get(child.get(_R + "embed") or child.get(_R + "id")):
+                    self.found.append((part, self.alt))
             elif tag not in (_W + "pPr", _W + "rPr", _W + "del", _W + "moveFrom", _FALLBACK):
                 out.append(self._inline(child))
         return "".join(out)
 
+    def _paragraph(self, p: ET.Element) -> str:
+        """The text of a paragraph that is not a block of its own; notes it when it is a caption."""
+        text = self._inline(p)
+        if self._is_caption(_value(p.find(f"{_W}pPr/{_W}pStyle")), " ".join(text.split())):
+            self.found.append((None, " ".join(text.split())))
+        return text
+
+    def _is_caption(self, style: str, text: str) -> bool:
+        return bool(text) and (is_caption(text) or style in self.captions and not is_table_caption(text))
+
     def _block_text(self, node: ET.Element) -> str:
-        return " ".join(" ".join(self._inline(p) for p in node.iter(_W + "p")).split())
+        return " ".join(" ".join(self._paragraph(p) for p in node.iter(_W + "p")).split())
 
     def _table(self, table: ET.Element) -> str:
         rows = [["".join(self._block_text(cell)).replace("|", "\\|") for cell in row.findall(_W + "tc")]
@@ -118,6 +155,8 @@ class _Word:
                 text = " ".join(self._inline(child).split())
                 props = child.find(_W + "pPr")
                 style = _value(props.find(_W + "pStyle")) if props is not None else ""
+                if self._is_caption(style, text):
+                    self.found.append((None, text))
                 level = self.levels.get(style)
                 listed = style in self.lists or props is not None and props.find(_W + "numPr") is not None
                 if level and text:
@@ -138,21 +177,135 @@ def _value(node: ET.Element | None) -> str:
     return "" if node is None else node.get(_W + "val", "")
 
 
-def _joined(blocks) -> str:
-    """Blocks with an empty line between them, list items on lines that follow each other."""
-    out, was_item = [], False
+def _pieces(blocks):
+    """Each block with what goes before it: an empty line, or a line end between list items. An empty block is ""."""
+    first, was_item = True, False
     for item, text in blocks:
+        yield (("\n" if item and was_item else "" if first else "\n\n") + text) if text else ""
         if text:
-            out.append(("\n" if item and was_item else "\n\n" if out else "") + text)
-            was_item = item
-    return "".join(out) + "\n" if out else ""
+            first, was_item = False, item
+
+
+def _joined(blocks) -> str:
+    text = "".join(_pieces(blocks))
+    return text + "\n" if text else ""
 
 
 def docx_markdown(raw: bytes, path: Path) -> str:
-    """A Word document's headings, paragraphs, lists, tables, links and footnotes. Headers, footers, comments and
-    pictures are left out."""
+    """A Word document's headings, paragraphs, lists, tables, links and footnotes. Headers, footers and comments are
+    left out; its pictures are for ``docx_pictures``."""
     word = _Word(_open(raw))
     return _joined(word.blocks(word.body))
+
+
+def docx_pictures(raw: bytes, path: Path) -> tuple[str, list[dict]]:
+    """(the text ``docx_markdown`` gives, the picture records of docmem.images), each with its "offset" in the text and
+    its "part", the picture's file within the document. The caption is the paragraph in Word's caption style, or one that
+    reads "Figure 3 ...", next to the picture: in the same paragraph or table, else below it, else above."""
+    archive = _open(raw)
+    word, blocks, found = _Word(archive), [], []
+    word.found = []  # what footnotes show has its own list of files
+    for block in word.blocks(word.body):
+        blocks.append(block)
+        found.append(word.found)
+        word.found = []
+    texts = [t for _, t in blocks]
+    at, out, uses = 0, [], Counter(part for f in found for part, _ in f if part)
+    for i, piece in enumerate(_pieces(blocks)):
+        start = at + max(len(piece.encode("utf-8", "replace")) - len(texts[i].encode("utf-8", "replace")), 0)
+        at += len(piece.encode("utf-8", "replace"))
+        shown = [(part, alt) for part, alt in found[i] if part]
+        caption = _caption_near(i, texts, found) if shown else ""
+        for part, alt in dict.fromkeys(shown):
+            if uses[part] > 3 and not caption:  # a logo or a warning sign
+                continue
+            if about := _picture_file(archive, raw, part):
+                nearby = "" if caption or alt else words(" ".join(t for t in _text_near(i, texts)))
+                out.append({**about, "offset": start, "caption": words(caption), "alt": words(alt), "nearby": nearby})
+    return _joined(blocks), out
+
+
+def _caption_near(i: int, texts: list[str], found: list) -> str:
+    def caption(j):
+        return next((text for part, text in found[j] if part is None), "")
+
+    def pictures(j):
+        return any(part for part, _ in found[j])
+
+    if caption(i):
+        return caption(i)
+    below = next((j for j in range(i + 1, len(texts)) if texts[j]), None)
+    if below is not None and caption(below) and not pictures(below):
+        return caption(below)
+    above = next((j for j in range(i - 1, -1, -1) if texts[j] or pictures(j)), None)
+    # what is above belongs to a picture above it, if there is one
+    if above is not None and caption(above) and not pictures(above) and not (above and pictures(above - 1)):
+        return caption(above)
+    return ""
+
+
+def _text_near(i: int, texts: list[str]):
+    """The text of the picture's own block, or of the ones around it."""
+    if texts[i]:
+        return [texts[i]]
+    around = [next((t for t in reversed(texts[:i]) if t), ""), next((t for t in texts[i + 1:] if t), "")]
+    return [words(t, 30) for t in around if not t.startswith("#")]
+
+
+def _picture_file(archive: zipfile.ZipFile, raw: bytes, target: str) -> dict | None:
+    name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else "word/" + target)
+    try:
+        info = archive.getinfo(name)
+    except KeyError:
+        return None
+    data = archive.read(info)
+    width, height = image_size(data)
+    if width and min(width, height) < 32:  # a bullet or a rule
+        return None
+    file = name.rsplit("/", 1)[-1]
+    out = {"part": name, "file": file, "size": len(data), "width": width, "height": height,
+           "mime": _PICTURES.get(file.rsplit(".", 1)[-1].lower()) or mimetypes.guess_type(file)[0] or ""}
+    if info.compress_type == zipfile.ZIP_STORED:  # the file lies in the document as it is, after its zip header
+        head = raw[info.header_offset:info.header_offset + 30]
+        at = info.header_offset + 30 + int.from_bytes(head[26:28], "little") + int.from_bytes(head[28:30], "little")
+        if raw[at:at + len(data)] == data:
+            out["at"] = (at, len(data))
+    return out
+
+
+def docx_picture(raw: bytes, part: str) -> bytes | None:
+    archive = _open(raw)
+    return archive.read(part) if part in archive.namelist() else None
+
+
+def _alt(node: ET.Element) -> str:
+    """What the author wrote about a picture: on the drawing, or on an older kind of shape. Not Word's own guess, nor the
+    path of the file it came from, which Word fills in and which says where on whose computer it was."""
+    text = node.get("alt", "") or next((n.get("descr", "") for n in node if n.tag.endswith(("}docPr", "}nvPicPr"))
+                                        for n in (n, *n) if n.get("descr")), "")
+    return "" if "generated" in text and "automatically" in text or _FILE_NAME.search(text) else " ".join(text.split())
+
+
+def image_size(data: bytes) -> tuple[int, int]:
+    """(width, height) in pixels of a PNG, GIF, BMP or JPEG; 0 when not known."""
+    def number(at, n=2, order="big"):
+        return int.from_bytes(data[at:at + n], order)
+
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return number(16, 4), number(20, 4)
+    if data[:4] == b"GIF8":
+        return number(6, 2, "little"), number(8, 2, "little")
+    if data[:2] == b"BM":
+        height = int.from_bytes(data[22:26], "little", signed=True)  # negative: stored from the top
+        return number(18, 4, "little"), abs(height)
+    if data[:2] == b"\xff\xd8":
+        at = 2
+        while at + 9 < len(data) and data[at] == 0xFF:
+            kind = data[at + 1]
+            if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):  # the frame header
+                return number(at + 7), number(at + 5)
+            at += 1 if kind == 0xFF else 2 + number(at + 2)
+    return 0, 0
 
 
 # ---------------------------------------------------------------- Visio
@@ -187,7 +340,10 @@ def _edge(edge, note: str) -> str:
 # ---------------------------------------------------------------- samples (tests/test_reader_contract.py)
 
 
-def _zipped(files: dict[str, str]) -> bytes:
+_GIF = b"GIF89a@\x00@\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00,\x00\x00\x00\x00@\x00@\x00\x00\x02F\x84\x8f\xa9;"  # 64 by 64
+
+
+def _zipped(files: dict[str, str | bytes]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         for name, text in files.items():
@@ -204,13 +360,15 @@ def docx_sample() -> tuple[str, bytes]:
     cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
     rows = "".join("<w:tr>" + "".join(cell.format(c) for c in r) + "</w:tr>"
                    for r in (("Model", "Flow"), ("P40", "40 m³/h")))
-    names = f'xmlns:w="{_W[1:-1]}" xmlns:r="{_R[1:-1]}"'
+    names = (f'xmlns:w="{_W[1:-1]}" xmlns:r="{_R[1:-1]}" xmlns:a="{_BLIP[1:-5]}" xmlns:wp="{_DRAWN[0][1:-7]}"')
     body = "".join([
         p("Pump P40", "Titel"), p("The pump moves cooling water at 5 °C."), p("Parts", "Kop1"),
         p("Impeller, cast bronze", more=item), p("Shaft seal", more=item),
         '<w:p><w:r><w:t xml:space="preserve">See the </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>P20 page</w:t></w:r>'
         '</w:hyperlink><w:r><w:t>.</w:t><w:footnoteReference w:id="2"/></w:r>'
         "<w:del><w:r><w:delText>Old text.</w:delText></w:r></w:del></w:p>",
+        '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" descr="The pump, cut open"/><a:graphic>'
+        '<a:blip r:embed="rId2"/></a:graphic></wp:inline></w:drawing></w:r></w:p>',
         p("Ratings", "Kop1"), f"<w:tbl>{rows}</w:tbl>"])
     return "pump.docx", _zipped({
         "word/document.xml": f"<w:document {names}><w:body>{body}<w:sectPr/></w:body></w:document>",
@@ -221,7 +379,9 @@ def docx_sample() -> tuple[str, bytes]:
                               "</w:footnotes>",
         "word/_rels/document.xml.rels":
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship '
-            'Id="rId1" Target="https://example.org/p20" TargetMode="External" Type="hyperlink"/></Relationships>'})
+            'Id="rId1" Target="https://example.org/p20" TargetMode="External" Type="hyperlink"/>'
+            '<Relationship Id="rId2" Target="media/image1.gif" Type="image"/></Relationships>',
+        "word/media/image1.gif": _GIF})
 
 
 def vsdx_sample() -> tuple[str, bytes]:
