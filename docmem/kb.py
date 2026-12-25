@@ -43,6 +43,7 @@ from filelock import FileLock
 from pydantic import BaseModel, ConfigDict
 
 NODES, EDGES = "graph_nodes", "graph_edges"
+MAP_TABLES = "map_"  # the names of the system map's tables start so (mapstore): no nodes, edges or vectors of them
 _IN_CHUNK = 500  # ids per IN (...) filter
 _EMBED_BATCH = 256
 _NODE_SCHEMA = pa.schema(
@@ -669,7 +670,8 @@ class KB:
             return
         with self.writing():
             for name in self._db.table_names(limit=None):
-                if name not in (NODES, EDGES, *(own.name for own in DataPoint.tables.values())):
+                if name not in (NODES, EDGES, *(own.name for own in DataPoint.tables.values())) \
+                        and not name.startswith(MAP_TABLES):
                     await self.delete_data_points(name, ids)
             await self.delete_nodes(ids)
 
@@ -949,7 +951,7 @@ class KB:
         summary: dict[str, dict] = {}
         with self.writing():
             for name in sorted(self._db.table_names(limit=None)):
-                if name in skip:
+                if name in skip or name.startswith(MAP_TABLES):  # mapstore.compact: under the map's own lock
                     continue
                 t = self._db.open_table(name)
                 m = t.compact_files(
@@ -1047,7 +1049,7 @@ def compact_main(argv=None) -> None:
         print(json.dumps(out, indent=2))
         return
     import asyncio
-    from . import catalog
+    from . import catalog, mapstore
 
     asyncio.run(catalog.flush(kb))
     if not a.no_ontology:
@@ -1059,6 +1061,7 @@ def compact_main(argv=None) -> None:
         older_than=older_than,
         delete_unverified=a.delete_unverified,
     )
+    mapstore.compact(a.db, older_than.total_seconds())
     if not a.no_keywords:
         from .keywords import KeywordIndex
 

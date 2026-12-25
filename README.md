@@ -553,7 +553,8 @@ the part of cognee's model docmem used, and nothing else:
 - **Tables**, Lance format, written by nanolance under `<db>/store/`: `passages` (and `units`, with `--hierarchy`), a row
   each with typed columns, the vector and the blob link `content`; `graph_nodes` for every other node (id, type, name,
   properties as JSON); `graph_edges` (source, relationship, target, properties); and one vector table per other index
-  field, `<Type>_<field>`, of ids and vectors only. The keyword index is under `<db>/system/databases/`.
+  field, `<Type>_<field>`, of ids and vectors only. The system map is in the `map_*` tables
+  ([docs/MAP.md](docs/MAP.md#where-it-is-stored)). The keyword index is under `<db>/system/databases/`.
 - **DataPoint**: a node's id derives from its `identity_fields`; a field holding another node (or a list of them) is
   an edge named after the field; each `index_fields` field is embedded; a `Field(exclude=True)` field is embedded but
   never stored, so passage text is in no table (`tools/check_no_text.py`). `metadata["table"]` gives a type its own table,
@@ -841,6 +842,7 @@ export DOCMEM_LLM_CMD="claude -p --model haiku"   # or DOCMEM_API_BASE + DOCMEM_
 docmem map build --db "$HOME/.local/share/docmem/kb"            # new and changed documents only
 docmem map show  --db "$HOME/.local/share/docmem/kb"            # the overview, one page
 docmem map show  --db "$HOME/.local/share/docmem/kb" "inlet pump"   # one component: facts, variants, sources
+docmem map find  --db "$HOME/.local/share/docmem/kb" "what limits the flow"   # single claims, nearest in meaning
 docmem map add   --db "$HOME/.local/share/docmem/kb" "Relief opens at 8 bar" --about "inlet pump" --from H3
 ```
 

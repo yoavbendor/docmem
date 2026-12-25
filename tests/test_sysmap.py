@@ -1,14 +1,16 @@
 """The system map: extraction checks, joining, growth by new documents and by readers, bounded overview."""
 
+import copy
 import json
 import threading
 import time
 
+import numpy as np
 import pytest
 
 pytest.importorskip("nanolance")
 
-from docmem import index, llm, sources, surf, sysmap
+from docmem import index, llm, mapstore, surf, sysmap
 from test_surf import _build_corpus_kb, _run, _scan_lines
 
 
@@ -179,6 +181,14 @@ def test_additions_do_not_change_search(rig):
     assert [x["id"] for x in _run(surf.find(kb, q, session="c", no_learn=True))["hits"]] == before
 
 
+class Flat:
+    """Every text gets the same vector."""
+
+    @staticmethod
+    def embed(texts):
+        return [np.ones(4, "f4") for _ in texts]
+
+
 def test_the_overview_stays_short_as_the_map_grows(tmp_path):
     for d in range(120):
         rec = {"uri": f"u{d}", "label": f"d/{d}.md", "sha256": "x", "version": sysmap.VERSION, "role": "a design note",
@@ -187,7 +197,7 @@ def test_the_overview_stays_short_as_the_map_grows(tmp_path):
                "facts": [{"about": f"Unit {chr(65 + d % 26)}{d}x", "attribute": "value", "value": str(i), "variants": [], "line": 1}
                          for i in range(20)],
                "interfaces": [{"name": f"bus {chr(65 + d % 26)}{d}x", "from": "a", "to": "b", "medium": "", "details": "", "line": 1}]}
-        sysmap._write(sysmap._doc_file(tmp_path, rec["uri"]), rec)
+        mapstore.put(tmp_path, rec, Flat)
     text = sysmap.render(tmp_path)
     assert len(text) < 14_000 and "more:" in text
 
@@ -273,10 +283,9 @@ def test_a_section_in_full_and_only_the_entries_with_some_words(rig, monkeypatch
     assert "rating" in sysmap.render_card(db, "camera cable", words="Ratings mass")
     card = sysmap.render_card(db, "camera cable", words="colour")
     assert "0 of 1" in card and "4.5 A" not in card.split("## Facts")[1].split("## Sources that")[0]
-    f = next(f for f in (sysmap._dir(db) / "docs").glob("*.json") if "Camera cable" in f.read_text())
-    r = json.loads(f.read_text())
+    r = copy.deepcopy(next(r for r in mapstore.records(db) if r["facts"][0]["about"] == "Camera cable"))
     r["components"][0]["parent"] = "Power Distribution Unit"
-    f.write_text(json.dumps(r))
+    mapstore.put(db, r, kb.embedder)
     assert "- Camera cable: rating: 4.5 A" in sysmap.render_card(db, "pdu", words="rating")
     assert "Camera cable: rating" not in sysmap.render_card(db, "pdu")
     sysmap.main(["show", "--db", str(db), "--list", "components"])
@@ -286,11 +295,10 @@ def test_a_section_in_full_and_only_the_entries_with_some_words(rig, monkeypatch
 
 
 def test_the_join_sees_which_variants_belong_to_one_component(rig):
-    _, db, _, chat, _ = rig
-    f = next((sysmap._dir(db) / "docs").glob("*.json"))
-    r = json.loads(f.read_text())
+    _, db, kb, chat, _ = rig
+    r = copy.deepcopy(mapstore.records(db)[0])
     r["components"][0]["variants"] = ["Mk 3"]
-    f.write_text(json.dumps(r))
+    mapstore.put(db, r, kb.embedder)
     sysmap._join_names(chat, db, {})
     assert f"- Mk 3 (only of {r['components'][0]['name']})" in chat.asked[-1][1]
 

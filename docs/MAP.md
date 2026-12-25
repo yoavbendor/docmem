@@ -15,6 +15,9 @@ It has two levels:
 | **overview** | `docmem map show` | one to two pages, also for a large KB | find your way |
 | **card** | `docmem map show "inlet pump"` | one per component, grows with what is known | collect the facts |
 
+`docmem map find "what limits the flow"` gives the single claims nearest in meaning, with their sources, when you do not
+know which component to ask for. `map show` does the same for a name that has no card.
+
 The map holds claims and line numbers, not copies of the text. It is a guide to the documents, not a source. Read the
 cited line before you rely on a fact.
 
@@ -119,15 +122,26 @@ correct and complete a map; they do not replace the build. Additions never chang
 
 ## Where it is stored
 
-```
-<KB>/map/
-  docs/<key>.json   one record per document
-  joined.json       names, versions, overview, conflicts, gaps
-  triage.json       which documents were chosen, and the subject
-  added.jsonl       what readers added
-```
+The map is in Lance tables in `<KB>/store`, next to the index:
 
-Delete `<KB>/map` to start again: the documents and the index are untouched, but readers' additions are lost.
+| Table | A row is |
+|---|---|
+| `map_documents` | a document that was read: what it is, what it is the authority for |
+| `map_claims` | a component, fact or interface a document states: typed columns, a vector, and a link to its source |
+| `map_joined` | what joining them decided: names, versions, overview, conflicts, gaps |
+| `map_triage` | which documents were chosen, and the subject |
+| `map_added` | what a reader added, with a vector |
+
+The link is a Lance `blob.v2` reference, as passages have it: to the line in a text file, and to the whole file for a
+PDF or another file that is converted first. The vectors serve `map find`; how `docmem find` ranks does not change.
+
+A card is not stored. It is put together from the claims when it is shown, so an addition is in it at once.
+
+While a build runs, readers see each document's old record or its new one, never a mixture. A build that is stopped
+keeps what it has read. `docmem compact` also tidies these tables.
+
+To start again, delete the `map_*` folders in `<KB>/store` while nothing uses the KB: the documents and the index are
+untouched, but readers' additions are lost. A map made by an older docmem (`<KB>/map`) is not read: build it again.
 
 ## Limits
 

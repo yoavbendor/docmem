@@ -7,11 +7,12 @@ where sources disagree and what no source covers.
     docmem map build                 read new and changed documents, one model call each, then join them
     docmem map show                  the overview: short whatever the size of the KB
     docmem map show "inlet pump"   the card of one component: every fact with its source line
+    docmem map find "what limits the flow"    the claims nearest in meaning, with their sources
     docmem map add "..." --about "inlet pump" --from H3      a reader adds what the map lacks
 
-It lives in ``<db>/map``: ``docs/<key>.json`` holds the record of one document (claims and line numbers, no
-passage text), ``joined.json`` what joining them decided (names, variants, conflicts, gaps) and
-``added.jsonl`` what readers added. Three rules keep a growing map from going wrong:
+It lives in Lance tables next to the index (``mapstore``): claims and line numbers, with links to the sources and no
+passage text; what joining them decided (names, variants, conflicts, gaps); and what readers added. Cards are put
+together from these when they are shown. Three rules keep a growing map from going wrong:
 
 - every number in a claim must be on the lines it cites, else the claim is dropped (`check_numbers`);
 - an addition needs a passage its reader has read back, and is marked stale when that document changes;
@@ -27,13 +28,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
 import time
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
-from . import catalog, store
+from . import catalog, mapstore, store
+from .mapstore import added, records
 
 VERSION = "map/2"
 CHUNK_CHARS = 24_000
@@ -97,34 +98,11 @@ Not a conflict: different variants, a statement that adds detail to another, the
 # ---------------------------------------------------------------- storage
 
 
-def _dir(db) -> Path:
-    return Path(db) / "map"
-
-
-def _write(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    tmp.replace(path)
-
-
-def _read(path: Path, default):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return default
-
-
-def _lock(db, name: str = ".lock") -> FileLock:
-    _dir(db).mkdir(parents=True, exist_ok=True)
-    return FileLock(str(_dir(db) / name))
-
-
 @asynccontextmanager
 async def _only_build(db, log):
     """One build of a map at a time: a second one waits, then finds the documents the first has read. The lock
     is not the one of `add`, so readers can add while a build runs; it goes when its process ends, however."""
-    lock, told = _lock(db, ".build.lock"), False
+    lock, told = mapstore.build_lock(db), False
     while True:
         try:
             lock.acquire(timeout=0)
@@ -140,33 +118,10 @@ async def _only_build(db, log):
         lock.release()
 
 
-def _doc_file(db, uri: str) -> Path:
-    return _dir(db) / "docs" / (hashlib.sha256(uri.encode()).hexdigest()[:20] + ".json")
-
-
-def records(db) -> list[dict]:
-    """The stored records of all documents, ordered by label."""
-    recs = [_read(p, None) for p in sorted((_dir(db) / "docs").glob("*.json"))]
-    return sorted((r for r in recs if r), key=lambda r: r["label"])
-
-
-def added(db) -> list[dict]:
-    p = _dir(db) / "added.jsonl"
-    if not p.exists():
-        return []
-    out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
-        try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return out
-
-
 def document_notes(db) -> dict[str, str]:
     """uri -> what the document is and is the authority for, one line, for search listings."""
     out = {}
-    for r in records(db):
+    for r in mapstore.documents(db):
         note = r["role"]
         if r["authority_for"]:
             note += "; authority for " + ", ".join(r["authority_for"][:2])
@@ -178,21 +133,47 @@ def document_notes(db) -> dict[str, str]:
 # ---------------------------------------------------------------- one document
 
 
-def numbered_lines(passages: list[dict], rows: bool = False) -> dict[int, str]:
-    """line number -> text of a document's verified passages. In a table (``rows``) each ``Row N:`` has
-    its own number, which is the line of the CSV file."""
-    from .surf import shorten_urls
-
-    out: dict[int, str] = {}
+def _source_lines(passages: list[dict], rows: bool):
+    """(line number, passage, bytes before it in the passage, text) of each line of the verified passages. In a table
+    (``rows``) each ``Row N:`` has its own number, which is the line of the CSV file."""
     for p in passages:
         if p["status"] != "ok":
             continue
-        at = int(p.get("line") or 1)
+        at, before = int(p.get("line") or 1), 0
         for i, text in enumerate(p["text"].split("\n")):
             m = re.match(r"Row (\d+): ", text) if rows else None
-            text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", shorten_urls(text)).rstrip()
-            if text.strip(" *-+#"):
-                out[int(m.group(1)) if m else at + i] = text
+            yield int(m.group(1)) if m else at + i, p, before, text
+            before += len(text.encode("utf-8")) + 1
+
+
+def _is_table(passages: list[dict]) -> bool:
+    return any(str(p["path"]).startswith("Rows of ") for p in passages)
+
+
+def line_links(uri: str, passages: list[dict]) -> dict[int, tuple]:
+    """line number -> what a claim on it links to: the bytes of the line in a text file, else the whole source.
+    0 stands for every other line, such as a heading, which is in no passage: the whole source too."""
+    out = {}
+    for n, p, before, text in _source_lines(passages, _is_table(passages)):
+        if p.get("offset") is None or p.get("length") is None:
+            continue
+        start, size = p["offset"] + before, len(text.encode("utf-8"))
+        if len(p["text"].encode("utf-8")) != p["length"]:  # not valid UTF-8, so the text's bytes are not the file's
+            start, size = p["offset"], p["length"]
+        if size and (link := store.source_link(uri, start, size, p.get("extractor") or "")):
+            out[n], out[0] = link, (link[0], None, None)
+    return out
+
+
+def numbered_lines(passages: list[dict], rows: bool = False) -> dict[int, str]:
+    """line number -> text of a document's verified passages."""
+    from .surf import shorten_urls
+
+    out: dict[int, str] = {}
+    for n, _, _, text in _source_lines(passages, rows):
+        text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", shorten_urls(text)).rstrip()
+        if text.strip(" *-+#"):
+            out[n] = text
     return out
 
 
@@ -419,10 +400,15 @@ class Joined:
         return out
 
 
+def _fact_id(r: dict, f: dict, variants: list[str]) -> str:
+    key = f"{r['uri']}|{f['line']}|{','.join(variants)}|{f['about']}|{f['attribute']}|{f['value']}"
+    return "F" + hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
 def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> dict[str, dict]:
     """component name -> {variants, parents, kinds, docs, names, facts, interfaces}, from the records and
     what readers added. Facts have stable IDs, so a conflict or a correction can name them."""
-    joined = joined or Joined(_read(_dir(db) / "joined.json", {}))
+    joined = joined or Joined(mapstore.joined(db))
     out: dict[str, dict] = {}
     canon_of_key: dict[str, str] = {}
 
@@ -461,16 +447,14 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
             c = card(f["about"])
             vs = joined.variants(f["variants"]) or doc_variants
             touch(c, r["label"], [])
-            fid = "F" + hashlib.sha256(
-                f"{r['uri']}|{f['line']}|{','.join(vs)}|{f['about']}|{f['attribute']}|{f['value']}".encode()
-            ).hexdigest()[:10]
             subject = f["about"] if len(members[_stem(f["about"])]) > 1 and re.search(r"\d$", f["about"]) else ""
-            c["facts"].append({"id": fid, "attribute": f["attribute"], "value": f["value"], "variants": vs,
+            c["facts"].append({"id": _fact_id(r, f, vs), "attribute": f["attribute"], "value": f["value"], "variants": vs,
                                "subject": subject, "source": f"{r['label']}:{f['line']}", "doc": r["label"]})
         for i in r["interfaces"]:
             item = {**i, "variants": doc_variants, "source": f"{r['label']}:{i['line']}"}
-            for end in {joined.name(i["from"]), joined.name(i["to"])} - {""}:
-                card(end)["interfaces"].append(item)
+            for end in dict.fromkeys((joined.name(i["from"]), joined.name(i["to"]))):  # a set would order cards by chance
+                if end:
+                    card(end)["interfaces"].append(item)
     for a in added(db) if extra is None else extra:
         if a["kind"] == "fact" and a.get("about"):
             c = card(a["about"])
@@ -635,11 +619,10 @@ def _find_conflicts(chat, db, data: dict, old: dict, workers: int) -> list[dict]
 
 async def _triage(kb, chat, files: list[dict], about: str, log) -> dict[str, str]:
     """uri -> read | background | off, decided from names and headings, `TRIAGE_DOCS` documents per call.
-    Kept in ``triage.json``; only documents it does not know yet are judged, unless the subject changed."""
+    Kept in ``map_triage``; only documents it does not know yet are judged, unless the subject changed."""
     from .surf import doc_label
 
-    path = _dir(kb.root) / "triage.json"
-    old = _read(path, {})
+    old = mapstore.triage(kb.root)
     if about and about != old.get("subject"):
         old = {"subject": about}
     kept = {f["name"]: old["documents"][f["name"]] for f in files if f["name"] in old.get("documents", {})}
@@ -660,8 +643,7 @@ async def _triage(kb, chat, files: list[dict], about: str, log) -> dict[str, str
             nums = {k: {int(x) for x in obj.get(k) or [] if str(x).isdigit()} for k in ("read", "background")}
             for i, f in enumerate(part, 1):
                 kept[f["name"]] = "read" if i in nums["read"] else "background" if i in nums["background"] else "off"
-        with _lock(kb.root):
-            _write(path, {"subject": subject, "documents": kept})
+        mapstore.set_triage(kb.root, subject, kept)
         n = list(kept.values())
         log(f"docmem map: subject: {subject}; {n.count('read')} documents to read, {n.count('background')} background, {n.count('off')} off topic")
     return kept
@@ -727,11 +709,12 @@ async def _build(kb, chat, *, workers: int, only: str, limit: int, force: bool, 
     db, t0 = kb.root, time.time()
     files = [store.node_props(n) for n in await store.nodes_of(
         kb, "DocFile", [str(r["name"]) for r in kb._rows(kb._nodes, "type = 'DocFile'")])]
+    mapstore.clean(db)
     have = {r["uri"]: r for r in records(db)}
     st = {"documents": len(files), "read": 0, "unchanged": 0, "removed": 0, "failed": 0, "empty": 0, "claims_rejected": 0}
-    for uri in set(have) - {f["name"] for f in files}:
-        _doc_file(db, uri).unlink(missing_ok=True)
-        st["removed"] += 1
+    gone = sorted(set(have) - {f["name"] for f in files})
+    mapstore.remove(db, gone)
+    st["removed"] = len(gone)
     sort = await _triage(kb, chat, files, about, log) if (about or len(files) >= TRIAGE_FROM) and not every else {}
     if sort:
         st["not_read"] = sum(sort[f["name"]] != "read" for f in files)
@@ -747,6 +730,7 @@ async def _build(kb, chat, *, workers: int, only: str, limit: int, force: bool, 
     todo = todo[:limit] if limit else todo
     others = ", ".join(doc_label(f["name"], str(f.get("title") or "")) for f in files[:150])
     texts: dict[str, dict[int, str]] = {}
+    links: dict[str, dict[int, tuple]] = {}
     auth_errs = _auth_errors()
     transient_errs = _transient_errors()
 
@@ -780,46 +764,48 @@ async def _build(kb, chat, *, workers: int, only: str, limit: int, force: bool, 
                     st["failed"] += 1
                     log(f"docmem map: not read: {label}: {e}"[:300])
                     continue
-                lines = numbered_lines(
-                    d["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in d["passages"]))
+                lines = numbered_lines(d["passages"], rows=_is_table(d["passages"]))
                 if not lines and any(p.get("status") == "unavailable" for p in d["passages"]):
                     done += 1
                     st["failed"] += 1
                     log(f"docmem map: not read: {label}: source unavailable"[:300])
                     continue
-                texts[f["name"]] = lines
+                texts[f["name"]], links[f["name"]] = lines, line_links(f["name"], d["passages"])
                 waiting[ex.submit(one, f)] = f
             if not waiting:
                 continue
             for job in wait(waiting, return_when=FIRST_COMPLETED).done:
                 f, (rec, err) = waiting.pop(job), job.result()
                 done += 1
+                where = links.pop(f["name"])
+                try:
+                    if rec is not None:
+                        mapstore.put(db, rec, kb.embedder, where)
+                except auth_errs:
+                    raise
+                except transient_errs as e:  # the embedding server
+                    rec, err = None, f"{rec['label']}: {e}"
                 if rec is None:
                     st["failed"] += 1
                     log(f"docmem map: not read: {err}"[:300])
                     continue
-                _write(_doc_file(db, f["name"]), rec)
                 st["empty" if rec["role"] == "nearly empty" else "read"] += 1
                 st["claims_rejected"] += rec["rejected"]
                 log(f"docmem map: [{done}/{len(todo)}] {rec['label']}: {len(rec['components'])} components, {len(rec['facts'])} facts")
     if join and records(db):
-        joined_path = _dir(db) / "joined.json"
-        old = _read(joined_path, {})
-        docs_newer = bool(old) and joined_path.exists() and any(
-            p.stat().st_mtime_ns > joined_path.stat().st_mtime_ns for p in (_dir(db) / "docs").glob("*.json")
-        )
-        if st["read"] or st["removed"] or not old or force or docs_newer:
+        old, state = mapstore.joined(db), mapstore.state(db)
+        if force or old.get("state") != state:
             data = _join_names(chat, db, {} if force else old)
             log(f"docmem map: names joined, {len(data['variants'])} variants ({time.time() - t0:.0f} s)")
             data.update(_overview(chat, db, data))
             log(f"docmem map: overview written, looking for conflicts ({time.time() - t0:.0f} s)")
             data["conflicts"] = _find_conflicts(chat, db, data, {} if force else old, workers)
-            data["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            with _lock(db):
-                _write(joined_path, data)
+            data["built_at"], data["state"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), state
+            mapstore.set_joined(db, data)
+            mapstore.compact(db)
     cs = cards(db)
     st.update(components=len(cs), facts=sum(len(c["facts"]) for c in cs.values()),
-              conflicts=len(_read(_dir(db) / "joined.json", {}).get("conflicts", [])), added=len(added(db)),
+              conflicts=len(mapstore.joined(db).get("conflicts", [])), added=len(added(db)),
               model_calls=chat.usage["calls"], seconds=round(time.time() - t0, 1))
     return st
 
@@ -861,7 +847,7 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
         whole += "\n" + res["text"]
         label = surf.doc_label(item["uri"], item.get("path", ""))
         doc = await documents.document(kb, item["uri"])
-        lines = numbered_lines(doc["passages"], rows=any(str(p["path"]).startswith("Rows of ") for p in doc["passages"]))
+        lines = numbered_lines(doc["passages"], rows=_is_table(doc["passages"]))
         sources_.append({"uri": item["uri"], "doc_sha256": item.get("doc_sha256", ""), "label": label,
                          "at": f"{label}:{_best_line(text, lines, res['text']) or item.get('line') or 1}"})
     if kind != "gap":
@@ -869,18 +855,18 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
         if missing:
             return {"error": f"{missing!r} is not in the text of {', '.join(handles)}; quote the source's own numbers"}
     if not variants and sources_:  # a document limited to one variant speaks for that variant
-        own = [set(Joined(_read(_dir(kb.root) / "joined.json", {})).variants(r["variants"], known=True))
-               for s in sources_ for r in [_read(_doc_file(kb.root, s["uri"]), {"variants": []})]]
+        limited = {r["uri"]: r["variants"] for r in mapstore.documents(kb.root)}
+        joined = Joined(mapstore.joined(kb.root))
+        own = [set(joined.variants(limited.get(s["uri"], []), known=True)) for s in sources_]
         variants = sorted(set.union(*own)) if all(own) else []
-    with _lock(kb.root):
+    with mapstore.lock(kb.root):
         same = _duplicate(kb.root, text, about, kind, target)
         if same:
             return {"error": f"already in the map: {same}"}
         rec = {"id": "A" + hashlib.sha256(f"{kind}|{about}|{target}|{text}".encode()).hexdigest()[:10], "kind": kind,
                "about": about, "text": text, "variants": list(variants), "sources": sources_, "target": target,
                "searched": list(searched), "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        with (_dir(kb.root) / "added.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        mapstore.add(kb.root, rec, kb.embedder)
     return {"added": rec["id"], "kind": kind, "about": about}
 
 
@@ -935,6 +921,41 @@ async def stale_ids(kb) -> set[str]:
             if any(s["uri"] not in now or (s["doc_sha256"] and now[s["uri"]] != s["doc_sha256"]) for s in a["sources"])}
 
 
+async def find(kb, text: str, n: int = 12, stale: set[str] = frozenset()) -> list[str]:
+    """The claims nearest in meaning to ``text``, a line each as the cards have them. What was reported wrong, or
+    is stale, is left out."""
+    vector = (await kb.embed_text([text]))[0]
+    hits = [h for table in (mapstore.CLAIMS, mapstore.ADDED) for h in await kb.search(table, query_vector=vector, limit=4 * n)]
+    joined, adds = Joined(mapstore.joined(kb.root)), {a["id"]: a for a in added(kb.root)}
+    out_of = {a["target"] for a in adds.values() if a["kind"] == "wrong"} | stale
+    claims = {x["id"]: (r, claim, x) for r in records(kb.root) for part, claim in
+              (("components", "component"), ("facts", "fact"), ("interfaces", "interface")) for x in r[part]}
+    out: list[str] = []
+    for h in sorted(hits, key=lambda h: h.score):
+        if a := adds.get(h.id):
+            if a["kind"] == "wrong" or a["id"] in out_of:
+                continue
+            line = f"- {a['id']} " + (f"{joined.name(a['about'])}: " if a["about"] else "") + a["text"] \
+                + "".join(f" `{s['at']}`" for s in a["sources"])
+        elif h.id in claims:  # else of a reading that was replaced meanwhile
+            r, claim, x = claims[h.id]
+            at, vs = f" `{r['label']}:{x['line']}`", joined.variants(x.get("variants") or r["variants"], known="variants" not in x)
+            if claim == "fact":
+                if (fid := _fact_id(r, x, joined.variants(x["variants"]) or joined.variants(r["variants"], known=True))) in out_of:
+                    continue
+                line = f"- {fid} {mapstore.words(claim, {**x, 'about': joined.name(x['about'])})}"
+            elif claim == "interface":
+                line = "- " + mapstore.words(claim, {**x, "from": joined.name(x["from"]), "to": joined.name(x["to"])})
+            else:
+                line = "- " + mapstore.words(claim, {**x, "name": joined.name(x["name"])})
+            line += (f" [{', '.join(vs)}]" if vs else "") + at
+        else:
+            continue
+        if line not in out:
+            out.append(line)
+    return out[:n]
+
+
 # ---------------------------------------------------------------- showing
 
 
@@ -979,7 +1000,7 @@ def _having(lines: list[str], words: str) -> list[str]:
 def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "", page: int = 1) -> str:
     """The overview, or with ``only`` one of `LISTS` in full (with ``words``: the entries that have them). Every section has a cap, so it stays a page however far the map grows; the rest is
     in the cards."""
-    data = _read(_dir(db) / "joined.json", {})
+    data = mapstore.joined(db)
     joined = Joined(data)
     recs, cs, adds = records(db), cards(db, joined), added(db)
     if not recs and not adds:
@@ -1055,7 +1076,7 @@ def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "", p
     n = sum(a["id"] not in stale for a in adds)
     if not recs:
         out[1] = "Made only from what readers added; `docmem map build` reads all documents."
-    left = [u for u, k in _read(_dir(db) / "triage.json", {}).get("documents", {}).items() if k != "read"]
+    left = [u for u, k in mapstore.triage(db).get("documents", {}).items() if k != "read"]
     if left:
         out += ["", f"{len(left)} documents on other subjects are not in this map; `docmem find` searches them too."]
     out += ["", f"Built from {len(recs)} documents; {len(facts)} facts, {n} additions by readers"
@@ -1065,7 +1086,7 @@ def render(db, stale: set[str] = frozenset(), only: str = "", words: str = "", p
 
 def render_card(db, query: str, stale: set[str] = frozenset(), words: str = "") -> str:
     """The card of the component a name means; with ``words`` only the facts and interfaces that have them."""
-    data = _read(_dir(db) / "joined.json", {})
+    data = mapstore.joined(db)
     cs = cards(db, Joined(data))
     name, c = find_card(cs, query)
     if c is None:
@@ -1161,6 +1182,10 @@ def main(argv=None) -> None:
     s.add_argument("--words", default="", help="only entries that have one of these words (with a component or --list)")
     s.add_argument("--page", type=int, default=1, help="page of a long --list")
     s.add_argument("--all", action="store_true", help="the same as --list components")
+    f = sub.add_parser("find", help="the claims of the map nearest in meaning to some words, with their sources")
+    add_db_argument(f)
+    f.add_argument("text", nargs="+", help="what you look for, in your own words")
+    f.add_argument("-n", type=int, default=12, help="how many (default 12)")
     d = sub.add_parser("add", help="add something you read that the map lacks")
     add_db_argument(d)
     d.add_argument("text", help="one short statement with the source's own numbers")
@@ -1174,12 +1199,15 @@ def main(argv=None) -> None:
     what.add_argument("--wrong", default="", metavar="ID", help="this map entry is wrong according to --from")
     d.add_argument("--searched", action="append", default=[], help="a query that found nothing (repeatable)")
     a, rest = ap.parse_known_args(argv)
-    if rest and (a.action != "show" or any(x.startswith("-") for x in rest)):
+    if rest and (a.action not in ("show", "find") or any(x.startswith("-") for x in rest)):
         ap.error(f"unrecognized arguments: {' '.join(rest)}")
     if rest:  # argparse closes the optional names at the first option: `show --db KB "inlet pump"`
-        a.component += rest
+        (a.component if a.action == "show" else a.text).extend(rest)
     store.configure(a.db)
     kb = store.kb_()
+    if (kb.root / "map" / "docs").exists() and mapstore.joined(kb.root) == {}:
+        store.log(f"docmem map: {kb.root / 'map'} is the map of an older docmem and is not used: build it again. What "
+                  "readers added to it is in added.jsonl there")
     if a.action == "build":
         from . import llm, sources
 
@@ -1195,6 +1223,12 @@ def main(argv=None) -> None:
             print(render(a.db, stale, a.list or "components", a.words, a.page))
         else:
             print("\n\n".join(render_card(a.db, c, stale, a.words) for c in a.component) or render(a.db, stale))
+            for c in a.component:
+                if find_card(cards(a.db), c)[1] is None and (near := asyncio.run(find(kb, c, 5, stale))):
+                    print(f"\nNearest in meaning to {c!r}:\n" + "\n".join(near))
+    elif a.action == "find":
+        text = " ".join(a.text)
+        print("\n".join(asyncio.run(find(kb, text, a.n, asyncio.run(stale_ids(kb)))) or ["Nothing: the map is empty."]))
     else:
         from . import sources
 

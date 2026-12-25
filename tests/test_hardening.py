@@ -3,14 +3,13 @@
 import asyncio
 import hashlib
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from docmem import gather, librarian, local_llm, sources, surf, sysmap
+from docmem import gather, librarian, local_llm, mapstore, sources, surf, sysmap
 
 
 def _run(coro):
@@ -18,7 +17,7 @@ def _run(coro):
 
 
 class _FakeKB:
-    """Minimal in-memory KB stub for sysmap/librarian/gather/surf unit tests without nanolance."""
+    """Minimal in-memory KB stub for sysmap/librarian/gather/surf unit tests; only the map's tables are real."""
 
     def __init__(self, root: Path, files: dict[str, dict] | None = None, passages: dict[str, list[dict]] | None = None):
         self.root = Path(root)
@@ -64,6 +63,14 @@ class _FakeKB:
         return False
 
     async def embed_text(self, texts):
+        return self.embed(texts)
+
+    @property
+    def embedder(self):
+        return self
+
+    @staticmethod
+    def embed(texts):
         out = []
         for t in texts:
             v = np.zeros(128, dtype=np.float32)
@@ -89,7 +96,7 @@ def fake_nodes_of(monkeypatch):
     monkeypatch.setattr(surf.store, "nodes_of", _nodes_of)
 
 
-# ---------------------------------------------------------------- 1. sysmap.build() concurrency, errors, joined.json
+# ---------------------------------------------------------------- 1. sysmap.build() concurrency, errors, joining
 
 
 def test_sysmap_build_clamps_workers_to_1_for_local_chat(tmp_path, monkeypatch, fake_nodes_of):
@@ -181,7 +188,7 @@ def test_sysmap_build_resilience_on_transient_errors_and_source_unavailable(tmp_
     assert st["read"] == 1
     assert st["failed"] == 4
     assert stages[:2] == ["join", "overview"]
-    assert (sysmap._dir(kb.root) / "joined.json").exists()
+    assert mapstore.joined(kb.root)["main"] == ["Pump P1"]
     assert any("bridge down" in ln for ln in logs)
     assert any("source gone during extract" in ln for ln in logs)
 
@@ -199,11 +206,10 @@ def test_sysmap_build_resilience_on_transient_errors_and_source_unavailable(tmp_
         _run(sysmap.build(kb_auth, _AuthFailChat(), workers=1, log=lambda *a: None))
 
 
-def test_sysmap_build_rebuilds_joined_when_doc_json_is_newer(tmp_path, monkeypatch, fake_nodes_of):
+def test_sysmap_build_joins_again_when_the_records_changed_since(tmp_path, monkeypatch, fake_nodes_of):
     db = tmp_path / "kb"
     uri = "file:///a.md"
     kb = _FakeKB(db, files={uri: {"name": uri, "title": "A", "sha256": "s1", "size": 50}})
-    doc_path = sysmap._doc_file(db, uri)
     rec = {
         "uri": uri,
         "label": "a.md",
@@ -218,14 +224,9 @@ def test_sysmap_build_rebuilds_joined_when_doc_json_is_newer(tmp_path, monkeypat
         "open": [],
         "rejected": 0,
     }
-    sysmap._write(doc_path, rec)
-    joined_path = sysmap._dir(db) / "joined.json"
-    sysmap._write(joined_path, {"variants": [], "components": [], "system": "old", "main": [], "key_documents": [], "not_covered": [], "conflicts": []})
-
-    # Make doc_path newer than joined_path while sha256/version are unchanged
-    old_ns = joined_path.stat().st_mtime_ns
-    os.utime(joined_path, ns=(old_ns - 5_000_000_000, old_ns - 5_000_000_000))
-    os.utime(doc_path, ns=(old_ns, old_ns))
+    mapstore.put(db, rec, _FakeKB)
+    mapstore.set_joined(db, {"system": "old", "state": mapstore.state(db)})
+    mapstore.put(db, rec, _FakeKB)  # the build that read it again was stopped before it joined
 
     calls = []
 
@@ -243,10 +244,10 @@ def test_sysmap_build_rebuilds_joined_when_doc_json_is_newer(tmp_path, monkeypat
 
     st = _run(sysmap.build(kb, _JoinChat(), workers=1, log=lambda *a: None))
     assert st["unchanged"] == 1 and st["read"] == 0
-    assert calls  # joined.json was rebuilt even with 0 reads/removals
-    assert sysmap._read(joined_path, {})["system"] == "rebuilt"
+    assert calls  # joined again even with 0 reads/removals
+    assert mapstore.joined(db)["system"] == "rebuilt"
 
-    # Subsequent build with older docs/*.json does NOT rebuild joined.json
+    # The next build finds nothing new to join
     calls.clear()
     st2 = _run(sysmap.build(kb, _JoinChat(), workers=1, log=lambda *a: None))
     assert st2["unchanged"] == 1 and not calls
@@ -392,7 +393,6 @@ def test_gather_named_word_boundaries_and_card_conflicts(tmp_path):
 
     # Reader-added --conflict in ## Sources that disagree is classified as conflict
     db = tmp_path / "kb"
-    (sysmap._dir(db)).mkdir(parents=True, exist_ok=True)
     rec = {
         "uri": "file:///a.md",
         "label": "a.md",
@@ -407,7 +407,7 @@ def test_gather_named_word_boundaries_and_card_conflicts(tmp_path):
         "open": [],
         "rejected": 0,
     }
-    sysmap._write(sysmap._doc_file(db, rec["uri"]), rec)
+    mapstore.put(db, rec, _FakeKB)
     add_conflict = {
         "id": "A1234567890",
         "kind": "conflict",
@@ -419,7 +419,7 @@ def test_gather_named_word_boundaries_and_card_conflicts(tmp_path):
         "searched": [],
         "ts": "2026-01-01T00:00:00+00:00",
     }
-    (sysmap._dir(db) / "added.jsonl").write_text(json.dumps(add_conflict) + "\n", encoding="utf-8")
+    mapstore.add(db, add_conflict, _FakeKB)
 
     items = gather._card(db, "Pump")
     facts = [x for x in items if not x.get("conflict")]
@@ -464,9 +464,9 @@ def test_gather_keeps_opened_doc_hits_beyond_limit_compares_full_tables_and_unca
             "open": [],
             "rejected": 0,
         }
-        sysmap._write(sysmap._doc_file(db, uri), rec)
-    sysmap._write(
-        sysmap._dir(db) / "joined.json",
+        mapstore.put(db, rec, _FakeKB)
+    mapstore.set_joined(
+        db,
         {
             "variants": [],
             "components": [],
@@ -585,7 +585,7 @@ def test_librarian_unread_precomputes_number_index_once(monkeypatch):
         return orig(src)
 
     monkeypatch.setattr(sysmap, "number_index", spy)
-    answer = "\n".join(f"- item value 42" for _ in range(25)) + "\n- invented 999"
+    answer = "\n".join("- item value 42" for _ in range(25)) + "\n- invented 999"
     bad = librarian.unread(answer, "measured value 42")
     assert len(calls) == 1
     assert len(bad) == 1 and "999" in bad[0]
@@ -615,7 +615,7 @@ def test_sysmap_fact_ids_are_10_hex_and_include_line_and_variants(tmp_path):
         "open": [],
         "rejected": 0,
     }
-    sysmap._write(sysmap._doc_file(db, uri), rec)
+    mapstore.put(db, rec, _FakeKB)
     cs = sysmap.cards(db)
     fids = [f["id"] for f in cs["Pump"]["facts"]]
     assert len(fids) == 3 and len(set(fids)) == 3
@@ -715,7 +715,7 @@ def test_duplicate_does_not_false_positive_on_empty_words(tmp_path):
         "open": [],
         "rejected": 0,
     }
-    sysmap._write(sysmap._doc_file(db, uri), rec)
+    mapstore.put(db, rec, _FakeKB)
     assert sysmap._duplicate(db, "ok 12 V", "Rail", "fact", "") == ""
 
 
@@ -739,9 +739,9 @@ def test_cards_canonicalizes_parents_and_render_card_filters_wrong_conflicts(tmp
         "open": [],
         "rejected": 0,
     }
-    sysmap._write(sysmap._doc_file(db, uri), rec)
-    sysmap._write(
-        sysmap._dir(db) / "joined.json",
+    mapstore.put(db, rec, _FakeKB)
+    mapstore.set_joined(
+        db,
         {
             "variants": [],
             "components": [
@@ -781,6 +781,7 @@ def test_cards_canonicalizes_parents_and_render_card_filters_wrong_conflicts(tmp
             "ts": "2026-01-01T00:00:00+00:00",
         },
     ]
-    (sysmap._dir(db) / "added.jsonl").write_text("\n".join(json.dumps(x) for x in adds) + "\n", encoding="utf-8")
+    for x in adds:
+        mapstore.add(db, x, _FakeKB)
     card_text = sysmap.render_card(db, "Valve")
     assert "Bad conflict claim" not in card_text
