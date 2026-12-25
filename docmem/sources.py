@@ -170,11 +170,7 @@ def _wikipedia_raw(oldid: int) -> bytes | None:
     """One English Wikipedia revision's wikitext (action=raw), fetched once per process: through the blob link of
     its passages when the open index has them, else directly."""
     uri = f"https://en.wikipedia.org/w/index.php?oldid={oldid}"
-    try:
-        raw = None if os.environ.get("DOCMEM_CA_BUNDLE") else _through_link(uri)
-    except FileNotFoundError:
-        return None
-    return fetch(wikipedia_raw_url(uri)) if raw is None else raw
+    return web_bytes(wikipedia_raw_url(uri), lambda: store.kb_().linked_bytes("DocPassage", uri) if store.is_open() else None)
 
 
 def web_reader_settings() -> None:
@@ -182,19 +178,20 @@ def web_reader_settings() -> None:
     os.environ.setdefault("NANOS3READER_HTTP_USER_AGENT", user_agent())
 
 
-def _through_link(uri: str) -> bytes | None:
-    """The source of a web document, read by nanolance through the index's blob link; None when the index has no
-    link to it or nanolance cannot read it. It tries once: ``fetch`` knows how long to wait for a busy server."""
-    if not store.is_open():
-        return None
+def web_bytes(url: str, linked, **options) -> bytes | None:
+    """What a web address gives, None when it is gone. ``linked`` reads it by nanolance through the index's blob link
+    (None: no such link); that is tried once, and ``fetch``, which knows how long to wait for a busy server, does it
+    (with ``options``) when it fails."""
     web_reader_settings()
     os.environ.setdefault("NANOS3READER_HTTP_RETRIES", "0")
-    try:
-        return store.kb_().linked_bytes("DocPassage", uri)
-    except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: a nanolance built without libcurl
-        if re.search(r": HTTP (404|410)\b", str(e)):
-            raise FileNotFoundError(uri) from e
-        return None
+    data = None
+    if not os.environ.get("DOCMEM_CA_BUNDLE"):
+        try:
+            data = linked()
+        except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: a nanolance built without libcurl
+            if re.search(r": HTTP (404|410)\b", str(e)):
+                return None
+    return fetch(url, **options) if data is None else data
 
 
 def converted(extractor: str | None) -> bool:

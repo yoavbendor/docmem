@@ -1,8 +1,8 @@
 # Wikipedia passages and images as Lance blob links
 
 A Lance **blob.v2 external** column holds a link (address, position, size) and no content. This page describes the links
-to Wikipedia: those of the passages, which are in every docmem index, and a trial of images, which is not in the index
-yet. The corpus is the 47 Apollo articles of `examples/apollo_titles.txt`, each at one pinned revision.
+to Wikipedia: those of the passages, which are in every docmem index, and those of the images, which `docmem scan-wiki
+--images` adds. The corpus is the 47 Apollo articles of `examples/apollo_titles.txt`, each at one pinned revision.
 `tools/wiki_blob_trial.py` runs it all again.
 
 ## Passages
@@ -22,10 +22,12 @@ libcurl, or Wikipedia asks for a pause) docmem downloads the page itself.
 | Is article text in the index? | no |
 | Is a changed or deleted source noticed? | yes: `changed` or `missing`, never the wrong text (tests) |
 
-## Images: a trial
+## Images
 
-An image's link is the original file, checked by the SHA-1 Wikipedia publishes. The code is `docmem/wikiblob.py`. The
-table has 997 uses of 902 images in 1.8 MB, and links to 2.9 GB of originals. All but one have a licence.
+An image's link is the original file, checked by the SHA-1 Wikipedia publishes. The code is `docmem/images.py`. The
+table has 1,004 uses of 901 images in 1.9 MB, and links to 2.9 GB of originals. All but one have a licence. Adding them
+to an index that already had the articles took 5 seconds and changed nothing about its passages: the same 20 passages
+with the same scores for 20 of 20 questions. A search takes about 5 ms once the model is loaded.
 
 The right image is in the first 5 results for **14 of 20** questions; the target was 16. The six that fail ask for
 something the caption does not say: "backpack that gave the astronaut air" for a picture captioned "portable life
@@ -37,6 +39,6 @@ written from the captions before the first search, not by an independent person.
 
 - Images that a template brings along are not found, only those named in the article's own wikitext.
 - When a server asks for a pause longer than a minute, nanolance and docmem wait one minute and ask again. Wikipedia's
-  image server asked for ten.
-- Only one image was read back from Wikipedia itself (correct, 300 KB): the server then refused the shared address this
+  image server asked for ten. `docmem images --save` then gives up on that server and says so.
+- Only one image was read back from Wikipedia itself (correct, 300 KB), in each of two runs: the server then refused the shared address this
   ran from. Reading, changed and missing images are otherwise tested against a local web server.

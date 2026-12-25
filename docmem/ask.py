@@ -1215,7 +1215,8 @@ def stats_main(argv=None):
     async def go():
         graph, _ = await store.engines()
         out = {"embed": cfg["embed"], "dims": cfg["dims"], "store": cfg["store"]}
-        for t in ("DocFile", "DocSection", "DocPassage", "DocUnit", "DocSummary", "DocEntity", "DocTopic", "DocGap"):
+        for t in ("DocFile", "DocSection", "DocPassage", "DocUnit", "DocImage", "DocSummary", "DocEntity", "DocTopic",
+                  "DocGap"):
             out[t] = graph.count_nodes(t)
         size = {}
         for root in (a.db / "store", a.db / "system" / "databases"):

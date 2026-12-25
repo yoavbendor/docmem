@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlparse
 PASSAGES = "passages"
 SECTIONS = "DocSection_path"
 UNITS = "units"
+IMAGES = "images"
 ENTITIES = "DocEntity_name"
 SECTION_CENTROIDS = "DocSection_centroid"
 FILE_CENTROIDS = "DocFile_centroid"
@@ -146,7 +147,7 @@ _models = None
 
 def models():
     """The DataPoint types (DocFile, DocSection, DocPassage, DocEntity, DocSummary, DocTopic, DocGap,
-    DocTarget)."""
+    DocTarget, DocImage)."""
     global _models
     if _models is None:
         from pydantic import Field
@@ -246,7 +247,31 @@ def models():
             section: DocSection
             metadata: dict = {"index_fields": [], "identity_fields": ["key"]}
 
-        _models = (DocFile, DocSection, DocPassage, DocEntity, DocSummary, DocTopic, DocGap, DocTarget)
+        class DocImage(DataPoint):
+            """A picture a document shows, once per place (docmem.images)."""
+            name: str  # the document's URI
+            key: str
+            path: str  # enclosing heading path
+            line: int = 0  # in the document; 0 when not known
+            caption: str = ""
+            alt: str = ""
+            file: str = ""  # the picture's file name
+            source: str  # its address
+            hash: str = ""  # "sha256:..." or "sha1:..." of the file, "" when not known
+            size: int = 0
+            mime: str = ""
+            width: int = 0
+            height: int = 0
+            author: str = ""
+            licence: str = ""
+            licence_url: str = ""
+            embed_text: str = Field(default="", exclude=True)
+            metadata: dict = {"table": IMAGES, "index_fields": ["embed_text"], "identity_fields": ["key"]}
+
+            def link(self):
+                return _file_address(self.source) if self.source.startswith("file://") else self.source, None, None
+
+        _models = (DocFile, DocSection, DocPassage, DocEntity, DocSummary, DocTopic, DocGap, DocTarget, DocImage)
     return _models
 
 
@@ -316,6 +341,11 @@ def uri_path(uri: str) -> Path:
     return Path(unquote(u.path))
 
 
+def _file_address(uri: str) -> str:
+    """A file:// URI as nanolance takes it: the path as it stands, not %-encoded."""
+    return f"file://{unquote(urlparse(uri).path)}"
+
+
 def source_link(uri: str, offset: int, length: int, extractor: str) -> tuple[str, int | None, int | None] | None:
     """(address, position, size) of the source bytes a span is made from: the span itself in a text file, else the
     whole source (no position and size). None for a source that a plain read does not give: a page behind a login
@@ -323,7 +353,7 @@ def source_link(uri: str, offset: int, length: int, extractor: str) -> tuple[str
     from . import sources
 
     if uri.startswith("file://"):
-        path = f"file://{unquote(urlparse(uri).path)}"  # nanolance takes the path as it stands, not %-encoded
+        path = _file_address(uri)
         if sources.converted(extractor):
             return path, None, None
         return (path, offset, length) if length else None
