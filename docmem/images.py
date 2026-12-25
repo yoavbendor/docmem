@@ -5,8 +5,8 @@
     docmem images --db DB --look                                  # look at the pictures too, for the next searches
 
 A scanner reports the images a document shows (records of type "image"): `docmem scan` those of Markdown files
-and, with ``--reader docx`` and ``--reader pdf``, of Word and PDF files, `docmem scan-wiki --images` those of
-Wikipedia. The indexer keeps each in the ``images`` table
+and, with ``--reader docx``, ``--reader pdf`` and ``--reader visio``, of Word, PDF and Visio files, `docmem scan-wiki
+--images` those of Wikipedia. The indexer keeps each in the ``images`` table
 (``store.IMAGES``): caption, heading path, size, author and licence, a vector of the path and caption, and a Lance
 blob.v2 link to the picture file. The picture itself is never stored.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import hashlib
 import itertools
 import json
@@ -385,7 +386,7 @@ def render(found: list[dict]) -> str:
                   f"   {x['source']}" + (f" ({about})" if about else "")]
         if "status" in x:
             lines.append(f"   [status: {x['status']}]" + (f" {x['saved']}" if x.get("saved") else ""))
-    return "\n".join(lines) or "No images in this index. `docmem scan` reports those of Markdown, Word and PDF files, `docmem scan-wiki " \
+    return "\n".join(lines) or "No images in this index. `docmem scan` reports those of Markdown, Word, PDF and Visio files, `docmem scan-wiki " \
         "--images` those of Wikipedia; index again to add them."
 
 
@@ -409,8 +410,11 @@ def main(argv=None) -> None:
     if a.look:
         done = asyncio.run(looks.look(kb, kb._nodes_where(types=["DocImage"]), lambda some: read_all(kb, some),
                                       lambda line: print(line, file=sys.stderr, flush=True)))
+        why = Counter(x["why"] for x in done["not_readable"])
         for x in done["not_readable"]:
-            print(f"docmem images: not looked at: {x['source']} ({x['why']})", file=sys.stderr)
+            if count := why.pop(x["why"], 0):
+                print(f"docmem images: not looked at: {x['source']}{f' and {count - 1} more' if count > 1 else ''} ({x['why']})",
+                      file=sys.stderr)
         if not a.text:
             print(json.dumps(done, ensure_ascii=False, indent=2) if a.json else _looked(done))
             return
@@ -424,7 +428,7 @@ def main(argv=None) -> None:
             data, x["status"] = read(kb, x)
         except (OSError, sources.SourceUnavailable) as e:  # a busy or unreachable server, or a file it will not give
             x["status"] = f"unavailable: {e}"
-            if getattr(e, "code", None) in (None, 429, 503):
+            if host and getattr(e, "code", None) in (None, 429, 503):
                 refused[host] = e
             continue
         if data:

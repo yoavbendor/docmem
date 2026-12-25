@@ -174,4 +174,6 @@ def test_reporting_pictures_changes_no_text_and_each_can_be_read(tmp_path, reade
     for r in images:
         address, _, part = r["source"].partition("#")
         assert address == f.as_uri() and r["hash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
-        assert tuple(r["path"]) in paths and reader.picture(raw, part)
+        assert tuple(r["path"]) in paths and part
+        if reader.short != "visio":  # drawn by LibreOffice, from a complete file: tests/test_visio_images.py
+            assert reader.picture(raw, part)

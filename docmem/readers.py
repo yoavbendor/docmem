@@ -386,7 +386,7 @@ def _builtins():
                     sample=office.docx_sample, pictures=office.docx_pictures, picture=office.docx_picture))
     register(Reader("vsdx-md/1", "visio", (".vsdx", ".vsdm"), office.vsdx_markdown,
                     "Visio drawings: per page, the shapes' texts and what is connected to what", links=False,
-                    sample=office.vsdx_sample))
+                    sample=office.vsdx_sample, pictures=office.vsdx_pictures, picture=office.vsdx_picture))
     register(Reader(structured.CSV, "csv", (".csv",), _structured(structured.CSV), "CSV: one row per passage",
                     sample=_csv_sample))
     register(Reader(structured.EXCEL, "excel", (".xlsx", ".xlsm"), _structured(structured.EXCEL), "Excel rows"))

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 # Formats converted to PDF before the PyMuPDF figure pipeline runs.
@@ -19,6 +21,10 @@ def needs_libreoffice_pdf_conversion(path: Path) -> bool:
     return path.suffix.lower() in OFFICE_PDF_SUFFIXES
 
 
+TIMEOUT = 180  # seconds for one document
+
+
+@lru_cache(maxsize=1)
 def resolve_libreoffice_from_module() -> str | None:
     """Try environment-modules path: module load libreoffice; command -v soffice."""
     shell_snippet = (
@@ -68,6 +74,24 @@ def resolve_libreoffice_cmd(explicit_bin: str | None = None) -> str | None:
     return resolve_libreoffice_from_module()
 
 
+@lru_cache(maxsize=1)
+def _profile() -> tempfile.TemporaryDirectory[str]:
+    """Settings of our own, for this process: with the user's, nothing is converted while their LibreOffice is open."""
+    return tempfile.TemporaryDirectory(prefix="docmem_lo_profile_")
+
+
+def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=TIMEOUT)
+        except BaseException as e:
+            os.killpg(proc.pid, signal.SIGKILL)  # soffice is a script: the program is its child
+            if isinstance(e, subprocess.TimeoutExpired):
+                raise RuntimeError(f"LibreOffice did not finish in {TIMEOUT} seconds") from e
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def convert_with_libreoffice(
     *,
     libreoffice: str,
@@ -78,6 +102,7 @@ def convert_with_libreoffice(
 ) -> Path:
     cmd = [
         libreoffice,
+        f"-env:UserInstallation={Path(_profile().name).as_uri()}",
         "--headless",
         "--convert-to",
         convert_to,
@@ -85,7 +110,7 @@ def convert_with_libreoffice(
         str(outdir),
         str(input_path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = _run(cmd)
     if proc.returncode != 0:
         raise RuntimeError(
             "LibreOffice conversion failed.\n"
@@ -118,10 +143,8 @@ def prepare_pdf_input(
     libreoffice = resolve_libreoffice_cmd(libreoffice_bin)
     if not libreoffice:
         raise RuntimeError(
-            "Input is not a PDF and LibreOffice executable was not found.\n"
-            "Searched: DOCMEM_LIBREOFFICE_BIN, PATH entries (libreoffice/soffice), "
-            "and common install paths.\n"
-            "Set --libreoffice-bin /path/to/soffice or export DOCMEM_LIBREOFFICE_BIN."
+            f"LibreOffice, which converts {input_path.suffix} files, was not found: put it on the PATH "
+            "or name its program in DOCMEM_LIBREOFFICE_BIN"
         )
 
     tmpdir = tempfile.TemporaryDirectory(prefix="sas_lo_pdf_")
