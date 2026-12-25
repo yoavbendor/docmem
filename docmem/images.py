@@ -2,6 +2,7 @@
 
     docmem images --db DB "how the lander is steered"             # the nearest pictures: caption, place, address
     docmem images --db DB "how the lander is steered" --save DIR  # and the picture files, each checked by its hash
+    docmem images --db DB --bridge                                # add those of SharePoint documents already indexed
     docmem images --db DB --look                                  # look at the pictures too, for the next searches
 
 A scanner reports the images a document shows (records of type "image"): `docmem scan` those of Markdown files
@@ -24,15 +25,17 @@ import hashlib
 import itertools
 import json
 import mimetypes
+import os
 from pathlib import Path
 import re
 import sys
+from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlsplit
 
 import mwparserfromhell
 import numpy as np
 
-from . import looks, readers, sources, store
+from . import bridge_pictures, looks, readers, sources, store
 from .extract.wikiplain import HEADING
 from .extract.wikivalues import render_values
 from .kb import Hit
@@ -311,6 +314,8 @@ def _together(by_words: np.ndarray, by_looks: np.ndarray) -> np.ndarray:
 def _whole(kb, image: dict) -> tuple[bytes, str]:
     """(the file the address names, status): for a picture in a document, the document. See ``read``."""
     address = image["source"].partition("#")[0]
+    if store.BRIDGE_PICTURE.match(image["source"]):
+        return bridge_pictures.read_file(address, image["hash"])
     if address.startswith("file://"):
         try:
             data = store.uri_path(address).read_bytes()
@@ -329,9 +334,16 @@ def _whole(kb, image: dict) -> tuple[bytes, str]:
 def _within(image: dict, data: bytes) -> bytes | None:
     """The picture in the file ``_whole`` gave."""
     address, _, part = image["source"].partition("#")
+    if store.BRIDGE_PICTURE.match(image["source"]):
+        return bridge_pictures.cut(data, part)
     if not part or not address.startswith("file://"):
         return data
     return readers.for_path(store.uri_path(address), readers.all_readers()).picture(data, part)
+
+
+def unreachable(e: BaseException) -> bool:
+    """Whether a server did not answer at all."""
+    return isinstance(e, (URLError, TimeoutError, ConnectionError)) and not isinstance(e, HTTPError)
 
 
 def read(kb, image: dict) -> tuple[bytes, str]:
@@ -346,9 +358,16 @@ def read_all(kb, found: list[dict]):
     """``read`` for many pictures, as (image, file, status): a document with many of them is read and checked once. A
     picture that cannot be cut from its document has the error as its status."""
     document = lambda x: (x["source"].partition("#")[0], x["hash"])  # noqa: E731
+    down = ""  # why the bridge cannot be reached; it is not asked again, since each try waits
     for _, some in itertools.groupby(sorted(found, key=document), document):
         whole = None
         for x in some:
+            if whole is None and store.BRIDGE_PICTURE.match(x["source"]):
+                try:
+                    whole = (b"", down) if down else _whole(kb, x)
+                except (Exception, sources.SourceUnavailable) as e:
+                    whole = b"", f"{type(e).__name__}: {e}"
+                    down = whole[1] if unreachable(e) else ""
             whole = whole or _whole(kb, x)
             data, status = whole
             try:
@@ -400,13 +419,26 @@ def main(argv=None) -> None:
     ap.add_argument("--save", type=Path, metavar="DIR", help="also save the picture files there (web images are downloaded)")
     ap.add_argument("--look", action="store_true", help="look at the new and changed pictures in local files, so that searches "
                     "find them by what they show (the first time downloads a model of about 1.5 GB)")
+    ap.add_argument("--bridge", action="store_true", help="add the pictures of the SharePoint Word, PDF and Visio files and "
+                    "published drawings already indexed; the text is not indexed again")
     ap.add_argument("--words-only", action="store_true", help="search by what is said about the pictures, even if they were looked at")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    if not a.text and not a.look:
-        ap.error("say what the picture shows, or --look")
+    if not (a.text or a.look or a.bridge):
+        ap.error("say what the picture shows, or --look or --bridge")
     store.configure(a.db)
     kb = store.kb_()
+    if os.environ.get("DOCMEM_CACHE_DIR") or (a.db / "source-cache").is_dir():
+        sources.enable_disk_cache(a.db)  # the PDFs of SharePoint's Word files are there
+    if a.bridge:
+        done = asyncio.run(bridge_pictures.collect(kb, lambda line: print(line, file=sys.stderr, flush=True)))
+        for x in done["failed"]:
+            print(f"docmem images: no pictures of {x['title']} ({x['why']})", file=sys.stderr)
+        if not (a.text or a.look):
+            print(json.dumps(done, ensure_ascii=False, indent=2) if a.json else
+                  f"{done['pictures']} pictures in {done['documents']} documents; {done['already_known']} documents already "
+                  f"known, {len(done['failed'])} failed.")
+            return
     if a.look:
         done = asyncio.run(looks.look(kb, kb._nodes_where(types=["DocImage"]), lambda some: read_all(kb, some),
                                       lambda line: print(line, file=sys.stderr, flush=True)))

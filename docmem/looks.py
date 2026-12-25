@@ -5,7 +5,7 @@ SigLIP 2 (Google, Apache 2.0) gives a picture and a sentence vectors that can be
 fastembed. ``look`` downloads it, about 1.5 GB, and nothing else does. The ``looks_siglip2`` table holds one vector per
 row of the ``images`` table and the hash of the file it was made from, never the picture.
 
-Only pictures in local files are looked at: one on the web would have to be downloaded first.
+Only pictures in local files and behind the local bridge are looked at: one on the web would have to be downloaded first.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import sys
 
 import numpy as np
 import pyarrow as pa
+
+from . import store
 
 MODEL, DIMS = "google/siglip2-base-patch16-224", 768
 TABLE = "looks_siglip2"  # another model needs another table: its vectors cannot be compared with these
@@ -83,7 +85,7 @@ async def look(kb, rows: Iterable[dict], read: Callable[[list[dict]], Iterator[t
     """Bring the table up to date with ``rows``, the index's images: look at those that are new or whose file changed,
     forget those that are gone. ``read`` gives (image, its file, status) for the local images it is given."""
     rows = list(rows)
-    local = [x for x in rows if x["source"].startswith("file://")]
+    local = [x for x in rows if x["source"].startswith("file://") or store.BRIDGE_PICTURE.match(x["source"])]
     table = kb._vectors(TABLE)
     have = {r["id"]: r["hash"] for r in kb._rows(table, columns=["id", "hash"])} if table is not None else {}
     done = {"looked_at": 0, "unchanged": 0, "on_the_web": len(rows) - len(local), "not_readable": [], "forgotten": 0}

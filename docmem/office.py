@@ -357,7 +357,7 @@ def vsdx_pictures(raw: bytes, path: Path) -> tuple[str, list[dict]]:
         if background:
             continue
         name = " ".join(page.page_name.split()) or f"Page {page.page_num}"
-        where = {"path": [name]} if block is None else {"offset": starts[block]}
+        where = {"path": [name]} if block is None else {"offset": starts[block], "page_name": name}
         out.append({**where, "part": f"page={number}", "file": f"{path.stem} - {name}.png", "mime": "image/png",
                     "nearby": words(" ".join(texts), 120)})
     return _joined(blocks), out

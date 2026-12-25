@@ -9,7 +9,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from . import confluence, crawl, docx_pdf, mediawiki, scan, scan_confluence, scan_mediawiki, sources, store, structured
+from . import bridge_pictures, confluence, crawl, docx_pdf, mediawiki, scan, scan_confluence, scan_mediawiki, sources, store, structured
 from .documents import filename_from_source
 
 
@@ -68,6 +68,7 @@ def _rebuild(args):
         kind = 'bridge'
         discovered.extend(crawl.bridge_links(records, page['title']))
         info = sources._bridge_version(site.info()['index'], page['revid']) if page['title'].startswith('SharePoint/') else None
+        bridge_pictures.add(records, (info or {}).get('name') or '')
         filename = (info.get('name') if info else None) or filename_from_source(page['title'])
         if docx_pdf.is_docx(page['title'], info):
             prepared_uri = docx_pdf.index_docx(site.info()['index'], page['revid'], page['title'], args,

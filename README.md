@@ -111,7 +111,8 @@ Published Visio `File:` pages can be added as priority crawl heads using their l
 page-by-page shapes, and connector descriptions, including inferred and unresolved endpoints. The crawler
 indexes those sections and enriches them like other pages; generated descriptions and inferred connectors
 are not verified diagram facts. `docmem media 'File:Drawing.vsdx'` returns JSON with the current original
-and PNG URLs and the text revision URI. The PNG is not embedded or searched as an image by docmem. The
+and PNG URLs and the text revision URI. `docmem images` finds the pages of the original
+([SharePoint](#pictures-in-sharepoint-documents)), not this PNG. The
 bridge currently publishes a preview of one page, although it can expose extracted text from other pages.
 For exhaustive agent access, `docmem documents --db ~/kb --visio` lists indexed Visio document revisions;
 each entry includes the indexed description's revision URI and section, plus current bridge image and
@@ -330,7 +331,7 @@ never the file. Images appear only in `docmem images`; `find`, `ask` and the oth
 An index that already holds the documents gets their images from the next scan, without embedding the text again. A
 changed picture is noticed by the next scan of a local file, and by `--save`, which says `changed` and saves nothing. An
 image on the web that a Markdown file shows has no known hash and is saved as `unverified`. Images in
-HTML, Confluence, SharePoint and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
+HTML, Confluence and other wikis are not reported yet. On Wikipedia the right picture was in the first 5
 for 14 of 20 questions ([docs/WIKI_BLOBS.md](docs/WIKI_BLOBS.md)).
 
 ### Pictures in Word and PDF files
@@ -357,6 +358,23 @@ page is left out. Scanning only reads the file. `--save` and `--look` draw the p
 what is on it: 0.2 to 0.6 seconds per file on this sandbox, then about 0.1 per further page. LibreOffice is searched on the
 `PATH`, in the usual places and with `module load libreoffice`, or name it in `DOCMEM_LIBREOFFICE_BIN`. Without it the
 search still works and says why no picture was saved. LibreOffice's drawing can differ from Visio's in fonts and effects.
+
+### Pictures in SharePoint documents
+
+```sh
+docmem images --db ~/kb --bridge     # once: the pictures of the SharePoint documents already indexed
+```
+
+The crawler, `docx-pdf` and `rebuild` record the pictures of the documents they index; `--bridge` adds those of documents
+indexed before, without indexing their text again. It reads each file once through the local bridge and may run again: only
+documents without pictures are read. Covered are Word files (from the PDF docmem keeps of each version, so `docx-pdf`
+comes first), PDF files, Visio files on SharePoint if the bridge gives the file itself, and the original of each published
+drawing (`File:` page). `--look` and `--save` read the files through the bridge too.
+
+The bridge gives the current file, so a picture is recorded only while the bridge still has the indexed revision, with the
+SHA-256 of the file it was found in. After the file changes its pictures read `changed` and are not saved, until the
+document is crawled again. A Word file's PDF that has left the source cache reads `missing`; `docx-pdf` makes it again.
+The path of a picture is the page's heading in the indexed text, or the file name and page. There is no Lance link.
 
 On eight public PDFs (1,466 pages of papers, a chip datasheet and manual, a scanned NASA report) this found 602 pictures;
 all 51 that were read back were right by their hash. The right one was in the first 5 for 13 of 20 questions.

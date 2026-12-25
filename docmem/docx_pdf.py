@@ -155,6 +155,8 @@ def index_docx(index, revid, title, args, source_sha256=None, prepare_only=False
     if prepare_only:
         return uri
     records = records_for(uri, title, file_name)
+    from . import bridge_pictures
+    bridge_pictures.add(records, file_name)
     from .crawl import index_records
     result = index_records(records, args)
     if result and result.get('enrich_gap_sections'):
