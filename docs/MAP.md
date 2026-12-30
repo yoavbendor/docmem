@@ -143,6 +143,23 @@ keeps what it has read. `docmem compact` also tidies these tables.
 To start again, delete the `map_*` folders in `<KB>/store` while nothing uses the KB: the documents and the index are
 untouched, but readers' additions are lost. A map made by an older docmem (`<KB>/map`) is not read: build it again.
 
+## Symbolic queries (`docmem query`)
+
+When a question needs multi-hop joins, transitive hierarchy/connectivity, counts, or deterministic unit-aware conflict
+checks over the compiled map, run `docmem query`:
+
+```bash
+docmem query --formalism                                             # list predicates, rules, and examples
+docmem query --db "$KB" "part_of_trans(P, feed_system)."             # transitive part hierarchy
+docmem query --db "$KB" "connected_trans(pdu, Target)." --proof      # multi-hop reachability with proof tree
+docmem query --db "$KB" --conflicts --verify                         # unit-aware conflicts verified against disk
+docmem query --db "$KB" "count(P, part_of_trans(P, feed_system), N)." --json
+```
+
+Pass `--scope <name>` to include verified modeling facts (`req`, `state_trans`) from `.sessions/<name>.facts.json`,
+or `--facts` to inspect the compiled Datalog facts. An empty result means no compiled map fact matched—fall back to
+`docmem find` and `docmem read` for prose details or uncovered subjects.
+
 ## Limits
 
 - The model decides what is a component and which names are the same. Look at the overview once after a build.

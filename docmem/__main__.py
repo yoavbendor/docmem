@@ -53,6 +53,7 @@ USAGE = """usage: docmem <command> ...
   trace      zero-URI-read graph trace (links, references, entities) from a handle, ID, or URI
   note       pin or list verified facts with citations in a lightweight research session
   map        the system map: build it from the documents, show the overview or a component's card, add to it
+  query      symbolic Datalog queries with proof trees and unit-aware conflict checks over the system map
   librarian  an agent that answers a request with sources (Claude Haiku or stronger, outside Claude Code)
   gather     collect the facts for a request with sources; made for small local models, which only pick from lists
   scope      create, inspect, or delete named project document scopes (zero LLM, zero URI reads)
@@ -65,7 +66,6 @@ USAGE = """usage: docmem <command> ...
 
 _COMMAND_HINTS = {
     "search": "find",
-    "query": "find",
     "lookup": "find",
     "get": "read",
     "open": "read",
@@ -83,7 +83,7 @@ _COMMAND_HINTS = {
 }
 
 _ALL_COMMANDS = (
-    "find", "read", "outline", "trace", "note", "map", "gather", "librarian", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
+    "find", "read", "outline", "trace", "note", "map", "query", "gather", "librarian", "scope", "next-fact", "models", "catalog", "ask", "identifiers",
     "kwsearch", "documents", "get-next-document", "get-next-section", "export", "vault", "units", "relationships", "media", "images", "topology",
     "linked-documents", "stats",
     "compact", "relink", "index", "scan", "scan-structured", "scan-wiki", "scan-confluence", "scan-mediawiki",
@@ -134,6 +134,8 @@ def main():
         from .images import main as m
     elif cmd == "map":
         from .sysmap import main as m
+    elif cmd == "query":
+        from .query import main as m
     elif cmd == "librarian":
         from .librarian import main as m
     elif cmd == "gather":
