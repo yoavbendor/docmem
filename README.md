@@ -947,6 +947,7 @@ docmem map show  --db "$HOME/.local/share/docmem/kb"            # the overview, 
 docmem map show  --db "$HOME/.local/share/docmem/kb" "inlet pump"   # one component: facts, variants, sources
 docmem map find  --db "$HOME/.local/share/docmem/kb" "what limits the flow"   # single claims, nearest in meaning
 docmem map add   --db "$HOME/.local/share/docmem/kb" "Relief opens at 8 bar" --about "inlet pump" --from H3
+docmem query     --db "$HOME/.local/share/docmem/kb" --diff "Rig A" "Rig B"   # symbolic variant diff, --tree, --paths, --rollup, --conflicts, or Datalog
 ```
 
 - **Build** reads each document once (one model call per 24,000 characters), then joins the names and looks for
@@ -955,8 +956,12 @@ docmem map add   --db "$HOME/.local/share/docmem/kb" "Relief opens at 8 bar" --a
 - **It grows by documents and by readers.** A later build reads only what changed. `map add` takes a fact, a
   `--conflict`, a `--gap` or a correction (`--wrong ID`) from a reader, who must have read the source in the same
   session; numbers are checked, duplicates refused, and an addition whose document changed is marked stale.
+- **Symbolic queries (`docmem query`):** compiles the map (and optional `--scope` modeling facts) into stratified
+  Datalog with proof trees, SI unit- and bound-aware conflict checks (`--conflicts --verify`), variant diffs (`--diff`),
+  hierarchy/path traces (`--tree`, `--paths`), multiplicity-weighted SI rollups (`--rollup`), and 3-arg `fact(S, R, O)`
+  triples (`docmem query --formalism`).
 - **The overview stays a page**: each section is capped, the detail is in the component cards.
-- The map holds claims and line numbers under `<db>/map`, no passage text, and never changes how search ranks.
+- The map holds claims and line numbers in Lance tables under `<db>/store`, no passage text, and never changes how search ranks.
 
 On a test with 35 technical files the map helped a small agent with open requests, and LLM enrichment (`--enrich`) added
 nothing measurable ([results](docs/eval/2026-12-21-librarian/RESULTS.md)). Build the map first.
