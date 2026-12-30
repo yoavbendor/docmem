@@ -18,8 +18,11 @@ Add the KB path to every command, written out: `docmem find "relief valve" --db 
 | 4 | `docmem read H1 H2` or `docmem read unit_b/cards.csv:5` | the text itself, checked against the source. `docmem read unit_b/cards.csv` gives the whole document: use it for a complete list, and read the list of each variant to compare them |
 | 5 | `docmem map add "<fact>" --about "<component>" --from H1` | gives the next reader what the map lacked |
 
-`docmem outline H1` lists a document's sections, `docmem trace H1` its links. `--session <name>` keeps your handles apart
-from another agent's. `find --scope <name>` stays in a saved scope.
+`docmem outline H1` lists a document's sections, `docmem trace H1` its links, and `docmem query` runs exact symbolic
+checks over the map: presets `--schema`, `--tree "<part>"`, `--paths "<from>"`, `--diff "<varA>" "<varB>"`,
+`--rollup <attr> --under "<part>"`, `--conflicts`, or 3-arg Datalog `'fact(P, part_of_trans, skid), fact(P, power, V).'`
+(`--formalism` lists all predicates). `--session <name>` keeps your handles apart from another agent's. `find --scope <name>`
+stays in a saved scope.
 
 ## How to work
 

@@ -245,13 +245,76 @@ def _card(db, name: str) -> list[dict]:
     return out
 
 
+def _symbolic_diff(fb, va: str, vb: str) -> list[dict]:
+    from . import query as qmod
+
+    d = qmod.diff_variants(fb, va, vb)
+    lines: list[tuple[str, list[str]]] = []
+    if d["only_in_a"]:
+        names = ", ".join(f"{x['part']} (x{x['count']})" for x in d["only_in_a"])
+        lines.append((f"In {d['variant_a']} but not in {d['variant_b']}: {names}", [x["source"] for x in d["only_in_a"] if x["source"]]))
+    if d["only_in_b"]:
+        names = ", ".join(f"{x['part']} (x{x['count']})" for x in d["only_in_b"])
+        lines.append((f"In {d['variant_b']} but not in {d['variant_a']}: {names}", [x["source"] for x in d["only_in_b"] if x["source"]]))
+    for x in d["count_diffs"]:
+        lines.append((f"{x['part']} count: {d['variant_a']} x{x['count_a']} / {d['variant_b']} x{x['count_b']}", x["sources"]))
+    for x in d["attribute_diffs"]:
+        srcs = [s for s in (x["source_a"], x["source_b"]) if s]
+        lines.append((f"{x['part']} {x['attribute']}: {d['variant_a']}={x['val_a']} / {d['variant_b']}={x['val_b']}", srcs))
+    if not lines:
+        return []
+    all_srcs = ", ".join(dict.fromkeys(s for _, ss in lines for s in ss)) or "system map"
+    return [{"text": txt, "source": (", ".join(dict.fromkeys(ss)) if idx > 0 and ss else all_srcs)}
+            for idx, (txt, ss) in enumerate(lines)]
+
+
+def _symbolic_offered(fb, chosen: list[str]) -> list[dict]:
+    from . import query as qmod
+
+    out: list[dict] = []
+    seen_cf: set[tuple[str, str, str, str]] = set()
+    for name in chosen:
+        atom = qmod._resolve_entity_atom(fb, name)
+        if not atom:
+            continue
+        # Unit- & bound-aware deterministic conflicts
+        for (part, attr, var, id1, val1, id2, val2) in fb.rows("attr_conflict"):
+            if part != atom or (part, attr, id1, id2) in seen_cf:
+                continue
+            seen_cf.add((part, attr, id1, id2))
+            s1 = fb.provenance.get(id1, {}).get("source", "")
+            s2 = fb.provenance.get(id2, {}).get("source", "")
+            src = ", ".join(dict.fromkeys(s for s in (s1, s2) if s)) or f"map card {name}"
+            out.append({"text": f"{name}: {attr} disagrees [{var}]: {val1} vs {val2}", "source": src, "conflict": True})
+        # Multi-hop interface chains (>= 2 hops, which single cards do not show)
+        for path in qmod.trace_paths(fb, atom)["paths"][:8]:
+            if len(path["hops"]) >= 2:
+                chain = path["from"] + " " + " ".join(
+                    f"--[{h['medium'] or h['name'] or 'link'}]--> {h['to']}" for h in path["hops"]
+                )
+                src = ", ".join(dict.fromkeys(path["sources"])) or f"map card {name}"
+                out.append({"text": f"{name} path: {chain}", "source": src})
+        # Hierarchical SI rollups rooted at this component
+        for (root, attr, var, tot, dim, status), pnode in fb.rows("budget_rollup").items():
+            if root != atom:
+                continue
+            srcs = [fb.provenance[fid]["source"] for fid in pnode.fact_ids() if fid in fb.provenance and fb.provenance[fid].get("source")]
+            src = ", ".join(dict.fromkeys(srcs)) or f"map card {name}"
+            out.append({"text": f"{name}: {attr} subtree total [{var}]: {tot:g} ({dim}, {status})", "source": src})
+    return out
+
+
 async def gather(kb, chat, request: str, *, session: str = "gather", scope: str | None = None, log=None) -> dict:
     """The facts for ``request`` with their sources, and how they were found."""
+    from . import query as qmod
+
     log = log or (lambda *a: None)
     began, ask = time.monotonic(), Picker(chat, request)
     data = mapstore.joined(kb.root)
     joined = sysmap.Joined(data)
     cs = sysmap.cards(kb.root, joined)
+    has_map = bool(mapstore.records(kb.root))
+    fb = qmod.load_kb(kb.root, scope=scope) if has_map else None
     offered: list[dict] = []  # everything the model will select from
     whole: list[dict] = []  # short tables: a complete list stays complete
 
@@ -290,9 +353,14 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
     log(f"documents: {', '.join(opened) or 'none'}")
     # a comparison is asked for by its words, or by naming two versions
     asked = f" {sysmap._key(request)} "
-    versions = {v["name"] for v in data.get("variants", []) if any(f" {sysmap._key(x)} " in asked for x in [v["name"], *v.get("aliases", [])])}
+    versions = [v["name"] for v in data.get("variants", []) if any(f" {sysmap._key(x)} " in asked for x in [v["name"], *v.get("aliases", [])])]
     compared = [] if len(versions) < 2 and not COMPARING.search(request) else [
         x for i, a in enumerate(opened) for b in opened[i + 1:] for x in compare(a, tables[a], b, tables[b])]
+    if not compared and fb is not None:
+        all_vars = [v["name"] for v in data.get("variants", []) if v.get("name")]
+        pair = versions[:2] if len(versions) >= 2 else (all_vars if COMPARING.search(request) and len(all_vars) == 2 else [])
+        if len(pair) == 2:
+            compared = _symbolic_diff(fb, pair[0], pair[1])
 
     # searches
     searches = [request, *ask.searches()]
@@ -316,6 +384,8 @@ async def gather(kb, chat, request: str, *, session: str = "gather", scope: str 
         loaded_sources.update(x["source"] for x in sec_lines[:100])
     for n in chosen:
         offered += _card(kb.root, n)
+    if fb is not None and chosen:
+        offered += _symbolic_offered(fb, chosen)
     offered += [{"text": f"{v['name']}: {v['summary']}", "source": "map, variants"} for v in data.get("variants", []) if v.get("summary")]
 
     whole_sources = {x["source"] for x in whole}
