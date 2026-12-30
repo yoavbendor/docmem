@@ -145,20 +145,30 @@ untouched, but readers' additions are lost. A map made by an older docmem (`<KB>
 
 ## Symbolic queries (`docmem query`)
 
-When a question needs multi-hop joins, transitive hierarchy/connectivity, counts, or deterministic unit-aware conflict
-checks over the compiled map, run `docmem query`:
+When a question needs multi-hop joins, transitive hierarchy/connectivity, variant comparisons, multiplicity-aware SI
+rollups, or deterministic unit- and bound-aware conflict checks over the compiled map, run `docmem query`:
 
 ```bash
-docmem query --formalism                                             # list predicates, rules, and examples
-docmem query --db "$KB" "part_of_trans(P, feed_system)."             # transitive part hierarchy
-docmem query --db "$KB" "connected_trans(pdu, Target)." --proof      # multi-hop reachability with proof tree
-docmem query --db "$KB" --conflicts --verify                         # unit-aware conflicts verified against disk
-docmem query --db "$KB" "count(P, part_of_trans(P, feed_system), N)." --json
+docmem query --formalism                                             # predicates, rules, presets, and examples
+docmem query --db "$KB" --schema --atoms pump                        # canonical parts, variants, and attributes
+docmem query --db "$KB" --tree "Feed System"                         # transitive BOM subtree with counts & sources
+docmem query --db "$KB" --paths PDU --to Motor                       # multi-hop signal/power chains with sources
+docmem query --db "$KB" --diff "Rig A" "Rig B"                       # deterministic variant delta table
+docmem query --db "$KB" --rollup mass --under "Feed System" --variant "Rig B"
+docmem query --db "$KB" --conflicts --verify                         # SI-, temperature-, & bound-aware conflicts
+docmem query --db "$KB" 'fact(P, part_of_trans, feed_system), fact(P, power, V).' --proof
 ```
 
-Pass `--scope <name>` to include verified modeling facts (`req`, `state_trans`) from `.sessions/<name>.facts.json`,
-or `--facts` to inspect the compiled Datalog facts. An empty result means no compiled map fact matched—fall back to
-`docmem find` and `docmem read` for prose details or uncovered subjects.
+- **Small-model friendly:** `fact(Subject, Relation, Object)` and `stmt(Id, Subject, Relation, Object)` expose a uniform
+  3/4-argument view across parts, attributes (canonical and as-written synonyms), connections, and requirements, and
+  missing atoms or wrong arities emit actionable `fix:` / `hint:` suggestions instead of silent failures.
+- **Interval & SI unit safety:** `MW` vs `mW`, `°C`/`°F`/`K`, tolerances (`24 ± 2 V`), ranges (`4-20 mA`), and ceilings
+  (`45 W` vs `max 50 W`) are compared over feasible SI intervals, and `--verify` checks live file SHA-256 digests.
+- **Agent harnesses:** `docmem librarian` exposes `query` as a built-in lookup tool, and `docmem gather` automatically
+  injects symbolic variant diffs, unit-aware conflicts, multi-hop paths, and SI subtree rollups for small local models.
+- Pass `--scope <name>` to include verified modeling facts (`req`, `state_trans`) from `.sessions/<name>.facts.json`,
+  or `--facts` to inspect the compiled Datalog facts. An empty result means no compiled map fact matched—fall back to
+  `docmem find` and `docmem read` for prose details or uncovered subjects.
 
 ## Limits
 
