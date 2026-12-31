@@ -27,9 +27,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
+import functools
 import json
 import re
 import time
+import unicodedata
 
 from filelock import Timeout
 
@@ -357,15 +359,28 @@ def _ask(chat, system: str, user: str) -> dict:
 # ---------------------------------------------------------------- joining
 
 
+# accents, Hebrew points and Arabic vowel signs, which writers leave out; the vowel signs of other scripts are letters
+_MARKS = re.compile("[\u0300-\u036f\u0591-\u05c7\u064b-\u0652]")
+_NEGATIVE = re.compile(r"(?<!\w)[-\u2212](?=\d+(?:[.,]\d+)?\s?[km]?v(?:dc|ac)?(?![a-z]))")
+
+
+@functools.lru_cache(maxsize=100_000)
 def _key(name: str) -> str:
-    """A name without case and punctuation: ``inlet_pump`` and ``Inlet Pump`` are the same."""
-    return re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+    """A name without case and punctuation: ``inlet_pump`` and ``Inlet Pump`` are the same. The letters of every script
+    count, and so does the minus of a voltage: the -5V rail is not the 5V rail, which is also written +5V."""
+    text = _NEGATIVE.sub(" minus ", name.lower())
+    if not text.isascii():
+        text = _MARKS.sub("", unicodedata.normalize("NFKD", text))
+    return " ".join("".join(c if c.isalnum() or unicodedata.category(c)[0] == "M" else " " for c in text).split())
 
 
 def _stem(name: str) -> str:
     """The key of a series member without its number: ``pump_2`` and ``Pump 1`` give ``pump``."""
     k = _key(name)
     return re.sub(r"\s+\d+$", "", k) or k
+
+
+_EVERY_VARIANT = re.compile(r"(?:both|all|every|each|any)(?: the)?(?: (?:variant|version|configuration|config|model|build)s?)?")
 
 
 class Joined:
@@ -384,7 +399,7 @@ class Joined:
         self.variant: dict[str, str] = {}
         for v in data.get("variants", []):
             for n in [v["name"], *v.get("aliases", [])]:
-                self.variant.setdefault(re.sub(r"[^a-z0-9]+", "", n.lower()), v["name"])
+                self.variant.setdefault(_key(n).replace(" ", ""), v["name"])
 
     def name(self, raw: str) -> str:
         return self.canon.get(_key(raw)) or self.series.get(_stem(raw)) or raw
@@ -393,7 +408,9 @@ class Joined:
         """The best names of the variants; with ``known`` only those the join recognised as variants."""
         out = []
         for v in raw:
-            best = self.variant.get(re.sub(r"[^a-z0-9]+", "", v.lower()))
+            if _EVERY_VARIANT.fullmatch(_key(v)):
+                continue  # "both variants" limits nothing
+            best = self.variant.get(_key(v).replace(" ", ""))
             v = best or ("" if known and self.variant else v)
             if v and v not in out:
                 out.append(v)
@@ -442,7 +459,7 @@ def cards(db, joined: Joined | None = None, extra: list[dict] | None = None) -> 
             c["parent"] = c["parent"] or parents.get(c["name"], "") or (joined.name(x["parent"]) if x["parent"] else "")
         members: dict[str, set[str]] = {}  # the numbered members of a series this document names
         for f in r["facts"]:
-            members.setdefault(_stem(f["about"]), set()).add(re.sub(r"[^a-z0-9]+", " ", f["about"].lower()).strip())
+            members.setdefault(_stem(f["about"]), set()).add(_key(f["about"]))
         for f in r["facts"]:
             c = card(f["about"])
             vs = joined.variants(f["variants"]) or doc_variants
@@ -525,13 +542,14 @@ def _join_names(chat, db, old: dict) -> dict:
     names[JOIN_NAMES:] = sorted(names[JOIN_NAMES:], key=lambda n: (_key(n), n))
     if len(names) <= JOIN_NAMES:  # one call sees all names: join afresh, or early names stay split for ever
         old = {}
-    raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
+    raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]
+                  if not _EVERY_VARIANT.fullmatch(_key(v))})
     where = {}
     for v in raw:
         docs = sorted({r["label"] for r in recs if v in r["variants"]})[:3]
         of = sorted({c["name"] for r in recs for c in r["components"] if v in c["variants"]})[:4]
         where[v] = ", ".join(docs) or f"only of {', '.join(of)}"
-    data = {"variants": [dict(v) for v in old.get("variants", [])],
+    data = {"variants": [dict(v) for v in old.get("variants", []) if not _EVERY_VARIANT.fullmatch(_key(v["name"]))],
             "components": [dict(c) for c in old.get("components", [])]}
     for at in range(0, max(1, len(names)), JOIN_NAMES):
         listing = "\n".join(
@@ -871,7 +889,7 @@ async def add(kb, text: str, *, about: str = "", handles: list[str] = (), sessio
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9][a-z0-9.\-]*", text.lower()) if len(w) > 2}
+    return {w for w in re.findall(r"[^\W_](?:[^\W_]|[.\-])*", text.lower()) if len(w) > 2}
 
 
 def _best_line(claim: str, lines: dict[int, str], shown: str) -> int | None:
@@ -990,7 +1008,7 @@ LISTS = ("documents", "components", "interfaces", "conflicts", "gaps", "open")
 
 def _having(lines: list[str], words: str) -> list[str]:
     """The lines with any of the words, those with the most of them first; plural and case do not matter."""
-    want = {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z0-9.\-]+", words.lower())}
+    want = {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"(?:[^\W_]|[.\-])+", words.lower())}
     if not want:
         return lines
     n = {ln: sum(w in ln.lower() for w in want) for ln in lines}

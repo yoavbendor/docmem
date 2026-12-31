@@ -309,3 +309,29 @@ def test_a_long_section_comes_in_pages(rig, monkeypatch):
     one, two = (sysmap.render(db, only="documents", page=n) for n in (1, 2))
     assert "(page 1 of 2)" in one and "--page 2" in one and "(page 2 of 2)" in two and "Next:" not in two
     assert ("corpus/pdu.md" in one) != ("corpus/pdu.md" in two)
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("inlet_pump", "Inlet Pump", True), ("+5V rail", "5V rail", True), ("-5V rail", "+5V rail", False), ("\u22123V3", "-3V3", True),
+    ("-48 VDC feed", "48 VDC feed", False), ("CAB-204", "CAB 204", True), ("24V-5V converter", "24V 5V converter", True),
+    ("Kühler", "KUHLER", True), ("משאבה", "שסתום", False), ("מַשְׁאֵבָה", "משאבה", True), ("ポンプ 1", "ポンプ_1", True), ("Pump -2", "Pump 2", True)])
+def test_which_names_are_the_same(a, b, same):
+    assert (sysmap._key(a) == sysmap._key(b)) is same and sysmap._key(a)
+
+
+def test_names_in_hebrew_have_a_card_each(monkeypatch, tmp_path):
+    fact = {"attribute": "mass", "value": "3 kg", "variants": [], "line": 1}
+    rec = {"uri": "file:///a.md", "label": "a.md", "variants": [], "interfaces": [], "components": [
+        {"name": n, "kind": "part", "parent": "", "variants": [], "count": None, "line": 1} for n in ("משאבה", "שסתום")],
+        "facts": [{"about": "משאבה", **fact}]}
+    monkeypatch.setattr(sysmap, "records", lambda db: [rec])
+    cs = sysmap.cards(tmp_path, sysmap.Joined({}), extra=[])
+    assert set(cs) == {"משאבה", "שסתום"} and not cs["שסתום"]["facts"]
+    assert sysmap.find_card(cs, "שסתום")[0] == "שסתום"
+
+
+def test_both_variants_is_no_variant():
+    joined = sysmap.Joined({"variants": [{"name": "WTR-A", "aliases": []}, {"name": "both variants", "aliases": []}]})
+    for v in ("both variants", "All versions", "all", "every configuration", "both the models"):
+        assert joined.variants([v, "wtr a"]) == ["WTR-A"]
+    assert sysmap.Joined({}).variants(["All-terrain", "Model B", "Each One"]) == ["All-terrain", "Model B", "Each One"]
