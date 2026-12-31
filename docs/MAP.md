@@ -169,12 +169,16 @@ docmem query --db "$KB" 'fact(P, part_of_trans, feed_system), fact(P, power, V).
   the documents disagree on and a part without a value are named and not added; `complete` means that there is none.
 - **Variants:** a path or a chain of parts holds in one variant as a whole. `--diff` lists apart what only one variant states:
   the documents may just not say it of the other.
-- **`--verify`** reads each cited source again, as `docmem read` does, and marks it `ok`, `changed`, `missing` or `unavailable`.
+- **`--verify`** reads each cited source again, as `docmem read` does, and marks it `ok`, `changed`, `missing`, `unavailable` or
+  `unverified` (nothing to compare with). It works for queries, `--conflicts`, `--tree`, `--paths`, `--diff` and `--rollup`; a path
+  is only `ok` when every hop is. It says that the source is unchanged, not that it supports the claim.
 - `docmem librarian` and `docmem gather` do not use these queries: whether they improve a model's answers is not measured; `tools/query_eval.py`
   asks the same questions with and without them.
 - The answers are as good as the map. A small local model skips values and joins names that differ: read `--schema` first.
-- Pass `--scope <name>` to include verified modeling facts (`req`, `state_trans`) from `.sessions/<name>.facts.json`,
-  or `--facts` to inspect the compiled facts. An empty result means that the map has no such fact, not that it is not so:
+- Pass `--scope <name>` to add the facts that `docmem next-fact` mined from that scope (also `req` and `state_trans`), given out or
+  still queued. They come on top of the whole map: the scope does not narrow the map's own facts. A name such as "not stated" or
+  "TBD" leaves that end of a connection open, so nothing is joined through it.
+- Pass `--facts` to inspect the compiled facts. An empty result means that the map has no such fact, not that it is not so:
   go on with `docmem find` and `docmem read`.
 
 ## Limits
