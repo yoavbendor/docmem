@@ -229,6 +229,7 @@ def test_a_value_must_be_where_the_quote_is(item, texts, reason):
     (fact("attribute", "pump", "The pump runs at 42 rpm", "| pump | 42 |", value=42, unit="rpm"), (TABLE,), 1),
     (fact("attribute", "pump", "It starts in 0.5 s", "takes 500 ms to", value=0.5, unit="s"), ("It takes 500 ms to start.",), 1),
     (fact("attribute", "pump", "It needs 5 V", "supplied with 5V", value=5, unit="V"), ("It is supplied with 5V only.",), 1),
+    (fact("attribute", "word", "Each word has a 16th parity bit", "by a sixteenth odd"), ("It is guarded by a sixteenth odd parity bit.",), 1),
     (fact("part", "Model 7", "Model 7 has two pumps", "There are two pumps", name="Model 7", count=2), ("There are two pumps.",), 1),
     (fact("attribute", "pump", "Its head is 32 m", "The pump, which is", value=32, unit="m"),
      ("The rig uses one pump. The pump, which is the largest one that the maker offers,\nhas a head of 32 m.",), 1),

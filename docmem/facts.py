@@ -557,7 +557,10 @@ def _wrong_unit(value: Any, unit: str, evidence: str) -> bool:
 
 def _claim_number_missing(claim: str, evidence: str, context: str, window: str) -> str | None:
     """A number of ``claim`` that its evidence does not have. One that measures nothing may be a name from nearby."""
+    plain = set(_NUM_RE.findall(_COMMA_NUM_RE.sub("", claim)))
     for raw, _num, word in _measured(claim):
+        if raw not in plain and not _is_unit(word):  # "16th", "3D"
+            continue
         if verify_numbers_in_text({"value": raw}, f"{evidence}\n{context}")[0]:
             continue
         if _is_unit(word) or not verify_numbers_in_text({"value": raw}, window)[0]:
