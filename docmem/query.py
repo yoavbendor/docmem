@@ -21,7 +21,6 @@ from pathlib import Path
 import re
 import sys
 import time
-import unicodedata
 from typing import Any
 
 from . import sysmap
@@ -33,8 +32,14 @@ class QueryError(ValueError):
 
 # ---------------------------------------------------------------- atom, unit & interval normalization
 
-_ATOM_RE = re.compile(r"[a-z][a-z0-9_]*")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_ATOM_RE = re.compile(r"[^\W\d_]\w*")
+
+
+def _is_atom(text: str) -> bool:
+    """Whether a name can stand in a query without quotes; a capital first letter makes a variable."""
+    return bool(_ATOM_RE.fullmatch(text)) and not text[0].isupper()
+
+
 _PURE_NUM_RE = re.compile(r"^\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*$")
 _NUM_STR = r"([+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)"
 _UNIT_STR = r"([A-Za-zµμ°%Ω²³][A-Za-z0-9µμ°%Ω²³._\-/*·]*)"
@@ -377,16 +382,9 @@ def parse_quantity(raw: str) -> tuple[float | None, str, float | None, str]:
 
 
 def to_atom(text: str) -> str:
-    """Convert any surface label into a canonical lower_snake_case Datalog atom."""
-    if not text:
-        return ""
-    norm = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
-    atom = _NON_ALNUM_RE.sub("_", norm.lower()).strip("_")
-    if not atom:
-        return ""
-    if atom[0].isdigit():
-        atom = "v_" + atom
-    return atom
+    """The name of a thing in queries: what the map takes for the same name (`sysmap._key`), in snake case."""
+    atom = sysmap._key(str(text or "")).replace(" ", "_")
+    return "v_" + atom if atom[:1].isdigit() else atom
 
 
 def _norm_value_text(raw: str) -> str:
@@ -536,7 +534,7 @@ def _format_term(v: Any) -> str:
             return '"inf"' if v > 0 else '"-inf"'
         return str(int(v)) if v.is_integer() else f"{v:g}"
     s = str(v)
-    if re.fullmatch(r"[a-z][a-z0-9_]*", s):
+    if _is_atom(s):
         return s
     return json.dumps(s, ensure_ascii=False)
 
@@ -1545,7 +1543,7 @@ _TOKEN_RE = re.compile(
       | (?P<NUMBER>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)
       | (?P<OP>:-|\\[\+=]|=<|<=|>=|!=|==|<|>|=)
       | (?P<PUNCT>[(),.;])
-      | (?P<IDENT>[A-Za-z_][A-Za-z0-9_]*)
+      | (?P<IDENT>[^\W\d]\w*)
     )
     """,
     re.VERBOSE,
@@ -1889,7 +1887,7 @@ def _empty_result_hints(fb: FactBase, goals: tuple[Any, ...]) -> list[str]:
         for g in gs:
             if isinstance(g, AtomTerm):
                 for idx, a in enumerate(g.args):
-                    if isinstance(a, str) and re.fullmatch(r"[a-z][a-z0-9_]*", a):
+                    if isinstance(a, str) and _is_atom(a):
                         role = "any"
                         if g.pred in ("part_of", "part_of_trans", "connected_trans", "unconnected_part"):
                             role = "part"
@@ -2125,7 +2123,7 @@ def run_query(
 
             # A name in quotes, as people write it, stands for its atom ("Inlet pump" for inlet_pump)
             for idx, arg in enumerate(query_args):
-                if isinstance(arg, str) and not _ATOM_RE.fullmatch(arg) and not fb.lookup(g.pred, [(idx, arg)]):
+                if isinstance(arg, str) and not _is_atom(arg) and not fb.lookup(g.pred, [(idx, arg)]):
                     query_args[idx] = _resolve_entity_atom(fb, arg) or arg
 
             # Build bound-column filter for O(1) hash-indexed lookup

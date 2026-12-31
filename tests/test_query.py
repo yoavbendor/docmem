@@ -579,6 +579,16 @@ def test_queries_as_people_write_them():
         q.run_query(fb, "what limits the flow")
 
 
+def test_names_of_every_script_and_negative_rails():
+    fb = q.compile_facts([_rec([{"name": "משאבה"}, {"name": "שסתום ראשי", "parent": "משאבה"}, {"name": "+5V rail"}, {"name": "-5V rail"}, {"name": "Größe"}],
+                               [("שסתום ראשי", "mass", "3 kg"), ("+5V rail", "voltage", "5 V"), ("-5V rail", "voltage", "-5 V"),
+                                ("5V rail", "current", "1 A")])])
+    assert fb.vocabulary()["parts"] == ["große", "minus_5v_rail", "v_5v_rail", "משאבה", "שסתום_ראשי"]
+    assert not fb.rows("attr_conflict") and q.compute_rollup(fb, "משאבה", "mass")["total_si"] == 3
+    assert q.run_query(fb, "fact(שסתום_ראשי, mass, V).")["count"] == q.run_query(fb, 'fact("שסתום ראשי", mass, V).')["count"] == 1
+    assert "שסתום_ראשי" in q.format_tree(q.trace_tree(fb, "משאבה"))
+
+
 def test_what_was_reported_wrong_is_in_no_answer():
     recs = [_rec([{"name": "Skid"}, {"name": "Pump", "parent": "Skid"}], [("Pump", "mass", "3 kg")])]
     fid = next(iter(q.compile_facts(recs).rows("attr")))[0]
