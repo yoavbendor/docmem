@@ -328,3 +328,10 @@ def test_names_in_hebrew_have_a_card_each(monkeypatch, tmp_path):
     cs = sysmap.cards(tmp_path, sysmap.Joined({}), extra=[])
     assert set(cs) == {"משאבה", "שסתום"} and not cs["שסתום"]["facts"]
     assert sysmap.find_card(cs, "שסתום")[0] == "שסתום"
+
+
+def test_both_variants_is_no_variant():
+    joined = sysmap.Joined({"variants": [{"name": "WTR-A", "aliases": []}, {"name": "both variants", "aliases": []}]})
+    for v in ("both variants", "All versions", "all", "every configuration", "both the models"):
+        assert joined.variants([v, "wtr a"]) == ["WTR-A"]
+    assert sysmap.Joined({}).variants(["All-terrain", "Model B", "Each One"]) == ["All-terrain", "Model B", "Each One"]

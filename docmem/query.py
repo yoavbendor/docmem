@@ -427,7 +427,6 @@ def _differ(s1: ValueSpec, raw1: str, s2: ValueSpec, raw2: str) -> bool:
 # Never merges across polarity (min/max, inlet/outlet, dry/wet, peak/nominal/idle).
 _ATTR_SYNONYMS: dict[str, tuple[str, str | None]] = {
     "weight": ("mass", "mass"),
-    "total_mass": ("mass", "mass"),
     "mass_kg": ("mass", "mass"),
     "mass_g": ("mass", "mass"),
     "mass_lb": ("mass", "mass"),
@@ -477,10 +476,19 @@ def _unit_suffix(attr: str) -> tuple[str, str, str] | None:
     return (stem, *found) if found else None
 
 
+_ADDED_UP = {name for name, dim in _ATTR_SYNONYMS.values() if dim in ("mass", "power", "energy")} | {"cost", "price"}
+# a column of a parts list: the value of one piece, which is what a part's own mass is
+_PER_PIECE = re.compile(r"(?:unit|single|piece|individual)_(\w+)|(\w+)_(?:each|per_(?:unit|piece|item|part)|ea)")
+
+
 def canonicalize_attr(raw_attr_atom: str, val_dim: str = "") -> str:
     """Map an attribute atom to its canonical name, refusing merges if unit dimensions clash."""
     if not raw_attr_atom:
         return ""
+    if (val_dim in ADDITIVE or not val_dim) and (one := _PER_PIECE.fullmatch(raw_attr_atom)):
+        attr = canonicalize_attr(one[1] or one[2], val_dim)
+        if val_dim or attr in _ADDED_UP:  # without a value, as in a question, the name has to tell
+            return attr
     if raw_attr_atom in _ATTR_SYNONYMS:
         target, expected_dim = _ATTR_SYNONYMS[raw_attr_atom]
         if expected_dim and val_dim and not val_dim.startswith("unit:") and val_dim != "number" and val_dim != expected_dim:
@@ -945,10 +953,11 @@ class Structure:
     facts: dict[tuple[str, str], str]  # (parent, child) -> the fact that gives it; parent "" for a part with none
     disputed: dict[tuple[str, str], list[int]]  # documents that state other counts
     skipped: list[tuple[str, str]]  # (parent, child) left out: the child is counted deeper under the same parent
+    loose: dict[str, int]  # how many of a part, where no parent is named
 
     def count(self, part: str) -> int:
         """How many, in all the parents that name it; 0 when the variant has none."""
-        return sum(kids[part] for kids in self.children.values() if part in kids) or ("", part) in self.facts
+        return sum(kids[part] for kids in self.children.values() if part in kids) or self.loose.get(part, 0)
 
 
 def _structure(fb: FactBase, variant: str) -> Structure:
@@ -962,7 +971,7 @@ def _structure(fb: FactBase, variant: str) -> Structure:
             found[(parent, child)][own][fb.provenance[fid]["uri"]].append((int(cnt or 1), fid in fb.counted, fid))
     parents: dict[str, set[str]] = defaultdict(set)
     children: dict[str, dict[str, int]] = defaultdict(dict)
-    facts, disputed = {}, {}
+    facts, disputed, loose = {}, {}, {}
     for (parent, child), kinds in found.items():
         docs = kinds.get(True) or kinds[False]
         # rows of one document add up (members of a series, a part listed twice), as on the map's cards; documents repeat
@@ -975,6 +984,8 @@ def _structure(fb: FactBase, variant: str) -> Structure:
         if parent:
             children[parent][child] = best
             parents[child].add(parent)
+        else:
+            loose[child] = best
     # "pump in the rig" and "pump in the skid", where the skid is in the rig, is one pump
     skipped = []
     for child, ps in parents.items():
@@ -990,7 +1001,7 @@ def _structure(fb: FactBase, variant: str) -> Structure:
         skipped += [(p, child) for p in sorted(ps & above)] if ps - above else []
     for p, child in skipped:
         del children[p][child]
-    return Structure(dict(children), facts, disputed, skipped)
+    return Structure(dict(children), facts, disputed, skipped, loose)
 
 
 # ---------------------------------------------------------------- compilation from docmem stores
@@ -1060,6 +1071,15 @@ def compile_facts(
                 if aatom and aatom != vatom:
                     fb.add("alias", vatom, aatom)
 
+    # a name that is a variant and no component: a part "in" it is a part of the system in that variant
+    components = {to_atom(resolver.name(str(x.get("name") or ""))) for rec in records for x in rec.get("components") or []}
+    components |= {to_atom(str(c.get("name") or "")) for c in (joined or {}).get("components", [])}
+    variant_of = {to_atom(n): v for rec in records for x in [rec, *(rec.get("components") or [])]
+                  for n in x.get("variants") or [] for v in resolver.variants([n], known=True)}
+    variant_of |= {to_atom(n): resolver.variant[n] for n in resolver.variant}
+    variant_of |= {to_atom(v): v for v in resolver.variant.values()}
+    variant_of = {n: v for n, v in variant_of.items() if n not in components}
+
     for rec in records:
         uri = str(rec.get("uri") or "")
         doc_label = str(rec.get("label") or uri)
@@ -1087,6 +1107,8 @@ def compile_facts(
             raw_parent = resolver.parents.get(catom) or str(x.get("parent") or "")
             patom = to_atom(resolver.name(raw_parent)) if raw_parent else ""
             x_vs = resolver.variants(x.get("variants") or [], known=True)
+            if patom in variant_of:
+                x_vs, patom = x_vs or [variant_of[patom]], ""
             vs = [to_atom(v) for v in (x_vs or doc_variants_canon) if to_atom(v)] or ["common"]
             cid = _stable_id("C", uri, line, to_atom(raw_name), patom, ",".join(vs))
             src_str = f"{doc_label}:{line}" if line else doc_label

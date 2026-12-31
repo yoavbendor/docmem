@@ -491,6 +491,19 @@ def test_only_what_adds_up_is_added():
     assert [r["bindings"]["A"] for r in q.run_query(fb, "budget_rollup(skid, A, _, _, _, _).")["rows"]] == ["power"]
 
 
+@pytest.mark.parametrize("column", ["Unit mass", "Mass each", "mass per piece", "Unit weight", "Unit mass kg"])
+def test_a_parts_list_gives_the_value_of_one_piece(column):
+    fb = q.compile_facts([_rec([{"name": "Skid"}, {"name": "Bolt", "parent": "Skid", "count": 4}], [("Bolt", column, "2 kg"), ("Bolt", "unit test", "passed")])])
+    assert q.compute_rollup(fb, "Skid", "mass")["total_si"] == q.compute_rollup(fb, "Skid", column)["total_si"] == 8
+    assert "unit_test" in fb.vocabulary()["attributes"]
+    assert q.run_query(fb, "fact(bolt, unit_mass, V).")["rows"][0]["bindings"] == {"V": "2 kg"}
+
+
+def test_a_line_total_is_not_the_mass_of_one_piece():
+    fb = q.compile_facts([_rec([{"name": "Skid"}, {"name": "Bolt", "parent": "Skid", "count": 4}], [("Bolt", "unit mass", "2 kg"), ("Bolt", "total mass", "8 kg")])])
+    assert q.compute_rollup(fb, "Skid", "mass")["total_si"] == 8 and not fb.rows("attr_conflict")
+
+
 def test_a_value_the_documents_disagree_on_is_not_in_a_total():
     fb = q.compile_facts([_rec([{"name": "Skid"}, {"name": "Pump", "parent": "Skid"}], [("Pump", "mass", "3 kg"), ("Pump", "mass", "4 kg")])])
     total = q.compute_rollup(fb, "Skid", "mass")
@@ -542,6 +555,25 @@ def test_a_path_holds_in_one_variant():
     assert [(p["to"], p["variants"]) for p in q.trace_paths(fb, "Box")["paths"]] == [("motor", ["rig_b"]), ("fan", ["rig_b"])]
     assert [p["variants"] for p in q.trace_paths(fb, "Motor")["paths"]] == [["rig_a", "rig_b"]]
     assert q.run_query(fb, "fact(box, connected_trans, X).")["count"] == 2
+
+
+def test_a_part_in_a_variant_is_a_part_of_the_system_in_it():
+    recs = [_rec([{"name": "Dosing pump", "parent": "Rig-A"}, {"name": "Reactor", "parent": "Rig B"}], variants=["Rig A", "Rig B"]),
+            _rec([{"name": "Dosing pump", "parent": "Skid"}], variants=["Rig A"], uri="file:///b.md"),
+            _rec([{"name": "Skid"}, {"name": "Reactor", "parent": "Skid", "variants": ["Rig B"]}], variants=["both variants"], uri="file:///c.md")]
+    for joined in (None, {"variants": [{"name": "Rig A", "aliases": ["Rig-A"]}, {"name": "Rig B", "aliases": []}], "components": []}):
+        fb = q.compile_facts(recs, joined)
+        assert fb.variant_names == ["rig_a", "rig_b"]
+        d = q.diff_variants(fb, "Rig A", "Rig B")
+        assert "dosing_pump (x1)" in q.format_diff(d).split("Only in rig_b")[0] and "reactor (x1)" in q.format_diff(d).split("Only in rig_b")[1]
+        assert not d["count_diffs"]
+
+
+def test_the_count_of_a_part_in_no_assembly():
+    fb = q.compile_facts([_rec([{"name": "Fan", "count": 2, "variants": ["Rig A"]}, {"name": "Fan", "count": 3, "variants": ["Rig B"]},
+                                {"name": "Pump", "count": 4, "variants": ["Rig B"]}])], RIGS)
+    text = q.format_diff(q.diff_variants(fb, "Rig A", "Rig B"))
+    assert "pump (x4)" in text and "fan: rig_a x2 vs rig_b x3" in text
 
 
 def test_a_part_chain_holds_in_one_variant():

@@ -380,6 +380,9 @@ def _stem(name: str) -> str:
     return re.sub(r"\s+\d+$", "", k) or k
 
 
+_EVERY_VARIANT = re.compile(r"(?:both|all|every|each|any)(?: the)?(?: (?:variant|version|configuration|config|model|build)s?)?")
+
+
 class Joined:
     """The names, variants, conflicts and gaps on which the records were joined, with lookups."""
 
@@ -405,6 +408,8 @@ class Joined:
         """The best names of the variants; with ``known`` only those the join recognised as variants."""
         out = []
         for v in raw:
+            if _EVERY_VARIANT.fullmatch(_key(v)):
+                continue  # "both variants" limits nothing
             best = self.variant.get(_key(v).replace(" ", ""))
             v = best or ("" if known and self.variant else v)
             if v and v not in out:
@@ -537,13 +542,14 @@ def _join_names(chat, db, old: dict) -> dict:
     names[JOIN_NAMES:] = sorted(names[JOIN_NAMES:], key=lambda n: (_key(n), n))
     if len(names) <= JOIN_NAMES:  # one call sees all names: join afresh, or early names stay split for ever
         old = {}
-    raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]})
+    raw = sorted({v for r in recs for v in [*r["variants"], *(v for c in r["components"] for v in c["variants"])]
+                  if not _EVERY_VARIANT.fullmatch(_key(v))})
     where = {}
     for v in raw:
         docs = sorted({r["label"] for r in recs if v in r["variants"]})[:3]
         of = sorted({c["name"] for r in recs for c in r["components"] if v in c["variants"]})[:4]
         where[v] = ", ".join(docs) or f"only of {', '.join(of)}"
-    data = {"variants": [dict(v) for v in old.get("variants", [])],
+    data = {"variants": [dict(v) for v in old.get("variants", []) if not _EVERY_VARIANT.fullmatch(_key(v["name"]))],
             "components": [dict(c) for c in old.get("components", [])]}
     for at in range(0, max(1, len(names)), JOIN_NAMES):
         listing = "\n".join(

@@ -165,12 +165,14 @@ docmem query --db "$KB" 'fact(P, part_of_trans, feed_system), fact(P, power, V).
 - **Conflicts** are quantities of one part and variant that cannot both hold, in any units: `52 W` against `max 50 W`, not
   `45 W`. They are candidates, so read both sources. Text is not compared; the conflicts `map build` found are in
   `known_conflict`.
-- **Totals** (`--rollup`) add up mass, power, energy, data size and cost, times the counts. A limit (`max 50 W`), a value
+- **Totals** (`--rollup`) add up mass, power, energy, data size and cost, times the counts; a "unit mass" is the mass of one. A limit (`max 50 W`), a value
   the documents disagree on and a part without a value are named and not added; `complete` means that there is none.
 - **Variants:** a path or a chain of parts holds in one variant as a whole. `--diff` lists apart what only one variant states:
   the documents may just not say it of the other.
 - **`--verify`** reads each cited source again, as `docmem read` does, and marks it `ok`, `changed`, `missing` or `unavailable`.
-- `docmem librarian` and `docmem gather` do not use these queries: whether they improve a model's answers is not measured.
+- `docmem librarian` and `docmem gather` do not use these queries: whether they improve a model's answers is not measured; `tools/query_eval.py`
+  asks the same questions with and without them.
+- The answers are as good as the map. A small local model skips values and joins names that differ: read `--schema` first.
 - Pass `--scope <name>` to include verified modeling facts (`req`, `state_trans`) from `.sessions/<name>.facts.json`,
   or `--facts` to inspect the compiled facts. An empty result means that the map has no such fact, not that it is not so:
   go on with `docmem find` and `docmem read`.
