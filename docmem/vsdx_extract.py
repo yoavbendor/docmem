@@ -37,6 +37,7 @@ SNAP_BOX_MARGIN_RATIO = 2.0
 CONTAIN_RATIO = 0.80
 LABEL_MAX_CHARS = 35
 LABEL_MAX_AREA = 0.35
+PART_MIN_SIDE = 0.2  # a shape with text that is smaller than this in one direction is a pin label
 BOX_MIN_AREA = 0.40
 PEER_SNAP_EXTENT_MULT = 4.0
 SEGMENT_SNAP_PEER_MULT = 4.0
@@ -80,11 +81,16 @@ def _find_children(parent: ET.Element, local_name: str) -> list[ET.Element]:
 
 
 def _shape_cells(shape: ET.Element) -> dict[str, str]:
-    return {
-        c.get("N"): c.get("V")
-        for c in shape.iter()
-        if _local(c.tag) == "Cell" and c.get("N")
-    }
+    """The cells of the shape itself. Those of the shapes in a group are not the group's."""
+    out: dict[str, str] = {}
+    todo = [shape]
+    while todo:
+        for c in todo.pop():
+            if _local(c.tag) == "Cell" and c.get("N"):
+                out[c.get("N")] = c.get("V")
+            elif _local(c.tag) != "Shapes":
+                todo.append(c)
+    return out
 
 
 def _shape_bbox(shape: ET.Element) -> tuple[float, float, float, float] | None:
@@ -181,6 +187,7 @@ class _ShapeGeom:
     segment: tuple[float, float, float, float] | None
     is_connector: bool
     is_group: bool
+    is_area: bool = False  # a zone or container drawn around parts: no end of a connection to one of them
 
     @property
     def kind(self) -> EndpointKind:
@@ -793,7 +800,7 @@ def _host_boxes_for_label(
         return []
     hosts: list[tuple[float, str]] = []
     for g in geom_index.values():
-        if g.kind != "box" or g.bbox is None or g.id == label.id:
+        if g.kind != "box" or g.bbox is None or g.id == label.id or g.is_area:
             continue
         ratio = _overlap_ratio(label.bbox, g.bbox)
         if ratio >= CONTAIN_RATIO:
@@ -891,6 +898,38 @@ class _ResolvedSide:
     label_texts: list[str]
 
 
+def _mark_areas(connects_el: ET.Element | None, geom_index: dict[str, _ShapeGeom], connector_ids: set[str]) -> None:
+    """Mark the zones: Visio's own containers, and boxes in which a connector joins two shapes as large as parts."""
+    for g in geom_index.values():
+        for section in _find_children(g.element, "Section"):
+            if section.get("N") == "User":
+                g.is_area |= any(row.get("N") == "msvStructureType" and _shape_cells(row).get("Value") == "Container"
+                                 for row in _find_children(section, "Row"))
+    ends: dict[str, set[str]] = {}
+    for c in _find_children(connects_el, "Connect") if connects_el is not None else ():
+        if c.get("FromSheet") in connector_ids and c.get("ToSheet") in geom_index:
+            ends.setdefault(c.get("FromSheet"), set()).add(c.get("ToSheet"))
+
+    def hosts(sid: str) -> set[str]:
+        g = geom_index[sid]
+        if g.bbox is None or min(g.bbox[2] - g.bbox[0], g.bbox[3] - g.bbox[1]) < PART_MIN_SIDE:
+            return set()
+        return {h for _ratio, h in _host_boxes_for_label(g, geom_index)}
+
+    for sids in ends.values():
+        if len(sids) == 2 and all(geom_index[s].text.strip() for s in sids):
+            for h in set.intersection(*map(hosts, sids)) - sids:
+                geom_index[h].is_area = True
+
+
+def _near_a_box(label: _ShapeGeom, geom_index: dict[str, _ShapeGeom], exclude_ids: set[str], dist: float) -> bool:
+    """Whether a box touches the label's own box or lies within ``dist`` of it."""
+    x0, y0, x1, y1 = label.bbox
+    return any(g.kind == "box" and not g.is_area and g.bbox is not None and g.id not in exclude_ids
+               and g.bbox[0] - dist <= x1 and x0 <= g.bbox[2] + dist and g.bbox[1] - dist <= y1 and y0 <= g.bbox[3] + dist
+               for g in geom_index.values())
+
+
 def _resolve_connector_side(
     target_ids: list[str],
     geom_index: dict[str, _ShapeGeom],
@@ -923,6 +962,11 @@ def _resolve_connector_side(
         )
         if host:
             return _ResolvedSide(host, "label_host", "high", label_texts)
+
+    # A small shape with text and no box near it is no pin label but a part of its own, such as a device icon.
+    for label in label_targets:
+        if label.bbox is not None and not _near_a_box(label, geom_index, exclude, SNAP_BOX_DIST):
+            return _ResolvedSide(label.id, "connect", "high", [])
 
     for label in label_targets:
         center = _shape_center(label)
@@ -1611,6 +1655,7 @@ def _parse_page_xml(page_xml: bytes, *, page_num: int, page_name: str) -> VsdxPa
     connector_ids = _filter_connector_ids(shapes_el, connector_ids)
 
     geom_index = _build_geom_index(shapes_el, connector_ids)
+    _mark_areas(connects_el, geom_index, connector_ids)
     parent_map = _build_parent_map(shapes_el)
     snap_cp_dist, snap_box_dist = _page_snap_tolerances(geom_index)
 
