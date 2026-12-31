@@ -1,4 +1,4 @@
-"""Unit, regression, and edge-case tests for docmem.query, presets, and librarian/gather integration."""
+"""Unit, regression, and edge-case tests for docmem.query and its presets."""
 
 from __future__ import annotations
 
@@ -394,7 +394,7 @@ def test_scope_facts_and_sha256_tamper_verification(tmp_path):
     assert r_missing["rows"][0]["sources"][0]["status"] == "missing"
 
 
-def test_presets_cli_librarian_and_gather_integration(monkeypatch, capsys, tmp_path):
+def test_presets_on_the_command_line(monkeypatch, capsys, tmp_path):
     records, joined = _sample_corpus(tmp_path)
     fb = q.compile_facts(records, joined)
     monkeypatch.setattr(q, "load_kb", lambda db, scope=None: fb)
@@ -433,40 +433,222 @@ def test_presets_cli_librarian_and_gather_integration(monkeypatch, capsys, tmp_p
     assert "budget_rollup" in proc.stdout
 
 
-def test_librarian_and_gather_integration(monkeypatch, tmp_path):
-    pytest.importorskip("mwparserfromhell")
+# ---------------------------------------------------------------- answers that were wrong once
+
+
+def _rec(components=(), facts=(), interfaces=(), variants=(), uri="file:///a.md"):
+    return {
+        "uri": uri, "label": uri.rsplit("/", 1)[1], "sha256": "", "variants": list(variants),
+        "components": [{"kind": "part", "line": i, "count": None, "variants": [], "parent": "", **c} for i, c in enumerate(components, 1)],
+        "facts": [{"about": a, "attribute": b, "value": v, "line": i, "variants": list(vs)} for i, (a, b, v, *vs) in enumerate(facts, 1)],
+        "interfaces": [{"name": "", "from": a, "to": b, "medium": m, "details": "", "line": i} for i, (a, b, m) in enumerate(interfaces, 1)],
+    }
+
+
+RIGS = {"variants": [{"name": "Rig A", "aliases": []}, {"name": "Rig B", "aliases": []}], "components": []}
+
+
+def _conflicts(*facts):
+    fb = q.compile_facts([_rec([{"name": "Pump"}], [("Pump", *f) for f in facts])])
+    return sorted(tuple(sorted((r[4], r[6]))) for r in fb.rows("attr_conflict"))
+
+
+@pytest.mark.parametrize("facts", [
+    [("mass_kg", "3.1"), ("mass", "3.1 kg")],
+    [("mass", "3.1 kg"), ("mass", "3.1 kg (dry)")],
+    [("interface", "CAN"), ("interface", "Ethernet")],
+    [("rate", "100 mbps"), ("rate", "100 Mbps")],
+    [("phase_a", "1"), ("phase", "2")],
+    [("rating", "24 V"), ("rating", "5 A")],
+])
+def test_statements_that_can_both_hold_are_no_conflict(facts):
+    assert _conflicts(*facts) == []
+
+
+def test_quantities_that_cannot_both_hold_are_a_conflict():
+    assert _conflicts(("mass_kg", "3.1"), ("mass", "3.4 kg")) == [("3.1", "3.4 kg")]
+    assert _conflicts(("leak", "1 nm"), ("leak", "2 nm")) == [("1 nm", "2 nm")]
+
+
+@pytest.mark.parametrize("value,dim", [("3 G", "unit:G"), ("10 H", "unit:H"), ("2 T", "unit:T"), ("5 S", "unit:S"), ("4 Mm", "unit:Mm"),
+                                       ("5 Nm", "torque"), ("3 g", "mass"), ("10 h", "time"), ("2 KG", "mass"), ("20 MM", "length")])
+def test_the_case_of_a_unit_counts(value, dim):
+    assert q.parse_value_spec(value).dim == dim
+
+
+def test_only_what_adds_up_is_added():
+    fb = q.compile_facts([_rec([{"name": "Skid"}, {"name": "P1x", "parent": "Skid", "count": 2}, {"name": "Q", "parent": "Skid"}],
+                               [("P1x", "operating temperature", "25 °C"), ("P1x", "voltage", "24 V"), ("P1x", "part number", "40211"),
+                                ("P1x", "current", "2 A"), ("Q", "power", "max 50 W"), ("P1x", "power", "10 W")])])
+    for attr in ("operating temperature", "voltage", "current"):
+        with pytest.raises(q.QueryError, match="does not add up"):
+            q.compute_rollup(fb, "Skid", attr)
+    with pytest.raises(q.QueryError, match="unit"):
+        q.compute_rollup(fb, "Skid", "part number")
+    power = q.compute_rollup(fb, "Skid", "power")
+    assert power["total_si"] == 20 and power["status"] == "incomplete"
+    assert [(x["part"], x["value"]) for x in power["not_added"]] == [("q", "max 50 W")]
+    assert [r["bindings"]["A"] for r in q.run_query(fb, "budget_rollup(skid, A, _, _, _, _).")["rows"]] == ["power"]
+
+
+def test_a_value_the_documents_disagree_on_is_not_in_a_total():
+    fb = q.compile_facts([_rec([{"name": "Skid"}, {"name": "Pump", "parent": "Skid"}], [("Pump", "mass", "3 kg"), ("Pump", "mass", "4 kg")])])
+    total = q.compute_rollup(fb, "Skid", "mass")
+    assert (total["total_si"], total["status"], total["conflicting_parts"]) == (None, "conflict", ["pump"])
+    assert "no total" in q.format_rollup(total) and "3 kg / 4 kg" in q.format_rollup(total)
+
+
+def _bolts(*components, facts=(("Bolt", "mass", "1 kg"),), more=()):
+    fb = q.compile_facts([_rec([{"name": "Skid"}, *components], facts), *more])
+    r = q.compute_rollup(fb, "Skid", "mass")
+    return r["total_si"], r["disputed_counts"], r["counted_elsewhere"]
+
+
+def test_a_part_is_counted_in_every_place_and_once_in_each():
+    left, right = {"name": "Left", "parent": "Skid", "count": 2}, {"name": "Right", "parent": "Skid"}
+    in_left, in_right = {"name": "Bolt", "parent": "Left", "count": 4}, {"name": "Bolt", "parent": "Right", "count": 6}
+    assert _bolts(left, right, in_left, in_right)[0] == 14
+    # a series and a part listed twice add up in one document, as on the map's cards
+    assert _bolts({"name": "Bolt", "parent": "Skid", "count": 4}, {"name": "Bolt", "parent": "Skid", "count": 6})[0] == 10
+    # another document repeats the parts; one that only mentions a part does not count it
+    again = _rec([{"name": "Bolt", "parent": "Skid", "count": 4}], uri="file:///b.md")
+    assert _bolts({"name": "Bolt", "parent": "Skid", "count": 4}, more=[again])[:2] == (4, [])
+    mention = _rec([{"name": "Bolt", "parent": "Skid"}], uri="file:///b.md")
+    assert _bolts({"name": "Bolt", "parent": "Skid", "count": 4}, more=[mention])[:2] == (4, [])
+    other = _rec([{"name": "Bolt", "parent": "Skid", "count": 5}], uri="file:///b.md")
+    assert _bolts({"name": "Bolt", "parent": "Skid", "count": 4}, more=[other])[1] == [{"part": "bolt", "in": "skid", "counts": [4, 5]}]
+    # "in the skid" and "in the left side", which is in the skid, is one bolt
+    assert _bolts({"name": "Left", "parent": "Skid"}, {"name": "Bolt", "parent": "Left"},
+                  {"name": "Bolt", "parent": "Skid"}) == (1, [], ["bolt in skid"])
+
+
+def test_parts_that_contain_each_other_and_a_long_chain_end():
+    fb = q.compile_facts([_rec([{"name": "Ax", "parent": "Bx"}, {"name": "Bx", "parent": "Ax"}], [("Bx", "mass", "1 kg")])])
+    assert q.compute_rollup(fb, "Ax", "mass")["total_si"] == 1
+    assert q.trace_tree(fb, "Ax")["count"] == 2
+    n = 300
+    fb = q.compile_facts([_rec([{"name": f"L{i}x", "parent": f"L{i - 1}x" if i else ""} for i in range(n)], [(f"L{n - 1}x", "mass", "1 kg")],
+                               [(f"L{i}x", f"L{i + 1}x", "CAN") for i in range(n - 1)])])
+    assert q.compute_rollup(fb, "L0x", "mass")["total_si"] == 1
+    assert len(q.trace_paths(fb, "L0x", f"L{n - 1}x")["paths"][0]["hops"]) == n - 1
+
+
+def test_a_path_holds_in_one_variant():
+    fb = q.compile_facts([_rec(interfaces=[("PDU", "Box", "24V")], variants=["Rig A"]),
+                          _rec(interfaces=[("Box", "Motor", "CAN")], variants=["Rig B"], uri="file:///b.md"),
+                          _rec(interfaces=[("Motor", "Fan", "24V")], uri="file:///c.md")], RIGS)
+    assert q.trace_paths(fb, "PDU", "Motor")["paths"] == []
+    assert q.run_query(fb, "connected_trans(pdu, X).")["rows"][0]["bindings"] == {"X": "box"}
+    assert [(p["to"], p["variants"]) for p in q.trace_paths(fb, "Box")["paths"]] == [("motor", ["rig_b"]), ("fan", ["rig_b"])]
+    assert [p["variants"] for p in q.trace_paths(fb, "Motor")["paths"]] == [["rig_a", "rig_b"]]
+    assert q.run_query(fb, "fact(box, connected_trans, X).")["count"] == 2
+
+
+def test_a_part_chain_holds_in_one_variant():
+    fb = q.compile_facts([_rec([{"name": "Pump", "parent": "Skid"}], variants=["Rig A"]),
+                          _rec([{"name": "Skid", "parent": "Trailer"}], variants=["Rig B"], uri="file:///b.md")], RIGS)
+    assert q.run_query(fb, "part_of_trans(pump, X).")["count"] == 1
+
+
+def test_a_diff_shows_what_only_one_variant_states():
+    fb = q.compile_facts([_rec([{"name": "Pump", "variants": ["Rig A", "Rig B"]}],
+                               [("Pump", "mass", "3 kg"), ("Pump", "relief pressure", "8 bar", "Rig A"),
+                                ("Pump", "bus", "CAN", "Rig A"), ("Pump", "bus", "Ethernet", "Rig B")])], RIGS)
+    d = q.diff_variants(fb, "Rig A", "Rig B")
+    assert [(x["attribute"], x["value"]) for x in d["stated_only_for_a"]] == [("relief_pressure", "8 bar")] and not d["stated_only_for_b"]
+    assert [(x["val_a"], x["val_b"]) for x in d["attribute_diffs"]] == [("CAN", "Ethernet")]
+    assert "relief_pressure: 8 bar" in q.format_diff(d) and d["shared_unchanged_attributes"] == 1
+
+
+@pytest.mark.parametrize("ask", [
+    lambda fb: q.diff_variants(fb, "Rig A", "Rig X"), lambda fb: q.trace_tree(fb, "Pmp"), lambda fb: q.trace_paths(fb, "Pmp"),
+    lambda fb: q.compute_rollup(fb, "Pmp", "mass", "Rig A"), lambda fb: q.compute_rollup(fb, "Pump", "mass"),
+    lambda fb: q.compute_rollup(fb, "Pump", "volume", "Rig A")])
+def test_a_name_the_map_lacks_is_an_error_not_an_empty_answer(ask):
+    fb = q.compile_facts([_rec([{"name": "Pump", "variants": ["Rig A", "Rig B"]}], [("Pump", "mass", "3 kg")])], RIGS)
+    with pytest.raises(q.QueryError):
+        ask(fb)
+
+
+def test_queries_as_people_write_them():
+    fb = q.compile_facts([_rec([{"name": "Inlet pump"}, {"name": "Valve"}], [("Inlet pump", "mass", "3 kg"), ("Inlet pump", "mass", "3.0 kg"), ("Valve", "mass", "3 kg")])])
+    assert q.run_query(fb, 'fact("Inlet pump", mass, V).')["count"] == 2
+    # one claim in two documents counts once; two parts of the same mass count twice
+    assert q.run_query(fb, "sum(V, attr_si(_, _, mass, V, _), T).")["rows"][0]["bindings"]["T"] == 6
+    with pytest.raises(q.QueryError, match='docmem find "what limits the flow"'):
+        q.run_query(fb, "what limits the flow")
+
+
+def test_what_was_reported_wrong_is_in_no_answer():
+    recs = [_rec([{"name": "Skid"}, {"name": "Pump", "parent": "Skid"}], [("Pump", "mass", "3 kg")])]
+    fid = next(iter(q.compile_facts(recs).rows("attr")))[0]
+    fb = q.compile_facts(recs, added=[{"id": "A1", "kind": "wrong", "target": fid, "text": "typo", "about": "Pump", "sources": []}])
+    for ask in ("attr(_, pump, mass, _, _, _).", "attr_si(_, pump, mass, _, _).", "fact(pump, mass, V)."):
+        assert q.run_query(fb, ask)["count"] == 0
+
+
+# ---------------------------------------------------------------- on a real index
+
+
+def test_a_database_without_a_map_says_so(tmp_path, monkeypatch):
+    from test_surf import _build_corpus_kb
+
+    with pytest.raises(SystemExit, match="no index"):
+        q.main(["--db", str(tmp_path / "typo"), "--conflicts"])
+    assert not (tmp_path / "typo").exists()
+    db, _kb = _build_corpus_kb(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="docmem map build"):
+        q.main(["--db", str(db), "--conflicts"])
+
+
+def test_sources_of_every_kind_are_read_again(tmp_path, monkeypatch, capsys):
+    """A Word file and a web page are read as they were indexed, not as bytes; a changed one is noticed."""
     import asyncio
 
-    from docmem import gather, librarian
+    from docmem import documents, kb as kb_mod, mapstore, readers, store
+    from test_passage_table import Embedder, index_files
 
-    records, joined = _sample_corpus(tmp_path)
-    fb = q.compile_facts(records, joined)
-    monkeypatch.setattr(q, "load_kb", lambda db, scope=None: fb)
+    monkeypatch.setattr(store, "_kb", None)
+    monkeypatch.setattr(store, "_cfg", None)
+    monkeypatch.setattr(kb_mod, "Embedder", lambda *a, **k: Embedder())
+    reader = next(r for r in readers.all_readers() if r.sample and "docx" in r.name)
+    name, raw = reader.sample()
+    f = tmp_path / name
+    f.write_bytes(raw)
+    store.configure(tmp_path / "kb", "openai:test", 16, create=True)
+    kb = store.kb_()
+    index_files(kb, f)
+    doc = asyncio.run(documents.document(kb, f.as_uri()))
+    lines = q.sysmap.numbered_lines(doc["passages"])
+    line, text = next((n, x) for n, x in lines.items() if "Impeller" in x)
+    rec = _rec([{"name": "Pump"}], [("Pump", "impeller", "bronze")], uri=f.as_uri()) | {"sha256": hashlib.sha256(raw).hexdigest(), "role": "", "authority_for": [], "open": []}
+    rec["facts"][0]["line"] = line
+    monkeypatch.setattr(mapstore, "records", lambda db: [rec])
 
-    # Librarian tool validation & execution
-    assert librarian._problem("query", {}) == "query needs `op`."
-    assert librarian._problem("query", {"op": "tree"}) == "query `tree` needs `part`."
-    assert librarian._problem("query", {"op": "rollup", "part": "Feed System"}) == "query `rollup` needs `attribute`."
-    assert librarian._problem("query", {"op": "diff", "variants": ["Rig A"]}) == "query `diff` needs `variants` with two variant names."
-    assert librarian._problem("query", {"op": "datalog"}) == "query `datalog` needs `datalog`."
-    assert librarian._problem("query", {"op": "conflicts"}) is None
+    capsys.readouterr()
 
-    class DummyKb:
-        root = tmp_path
+    def ask():
+        q.main(["--db", str(kb.root), "fact(pump, impeller, V).", "--verify", "--json"])
+        return json.loads(capsys.readouterr().out)["rows"][0]["sources"][0]
 
-    lib = librarian.Library(DummyKb(), session="t")
-    res_txt, is_err = asyncio.run(lib.run("query", {"op": "diff", "variants": ["Rig A", "Rig B"]}))
-    assert not is_err and "24 V" in res_txt and "28 V" in res_txt
-    err_txt, is_err2 = asyncio.run(lib.run("query", {"op": "datalog", "datalog": "unknown_pred(X)."}))
-    assert is_err2 and "fix:" in err_txt
+    assert (ask()["status"], ask()["excerpt"]) == ("ok", text.strip())
+    monkeypatch.setitem(rec, "sha256", "of an earlier version")
+    assert ask()["status"] == "changed"
+    monkeypatch.setitem(rec, "sha256", hashlib.sha256(raw).hexdigest())
+    f.unlink()
+    assert ask()["status"] == "missing"
+    web = {"rows": [{"sources": [{"uri": "https://wiki.example/w/index.php?oldid=7", "line": 3}]}]}
+    assert q.verify_result_sources(web)["rows"][0]["sources"][0]["status"] == "unavailable"
 
-    # Gather symbolic diff & symbolic offered lines for small models
-    g_diff = gather._symbolic_diff(fb, "Rig A", "Rig B")
-    assert any("spare_sensor" in x["text"] for x in g_diff)
-    assert any("24 V" in x["text"] and "28 V" in x["text"] for x in g_diff)
 
-    g_off = gather._symbolic_offered(fb, ["PDU", "Inlet pump", "Feed System"])
-    assert any(x.get("conflict") and "3.1 kg" in x["text"] for x in g_off)
-    assert any("pdu --[v_24v]--> pump_controller --[can]--> inlet_pump" in x["text"] for x in g_off)
-    assert any("subtree total" in x["text"] for x in g_off)
+def test_an_addition_whose_document_changed_is_left_out(tmp_path, monkeypatch):
+    from docmem import mapstore, store
+    from test_surf import _build_corpus_kb
 
+    db, _kb = _build_corpus_kb(tmp_path, monkeypatch)
+    add = {"id": "A1", "kind": "fact", "about": "Pump", "text": "mass: 3 kg", "variants": [], "ts": "1",
+           "sources": [{"uri": "file:///gone.md", "doc_sha256": "x", "label": "gone.md", "at": "gone.md:1"}]}
+    for module in (mapstore, q.sysmap):
+        monkeypatch.setattr(module, "added", lambda db: [add])
+    monkeypatch.setattr(store, "configure", lambda db: None)  # open already
+    assert not q.load_kb(db).rows("attr")

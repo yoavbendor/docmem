@@ -956,10 +956,9 @@ docmem query     --db "$HOME/.local/share/docmem/kb" --diff "Rig A" "Rig B"   # 
 - **It grows by documents and by readers.** A later build reads only what changed. `map add` takes a fact, a
   `--conflict`, a `--gap` or a correction (`--wrong ID`) from a reader, who must have read the source in the same
   session; numbers are checked, duplicates refused, and an addition whose document changed is marked stale.
-- **Symbolic queries (`docmem query`):** compiles the map (and optional `--scope` modeling facts) into stratified
-  Datalog with proof trees, SI unit- and bound-aware conflict checks (`--conflicts --verify`), variant diffs (`--diff`),
-  hierarchy/path traces (`--tree`, `--paths`), multiplicity-weighted SI rollups (`--rollup`), and 3-arg `fact(S, R, O)`
-  triples (`docmem query --formalism`).
+- **Exact questions (`docmem query`):** the map as Datalog, with presets for what differs between variants (`--diff`), parts and
+  connections (`--tree`, `--paths`), totals of mass, power and cost (`--rollup`) and quantities that cannot both hold
+  (`--conflicts --verify`). Every answer has its sources ([docs/MAP.md](docs/MAP.md#symbolic-queries-docmem-query)).
 - **The overview stays a page**: each section is capped, the detail is in the component cards.
 - The map holds claims and line numbers in Lance tables under `<db>/store`, no passage text, and never changes how search ranks.
 

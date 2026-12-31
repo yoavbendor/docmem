@@ -14,7 +14,7 @@ dependencies = [
     "filelock",
     "fastembed",          # local embeddings (onnxruntime); the model is downloaded once, or pre-provisioned
     "onnxruntime",        # local CPU reranker
-    "tokenizers",         # local CPU reranker tokenizer
+    "tokenizers<1",       # local CPU reranker tokenizer; 1.0 dropped Encoding.overflowing, which kb.Embedder needs
     "openai>=1.0",        # your OpenAI-compatible LLM / embedding server
     "mwparserfromhell",   # scan-wiki, wikiplain
     "pyyaml",             # scan: YAML node names in passage paths

@@ -39,8 +39,7 @@ will not open the documents. Deliver everything the knowledge base says that it 
 missing. The first good hit is not the answer.
 
 How to work:
-1. The system map comes with the request. Open the cards of every component the request touches (`map`), and use `query` \
-for exact multi-hop trees/paths, variant diffs, SI rollups, or unit-aware conflict checks.
+1. The system map comes with the request. Open the cards of every component the request touches (`map`).
 2. Decide what is asked: overview, list, value, interface, difference between variants, or everything for a model. \
 "Everything" means: identity and variants, parts with counts, values with units, interfaces with addresses and \
 frequencies, modes and states, status and known problems, conflicts, gaps.
@@ -61,7 +60,6 @@ Answer in this form: **Answer** (the facts, grouped by component, each with its 
 # Few tools, each taking a list, so that one turn can do many lookups. Paths, sessions and scopes are not arguments: a model
 # copies a placeholder like <KB> literally, so `Library` fills them in.
 TEXTS = {"type": "array", "items": {"type": "string"}}
-QUERY_OPS = ["schema", "conflicts", "diff", "tree", "paths", "rollup", "datalog"]
 TOOLS = [
     {"name": "map", "description": "Cards of the system map: every known fact of a component with its variant and source line. "
      "`words` keeps only the facts with one of these words, also those of its parts; use it when a card is long. With "
@@ -78,21 +76,6 @@ TOOLS = [
     {"name": "read", "description": "The text itself, checked against the source. A target is a handle (H1), a file with a line "
      "(unit_b/cards.csv:5) or a file name (unit_b/cards.csv), which gives the whole document.",
      "input_schema": {"type": "object", "properties": {"targets": TEXTS}, "required": ["targets"], "additionalProperties": False}},
-    {"name": "query", "description": "Exact symbolic checks and multi-hop joins over the system map. Pick `op`: 'schema' "
-     "(list canonical parts, variants, attributes), 'conflicts' (unit- & bound-aware contradictions), 'diff' (compare two "
-     "`variants`), 'tree' (all subparts under `part`), 'paths' (multi-hop connection chains from `part`, optional `to`), "
-     "'rollup' (sum SI `attribute` under `part` for `variant`), or 'datalog' (run `datalog`, e.g. "
-     "`fact(P, part_of_trans, skid), fact(P, power, V).`).",
-     "input_schema": {"type": "object", "properties": {
-         "op": {"type": "string", "enum": QUERY_OPS},
-         "part": {"type": "string", "description": "component for tree, paths, or rollup"},
-         "to": {"type": "string", "description": "optional target component for paths"},
-         "attribute": {"type": "string", "description": "attribute name for rollup"},
-         "variant": {"type": "string", "description": "variant name for rollup (default: common)"},
-         "variants": {**TEXTS, "description": "two variant names for diff"},
-         "atoms": {"type": "string", "description": "optional filter substring for schema"},
-         "datalog": {"type": "string", "description": "Datalog query for op='datalog'"}},
-      "required": ["op"], "additionalProperties": False}},
 ]
 
 # Sent back at most once, and only when code found a concrete problem. The word KEEP saves writing the whole answer again.
@@ -102,7 +85,7 @@ complete final answer again, without a word about what you changed. If nothing c
 
 
 class Library:
-    """The lookups. Everything they returned is kept, to check the answer against.
+    """The three lookups. Everything they returned is kept, to check the answer against.
 
     The same for every provider; a new provider should not need changes here."""
 
@@ -164,33 +147,12 @@ class Library:
         return "\n\n".join([surf.format_read(await surf.read_target(self.kb, t, session=self.session, max_bytes=READ_BYTES,
                                                                     no_learn=True), self.kb.root) for t in targets])
 
-    async def _query(self, op: str, part: str = "", to: str = "", attribute: str = "", variant: str = "common",
-                     variants=(), atoms: str = "", datalog: str = "") -> str:
-        from . import query as qmod
-
-        fb = qmod.load_kb(self.kb.root, scope=self.scope)
-        if op == "schema":
-            return qmod.format_schema(qmod.describe_schema(fb, atoms))
-        if op == "conflicts":
-            res = qmod.verify_result_sources(qmod.run_query(fb, "attr_conflict(Part, Attr, Variant, Id1, Val1, Id2, Val2)."))
-            return qmod._format_table(res)
-        if op == "diff":
-            return qmod.format_diff(qmod.diff_variants(fb, variants[0], variants[1]))
-        if op == "tree":
-            return qmod.format_tree(qmod.trace_tree(fb, part))
-        if op == "paths":
-            return qmod.format_paths(qmod.trace_paths(fb, part, to))
-        if op == "rollup":
-            return qmod.format_rollup(qmod.compute_rollup(fb, part, attribute, variant or "common"))
-        res = qmod.verify_result_sources(qmod.run_query(fb, datalog))
-        return qmod._format_table(res)
-
 
 def _problem(name: str, args) -> str | None:
     """What is wrong with a call, in words the model can act on."""
     tool = next((t for t in TOOLS if t["name"] == name), None)
     if tool is None:
-        return f"There is no tool {name!r}. Tools: {', '.join(t['name'] for t in TOOLS)}."
+        return f"There is no tool {name!r}. Tools: map, find, read."
     props = tool["input_schema"]["properties"]
     if not isinstance(args, dict) or set(args) - set(props):
         return f"{name} takes only: {', '.join(props)}."
@@ -204,20 +166,7 @@ def _problem(name: str, args) -> str | None:
             return f"{k} must be one of: {', '.join(props[k]['enum'])}."
     if name == "map" and not ({"components", "list"} & set(args)):
         return "map needs `components` or `list`; the overview is already above."
-    missing = next((f"{name} needs `{k}`." for k in tool["input_schema"].get("required", []) if k not in args), None)
-    if missing:
-        return missing
-    if name == "query":
-        op = args["op"]
-        if op in ("tree", "paths", "rollup") and not args.get("part", "").strip():
-            return f"query `{op}` needs `part`."
-        if op == "rollup" and not args.get("attribute", "").strip():
-            return "query `rollup` needs `attribute`."
-        if op == "diff" and len(args.get("variants", ())) != 2:
-            return "query `diff` needs `variants` with two variant names."
-        if op == "datalog" and not args.get("datalog", "").strip():
-            return "query `datalog` needs `datalog`."
-    return None
+    return next((f"{name} needs `{k}`." for k in tool["input_schema"].get("required", []) if k not in args), None)
 
 
 class Claude:

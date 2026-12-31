@@ -35,7 +35,7 @@ the case for the API is mainly time, cost and robustness. [Results](eval/2026-12
 ## The parts
 
     answer()    the loop: ask, run the lookups, check, stop. Knows nothing about providers.
-    Library     the four lookups (map, find, read, query). Fills in database, session and scope. Remembers what was read.
+    Library     the three lookups (map, find, read). Fills in database, session and scope. Remembers what was read.
     Claude      talks to the Anthropic API.
     Text        talks to anything else, through llm.Chat (OpenAI-compatible) or a command.
     unread()    finds numbers in the answer that no lookup returned.
