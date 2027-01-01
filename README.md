@@ -361,6 +361,24 @@ what is on it: 0.2 to 0.6 seconds per file on this sandbox, then about 0.1 per f
 `PATH`, in the usual places and with `module load libreoffice`, or name it in `DOCMEM_LIBREOFFICE_BIN`. Without it the
 search still works and says why no picture was saved. LibreOffice's drawing can differ from Visio's in fonts and effects.
 
+### Descriptions of pictures by a model
+
+```sh
+docmem scan ~/docs --reader visio --reader docx --reader pdf --describe-images | docmem index --db ~/kb
+```
+
+A vision model describes each picture of a Word, PDF or Visio file, and `docmem images` then finds it by that too. The
+description is kept in the picture's `alt`, after "AI description:"; the caption stays the author's. It can be wrong, so it
+is not a source to quote: facts are not mined from it, and the connections of a Visio drawing come from the file.
+
+- **What leaves the machine:** each picture, its caption and the text around it, and the file's name, to the server in
+  `ANTHROPIC_BASE_URL` or `DOCMEM_API_BASE`. The model is `--vision-model`, `ANTHROPIC_MODEL` or `DOCMEM_VISION_MODEL`.
+- **Cost:** one request per picture, once. Answers are kept in `~/.cache/docmem/descriptions` (`DOCMEM_DESCRIPTIONS_DIR`),
+  readable by you only, until the document, its caption or the model changes. The first scan waits for them one by one.
+- **Failures:** a picture that fails keeps its other words and is tried again by the next scan; after three in a row no more
+  are tried; a refused login stops the scan.
+- A later scan without `--describe-images` keeps the descriptions of files that did not change.
+
 ### Pictures in SharePoint documents
 
 ```sh

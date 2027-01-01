@@ -92,6 +92,13 @@ def get(name: str | None) -> Reader | None:
     return _REGISTRY.get(name) or next((r for r in _REGISTRY.values() if r.short == name), None)
 
 
+def outdated(name: str | None) -> bool:
+    """Whether ``name`` is an earlier or later version of a reader (``vsdx-md/1``) than the one here."""
+    _load()
+    family, _, version = (name or "").rpartition("/")
+    return bool(family and version) and name not in _REGISTRY and any(n.rpartition("/")[0] == family for n in _REGISTRY)
+
+
 def select(names) -> list[Reader]:
     """The readers named on the command line (``all`` = every registered reader)."""
     _load()
@@ -129,13 +136,28 @@ def render_with_pictures(path: Path, reader: Reader) -> tuple[bytes, bytes, list
                                         "hash": digest} for x in found]
 
 
+def describe_picture_records(raw: bytes, path: Path, reader: Reader, records: list[dict], describer) -> list[dict]:
+    """``records`` with a "description" of each picture by a model (``docmem.vision.Describer``); a picture that cannot be
+    described keeps the record it has."""
+    if reader.picture is None:
+        raise ValueError(f"{reader.short} reader cannot give picture files")
+    out = []
+    for record in records:
+        part = record["source"].rpartition("#")[2]
+        said = describer.describe(lambda: reader.picture(raw, part), f"{record['hash']}#{part}",
+                                  f"Document: {Path(path).name}\nCaption: {record.get('caption', '')}\n"
+                                  f"Text at the picture: {record.get('nearby', '')}", f"{path}#{part}")
+        out.append({**record, "description": said} if said else record)
+    return out
+
+
 def read_local(uri: str, doc_sha256: str | None, extractor: str):
     """Read-back for ``scan.scan_file`` documents made by a reader: render the file again. Returns
-    (markdown bytes, status) with status ok, missing, changed (the file) or unknown (no such reader)."""
+    (markdown bytes, status) with status ok, missing, changed (the file, or the reader) or unknown (no such reader)."""
     from . import store
     reader = get(extractor)
-    if reader is None:
-        return None, "unknown"
+    if reader is None:  # the text another version of a reader made cannot be made again
+        return None, "changed" if outdated(extractor) else "unknown"
     path = store.uri_path(uri)
     try:
         at = path.stat()
@@ -384,7 +406,7 @@ def _builtins():
     register(Reader("docx-md/1", "docx", (".docx", ".docm"), office.docx_markdown,
                     "Word documents: headings, paragraphs, lists, tables, links and footnotes",
                     sample=office.docx_sample, pictures=office.docx_pictures, picture=office.docx_picture))
-    register(Reader("vsdx-md/1", "visio", (".vsdx", ".vsdm"), office.vsdx_markdown,
+    register(Reader("vsdx-md/2", "visio", (".vsdx", ".vsdm"), office.vsdx_markdown,
                     "Visio drawings: per page, the shapes' texts and what is connected to what", links=False,
                     sample=office.vsdx_sample, pictures=office.vsdx_pictures, picture=office.vsdx_picture))
     register(Reader(structured.CSV, "csv", (".csv",), _structured(structured.CSV), "CSV: one row per passage",

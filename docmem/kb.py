@@ -583,6 +583,17 @@ class KB:
             return set()
         return set(table.query().limit(None).select(["name"]).to_arrow().column("name").unique().to_pylist())
 
+    def extractors(self) -> dict[str, set[str]]:
+        """extractor -> the documents that have passages made by it."""
+        table = self._vectors(DataPoint.tables["DocPassage"].name)
+        if table is None:
+            return {}
+        rows = table.query().limit(None).select(["name", "extractor"]).to_arrow()
+        out: dict[str, set[str]] = {}
+        for r in rows.group_by(["extractor", "name"]).aggregate([]).to_pylist():
+            out.setdefault(r["extractor"] or "", set()).add(r["name"])
+        return out
+
     def linked_bytes(self, type_name: str, value: str, by: str = "name") -> bytes | None:
         """What the content link of the node with this name (or ``by="id"``) leads to, read by nanolance: by name for
         a document whose nodes link to all of it. None when there is no such node or it has no link."""
