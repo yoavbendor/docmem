@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 import difflib
 import hashlib
@@ -387,6 +387,26 @@ def to_atom(text: str) -> str:
     return "v_" + atom if atom[:1].isdigit() else atom
 
 
+# What documents and models write where a name is not known. Two parts of that "name" are not one part.
+_NO_NAME = frozenset("""unknown unspecified undefined unnamed tbd tbc tba n_a t_b_d t_b_c none null not_stated not_specified
+not_given not_named not_known not_available not_applicable not_defined to_be_defined to_be_determined to_be_confirmed""".split())
+
+
+def _named(raw: Any) -> str:
+    """A name, or nothing for a placeholder such as "not stated"."""
+    s = str(raw or "").strip()
+    return "" if to_atom(s) in _NO_NAME else s
+
+
+def _count(raw: Any) -> int | None:
+    """A whole number of parts, 0 included; None when ``raw`` gives none, such as "2 to 4"."""
+    from . import facts
+
+    s = str("" if raw is None or isinstance(raw, bool) else raw).strip().lower()
+    n = facts._NUMBER_WORDS.get(s)
+    return n if n is not None else int(float(s)) if re.fullmatch(r"\d+(\.0+)?", s) else None
+
+
 def _norm_value_text(raw: str) -> str:
     return re.sub(r"\s+", " ", str(raw or "").strip().lower())
 
@@ -641,6 +661,7 @@ class FactBase:
         origin: str = "build",
         text: str = "",
         doc_sha256: str = "",
+        passages_sha256: list[str] | tuple[str, ...] = (),
     ) -> None:
         self.provenance[fact_id] = {
             "id": fact_id,
@@ -650,6 +671,7 @@ class FactBase:
             "doc": doc,
             "origin": origin,
             **({"doc_sha256": doc_sha256} if doc_sha256 else {}),
+            **({"passages_sha256": list(passages_sha256)} if passages_sha256 else {}),
             **({"text": text} if text else {}),
         }
         self.add("source", fact_id, source, uri, line, fact_id=fact_id)
@@ -968,7 +990,10 @@ def _structure(fb: FactBase, variant: str) -> Structure:
         vs = fb.variants_of[fid]
         if _holds(vs, variant) and child != parent:
             own = variant in vs and variant != "common"
-            found[(parent, child)][own][fb.provenance[fid]["uri"]].append((int(cnt or 1), fid in fb.counted, fid))
+            src = fb.provenance[fid]
+            # a mined fact is a sentence that may repeat the map or another sentence of its document: it adds nothing up
+            by = fid if src["origin"] == "scope_fact" else src["uri"]
+            found[(parent, child)][own][by].append((int(cnt), fid in fb.counted, fid))
     parents: dict[str, set[str]] = defaultdict(set)
     children: dict[str, dict[str, int]] = defaultdict(dict)
     facts, disputed, loose = {}, {}, {}
@@ -1096,7 +1121,7 @@ def compile_facts(
 
         # Components
         for x in rec.get("components") or []:
-            raw_name = str(x.get("name") or "").strip()
+            raw_name = _named(x.get("name"))
             canon = resolver.name(raw_name)
             catom = to_atom(canon)
             if not catom:
@@ -1104,7 +1129,7 @@ def compile_facts(
             line = int(x.get("line") or 0)
             cnt = int(x.get("count") or 1)
             kind = to_atom(str(x.get("kind") or "component")) or "component"
-            raw_parent = resolver.parents.get(catom) or str(x.get("parent") or "")
+            raw_parent = _named(resolver.parents.get(catom) or x.get("parent"))
             patom = to_atom(resolver.name(raw_parent)) if raw_parent else ""
             x_vs = resolver.variants(x.get("variants") or [], known=True)
             if patom in variant_of:
@@ -1166,8 +1191,7 @@ def compile_facts(
 
         # Interfaces (connections)
         for i in rec.get("interfaces") or []:
-            raw_from = str(i.get("from") or "").strip()
-            raw_to = str(i.get("to") or "").strip()
+            raw_from, raw_to = _named(i.get("from")), _named(i.get("to"))
             canon_from = resolver.name(raw_from)
             canon_to = resolver.name(raw_to)
             src_atom = to_atom(canon_from)
@@ -1251,7 +1275,7 @@ def compile_facts(
     for sf in scope_facts or []:
         sid = str(sf.get("id") or _stable_id("S", sf.get("uri"), sf.get("line"), sf.get("claim")))
         kind = str(sf.get("kind") or "")
-        subj = to_atom(resolver.name(str(sf.get("subject") or "")))
+        subj = to_atom(resolver.name(_named(sf.get("subject"))))
         fields = sf.get("fields") or {}
         raw_scope_tag = str(sf.get("scope_tag") or "common")
         resolved_vs = resolver.variants([raw_scope_tag]) if raw_scope_tag != "common" else []
@@ -1263,15 +1287,19 @@ def compile_facts(
         fb.register_source(
             sid, source=src_str, uri=uri, line=line, doc=doc_label,
             origin="scope_fact", doc_sha256=str(sf.get("doc_sha256") or ""),
+            passages_sha256=sf.get("passages_sha256") or [],
         )
         fb.add("qual", sid, "variant", scope_tag, fact_id=sid)
         fb.add("qual", sid, "origin", "scope_fact", fact_id=sid)
         if kind == "part" and subj:
-            patom = to_atom(resolver.name(str(fields.get("parent") or "")))
-            cnt = int(fields.get("count") or 1)
+            patom = to_atom(resolver.name(_named(fields.get("parent"))))
+            stated = _count(fields.get("count"))
+            cnt = 1 if stated is None else stated
             fb.add("part", sid, subj, "part", patom, cnt, fact_id=sid)
-            if fields.get("count"):
+            if stated is not None:
                 fb.counted.add(sid)
+            elif fields.get("count"):
+                fb.add("qual", sid, "count_as_written", str(fields["count"]), fact_id=sid)
             fb.add("part_variant", sid, subj, scope_tag, cnt, fact_id=sid)
         elif kind == "attribute" and subj:
             raw_aatom = to_atom(str(fields.get("name") or ""))
@@ -1280,8 +1308,8 @@ def compile_facts(
             raw_val = f"{val} {unit_s}".strip() if unit_s and unit_s not in val else val
             _record_attr(fb, sid, subj, raw_aatom, raw_val)
         elif kind == "connection":
-            src_a = to_atom(resolver.name(str(fields.get("from") or subj)))
-            dst_a = to_atom(resolver.name(str(fields.get("to") or "")))
+            src_a = to_atom(resolver.name(_named(fields.get("from")))) if fields.get("from") else subj
+            dst_a = to_atom(resolver.name(_named(fields.get("to"))))
             med = to_atom(str(fields.get("interface") or ""))
             fb.add("conn", sid, med, src_a, dst_a, med, str(sf.get("claim") or ""), fact_id=sid)
         elif kind == "requirement":
@@ -1303,12 +1331,7 @@ def load_kb(db: Path, scope: str | None = None) -> FactBase:
 
     if not Path(db).is_dir():
         raise SystemExit(f"docmem query: no index at {db}")
-    scoped = None
-    if scope:
-        path = facts.facts_path(db, scope)
-        if not path.exists():
-            raise SystemExit(f"docmem query: scope facts file not found: {path}")
-        scoped = json.loads(path.read_text(encoding="utf-8")).get("facts") or []
+    scoped = facts.saved_facts(db, scope) if scope else None
     recs, adds = mapstore.records(db), mapstore.added(db)
     if not recs and not adds and scoped is None:
         raise SystemExit(f"docmem query: {db} has no system map to ask; make one with: docmem map build --db {db}")
@@ -1393,7 +1416,7 @@ def _rollup(fb: FactBase, root: str, attr: str, variant: str) -> dict[str, Any]:
             _add_value(fb, node, count[node], values[node], contributors, unusable, conflicts, proofs)
             continue
         kids = [k for k in parts.children.get(node, ()) if (node, k) not in looped]
-        if node != root and not kids:
+        if node != root and not kids and count[node]:
             missing.append(node)
         for kid in kids:
             count[kid] += count[node] * parts.children[node][kid]
@@ -1410,7 +1433,8 @@ def _rollup(fb: FactBase, root: str, attr: str, variant: str) -> dict[str, Any]:
             "dimension": dims.pop() if len(dims) == 1 else "", "status": status,
             "contributors": sorted(contributors, key=lambda c: c["part"]), "missing_parts": sorted(missing),
             "conflicting_parts": sorted(conflicts), "not_added": unusable, "disputed_counts": disputed,
-            "counted_elsewhere": skipped, "_proofs": proofs}
+            "counted_elsewhere": skipped, "_proofs": proofs,
+            "fact_ids": sorted({fid for edge, fid in parts.facts.items() if edge[0] in state and edge[1] in state})}
 
 
 def _add_value(fb, part, count, facts, contributors, unusable, conflicts, proofs) -> None:
@@ -1435,10 +1459,12 @@ def diff_variants(fb: FactBase, var_a_raw: str, var_b_raw: str) -> dict[str, Any
     them has is listed on its own: the documents may just not state the other."""
     va, vb = _known(fb, var_a_raw, "variants"), _known(fb, var_b_raw, "variants")
     parts: dict[str, dict[str, tuple[int, str]]] = {}
+    held: dict[str, dict[str, str]] = {}  # part -> the fact that gives it
     for v in (va, vb):
         st = fb.structure(v)
         source = {child: fb.provenance[fid]["source"] for (_parent, child), fid in st.facts.items()}
         parts[v] = {p: (st.count(p), source[p]) for p in source}
+        held[v] = {child: fid for (_parent, child), fid in st.facts.items()}
     a, b = parts[va], parts[vb]
 
     # (part, member of a series, attribute) -> [(raw, fact)]
@@ -1463,16 +1489,19 @@ def diff_variants(fb: FactBase, var_a_raw: str, var_b_raw: str) -> dict[str, Any
                 same += 1
             else:
                 (val_a, src_a), (val_b, src_b) = told(xs), told(ys)
-                diffs.append({"part": name, "attribute": attr, "val_a": val_a, "source_a": src_a, "val_b": val_b, "source_b": src_b})
+                diffs.append({"part": name, "attribute": attr, "val_a": val_a, "source_a": src_a, "val_b": val_b, "source_b": src_b,
+                              "fact_ids": [f for _, f in xs + ys]})
         elif (part in a) == (part in b):  # else the whole part is listed
             val, src = told(xs or ys)
-            only[va if xs else vb].append({"part": name, "attribute": attr, "value": val, "source": src})
+            only[va if xs else vb].append({"part": name, "attribute": attr, "value": val, "source": src,
+                                                 "fact_ids": [f for _, f in xs or ys]})
     return {
         "variant_a": va,
         "variant_b": vb,
-        "only_in_a": [{"part": p, "count": a[p][0], "source": a[p][1]} for p in sorted(set(a) - set(b))],
-        "only_in_b": [{"part": p, "count": b[p][0], "source": b[p][1]} for p in sorted(set(b) - set(a))],
-        "count_diffs": [{"part": p, "count_a": a[p][0], "count_b": b[p][0], "sources": list(dict.fromkeys((a[p][1], b[p][1])))}
+        "only_in_a": [{"part": p, "count": a[p][0], "source": a[p][1], "fact_id": held[va][p]} for p in sorted(set(a) - set(b))],
+        "only_in_b": [{"part": p, "count": b[p][0], "source": b[p][1], "fact_id": held[vb][p]} for p in sorted(set(b) - set(a))],
+        "count_diffs": [{"part": p, "count_a": a[p][0], "count_b": b[p][0], "sources": list(dict.fromkeys((a[p][1], b[p][1]))),
+                         "fact_ids": [held[va][p], held[vb][p]]}
                         for p in sorted(set(a) & set(b)) if a[p][0] != b[p][0]],
         "attribute_diffs": diffs,
         "stated_only_for_a": only[va],
@@ -2287,10 +2316,10 @@ def run_query(
 
 
 def verify_result_sources(result: dict[str, Any], kb=None) -> dict[str, Any]:
-    """Read every cited source again and give it a ``status`` (ok, changed, missing, unavailable) and, where it has one,
-    the cited line. With ``kb`` all kinds of source are read the way they were indexed; a file that is not in the
-    index is compared by its hash."""
-    seen: dict[str, tuple[str, str, dict[int, str]]] = {}  # uri -> status, SHA-256, lines
+    """Read every cited source again and give it a ``status`` (ok, changed, missing, unavailable, unverified) and, where it
+    has one, the cited line. It says whether the source is still what was read, not whether it supports the claim. With
+    ``kb`` all kinds of source are read the way they were indexed; a file that is not in the index is compared by its hash."""
+    seen: dict[str, tuple[str, str, dict[int, str], dict[str, str] | None]] = {}  # uri -> status, SHA-256, lines, passages
     for row in result.get("rows") or []:
         for src in row.get("sources") or []:
             uri, line, expected = str(src.get("uri") or ""), int(src.get("line") or 0), str(src.get("doc_sha256") or "")
@@ -2298,32 +2327,74 @@ def verify_result_sources(result: dict[str, Any], kb=None) -> dict[str, Any]:
                 src["status"] = "unverified"
                 continue
             if uri not in seen:
-                seen[uri] = (_read_indexed(kb, uri) if kb is not None else None) or _read_file(uri)
-            status, digest, lines = seen[uri]
-            if status == "ok" and expected and digest and digest != expected:
-                status = "changed"  # since the map was made
+                seen[uri] = (_read_indexed(kb, uri) if kb is not None else None) or (*_read_file(uri), None)
+            status, digest, lines, passages = seen[uri]
+            if expected:
+                if status == "ok" and digest and digest != expected:
+                    status = "changed"  # since the map was made
+            elif src.get("passages_sha256"):  # a mined fact: its own passages count, not the rest of the document
+                if passages is not None:
+                    found = [passages.get(sha, "changed") for sha in src["passages_sha256"]]
+                    status = next((s for s in found if s != "ok"), "ok")
+                elif status == "ok":
+                    status = "unverified"
             src["status"] = status
             if status == "ok" and lines.get(line):
                 src["excerpt"] = lines[line].strip()
     return result
 
 
-def _read_indexed(kb, uri: str) -> tuple[str, str, dict[int, str]] | None:
+def verify_report(fb: FactBase, report: Any, kb=None) -> dict[str, Any]:
+    """Read the sources of a preset's report again. Each entry of the report with fact ids gets a ``status``: that of its
+    worst source, so a path is only ``ok`` when every hop is. Returns the counts and the sources that are not ``ok``."""
+    def ids_of(x: Any) -> list[str]:
+        if isinstance(x, list):
+            return [i for y in x for i in ids_of(y)]
+        if not isinstance(x, dict):
+            return []
+        own = [x["fact_id"]] if x.get("fact_id") else []
+        return [*own, *(x.get("fact_ids") or []), *(i for v in x.values() if isinstance(v, (list, dict)) for i in ids_of(v))]
+
+    ids = list(dict.fromkeys(ids_of(report)))
+    result = {"rows": [{"sources": [dict(fb.provenance[i]) for i in ids if i in fb.provenance]}]}
+    checked = {s["id"]: s for s in verify_result_sources(result, kb)["rows"][0]["sources"]}
+
+    def mark(x: Any) -> None:
+        for y in x if isinstance(x, list) else x.values() if isinstance(x, dict) else ():
+            mark(y)
+        if isinstance(x, dict) and (mine := ids_of(x)):
+            x["source_status"] = next((s for i in mine if (s := checked.get(i, {}).get("status", "unverified")) != "ok"), "ok")
+
+    mark(report)
+    counts = Counter(s["status"] for s in checked.values())
+    return {"checked": len(checked), "ok": counts["ok"],
+            "not_ok": [{k: s.get(k) for k in ("id", "source", "uri", "status")} for s in checked.values() if s["status"] != "ok"]}
+
+
+def format_verified(v: dict[str, Any]) -> str:
+    lines = [f"## Sources read again: {v['ok']} of {v['checked']} unchanged"]
+    return "\n".join(lines + [f"- {s['status']}: {s['id']} `{s['source']}`" for s in v["not_ok"]])
+
+
+def _read_indexed(kb, uri: str) -> tuple[str, str, dict[int, str], dict[str, str]] | None:
     from . import documents, sources, store
 
     async def read():
-        return await documents.document(kb, uri), await store.nodes_of(kb, "DocFile", [uri])
+        return (await documents.document(kb, uri), await store.nodes_of(kb, "DocFile", [uri]),
+                await store.nodes_of(kb, "DocPassage", [uri]))
 
     try:
-        doc, files = asyncio.run(read())
+        doc, files, nodes = asyncio.run(read())
     except ValueError:  # not in the index
         return None
     except (OSError, sources.SourceUnavailable):
-        return "unavailable", "", {}
+        return "unavailable", "", {}, {}
     passages = doc["passages"]
     bad = next((p["status"] for p in passages if p["status"] != "ok"), None)
-    lines = sysmap.numbered_lines(passages, rows=sysmap._is_table(passages))
-    return bad or "ok", files[0].get("sha256") or "", lines
+    lines = sysmap.numbered_lines([p for p in passages if p["status"] == "ok"], rows=sysmap._is_table(passages))
+    status_at = {(p["offset"], p["length"]): p["status"] for p in passages}
+    by_hash = {str(n.get("sha256") or ""): status_at.get((n.get("offset"), n.get("length")), "unavailable") for n in nodes}
+    return bad or "ok", files[0].get("sha256") or "", lines, by_hash
 
 
 def _read_file(uri: str) -> tuple[str, str, dict[int, str]]:
@@ -2534,7 +2605,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("query", nargs="?", help="Datalog query string (e.g. 'fact(P, part_of_trans, coolant_skid).')")
     parser.add_argument("--db", type=Path, help="Path to the docmem KB")
-    parser.add_argument("--scope", help="Also include verified modeling facts from this saved scope")
+    parser.add_argument("--scope", help="Add the facts that `docmem next-fact` mined from this saved scope, also those it has not given out yet, to the whole map")
     parser.add_argument("--formalism", action="store_true", help="Print predicates, built-in rules, presets, and examples")
     parser.add_argument("--schema", action="store_true", help="List canonical parts, variants, attributes, and counts")
     parser.add_argument("--atoms", default="", help="Filter vocabulary shown by --schema")
@@ -2548,7 +2619,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--under", metavar="PART", default="", help="Root component for --rollup")
     parser.add_argument("--variant", default="", help="Variant for --rollup and --paths (default: every one)")
     parser.add_argument("--proof", action="store_true", help="Include derivation proof trees in output")
-    parser.add_argument("--verify", action="store_true", help="Read every cited source again and show whether it still says so")
+    parser.add_argument("--verify", action="store_true", help="Read every cited source again and show whether it is unchanged (not whether it supports the claim)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     parser.add_argument("--limit", type=int, default=100, help="Maximum distinct result rows (default: 100)")
     parser.add_argument("--timeout", type=float, default=5.0, help="Query timeout in seconds (default: 5.0)")
@@ -2579,6 +2650,25 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, fb: FactBase
     def show(data: Any, text) -> None:
         print(json.dumps(data, ensure_ascii=False, indent=2) if args.as_json else text(data))
 
+    def fresh_sources():
+        from . import sources, store
+
+        store.configure(db)
+        sources.enable_disk_cache(db)
+        return store.kb_()
+
+    def present(report: Any, text) -> None:
+        """Show a preset's report, with ``--verify`` after its sources were read again."""
+        if not args.verify:
+            show(report, text)
+            return
+        verified = verify_report(fb, report, fresh_sources())
+        data = {**report, "verified": verified} if isinstance(report, dict) else {"reports": report, "verified": verified}
+        show(data, lambda _: f"{text(report)}\n{format_verified(verified)}")
+
+    if args.verify and (args.schema or args.atoms or args.facts):
+        parser.error("--verify checks the sources of an answer; it does not go with --schema, --atoms or --facts")
+
     if args.schema or args.atoms:
         show(describe_schema(fb, args.atoms), format_schema)
         return
@@ -2588,15 +2678,15 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, fb: FactBase
         return
 
     if args.tree:
-        show(trace_tree(fb, args.tree), format_tree)
+        present(trace_tree(fb, args.tree), format_tree)
         return
 
     if args.paths:
-        show(trace_paths(fb, args.paths, args.to, args.variant), format_paths)
+        present(trace_paths(fb, args.paths, args.to, args.variant), format_paths)
         return
 
     if args.diff:
-        show(diff_variants(fb, *args.diff), format_diff)
+        present(diff_variants(fb, *args.diff), format_diff)
         return
 
     if args.rollup:
@@ -2604,8 +2694,8 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, fb: FactBase
             parser.error("--rollup requires --under PART")
         reports = [{k: v for k, v in compute_rollup(fb, args.under, args.rollup, one).items() if k != "_proofs"}
                    for one in ([args.variant] if args.variant else fb.variant_names)]
-        show(reports[0] if args.variant or len(reports) == 1 else reports,
-             lambda _: "\n".join(map(format_rollup, reports)))
+        present(reports[0] if args.variant or len(reports) == 1 else reports,
+                lambda _: "\n".join(map(format_rollup, reports)))
         return
 
     q = args.query
@@ -2616,9 +2706,5 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, fb: FactBase
 
     res = run_query(fb, q, limit=args.limit, timeout_s=args.timeout, include_proof=args.proof or args.as_json)
     if args.verify:
-        from . import sources, store
-
-        store.configure(db)
-        sources.enable_disk_cache(db)
-        verify_result_sources(res, store.kb_())
+        verify_result_sources(res, fresh_sources())
     show(res, lambda r: _format_table(r, show_proof=args.proof))

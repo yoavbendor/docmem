@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -400,3 +401,44 @@ def test_nameless_inner_box_ports_roll_to_labeled_part(tmp_path: Path) -> None:
     edge = next(e for e in page_out.edges + page_out.inferred_edges if e.connector_id == "12")
     assert edge.from_text == "ECU Gamma"
     assert edge.to_text == "ECU Beta"
+
+
+# ---------------------------------------------------------------- small devices, such as the icons of a network drawing
+
+
+def _sized(sid: str, text: str, x: float, y: float, w: float, h: float, extra: str = "") -> str:
+    cells = "".join(f'<Cell N="{n}" V="{v}"/>' for n, v in (("PinX", x), ("PinY", y), ("Width", w), ("Height", h)))
+    return f'<Shape ID="{sid}" Type="Shape">{cells}{extra}<Text>{text}</Text></Shape>'
+
+
+def _network(tmp_path: Path, zone: str = "") -> None:
+    """A core box and two device icons, of which each line names its ends; the icons may stand in a zone."""
+    at = {"1": (2.0, 5.0), "2": (6.0, 5.0), "3": (6.0, 3.0)}
+    shapes = [_sized("1", "Core", *at["1"], 1.5, 1.5), _sized("2", "10.0.0.2", *at["2"], 0.5, 0.4), _sized("3", "10.0.0.3", *at["3"], 0.5, 0.4)]
+    if zone:
+        mark = '<Section N="User"><Row N="msvStructureType"><Cell N="Value" V="Container"/></Row></Section>' if zone == "container" else ""
+        shapes.insert(0, _sized("9", "Zone", 6.0, 4.0, 3.0, 4.0, mark))
+    ends = [("10", "1", "2"), ("11", "1", "3")] + ([("12", "2", "3")] if zone != "container" else [])
+    connects = "".join(f'<Connect FromSheet="{c}" FromCell="BeginX" ToSheet="{a}" ToCell="PinX"/>'
+                       f'<Connect FromSheet="{c}" FromCell="EndX" ToSheet="{b}" ToCell="PinX"/>' for c, a, b in ends)
+    page = _page_xml(shapes="\n".join(shapes + [_connector_shape(c, at[a], at[b]) for c, a, b in ends]), connects=connects)
+    p = tmp_path / "network.vsdx"
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("visio/pages/pages.xml", f'<Pages xmlns="{_NS}"><Page Name="P1"/></Pages>')
+        zf.writestr("visio/pages/page1.xml", page)
+    edges = extract_vsdx(p).pages[0].edges
+    assert all((e.method, e.confidence) == ("connect", "high") for e in edges)
+    assert {e.connector_id: (e.from_id, e.to_id) for e in edges} == {c: (a, b) for c, a, b in ends}
+
+
+@pytest.mark.parametrize("zone", ["", "box", "container"])
+def test_a_line_ends_at_the_small_device_it_is_glued_to(tmp_path: Path, zone: str) -> None:
+    _network(tmp_path, zone)
+
+
+def test_a_group_has_its_own_place_and_size() -> None:
+    from docmem.vsdx_extract import _shape_bbox
+
+    child = '<Shapes><Shape ID="2"><Cell N="PinX" V="0.1"/><Cell N="PinY" V="0.1"/><Cell N="Width" V="0.2"/><Cell N="Height" V="0.2"/></Shape></Shapes>'
+    group = ET.fromstring(f'<Shape ID="1"><Cell N="PinX" V="5"/><Cell N="PinY" V="5"/><Cell N="Width" V="2"/><Cell N="Height" V="2"/>{child}</Shape>')
+    assert _shape_bbox(group) == (4.0, 4.0, 6.0, 6.0)

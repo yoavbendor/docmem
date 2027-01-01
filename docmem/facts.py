@@ -8,8 +8,11 @@ Key design guarantees:
 - **Zero passage text in Lance:** scope manifests and fact cursors store only document URIs,
   structured engineering claims, and verified byte-range provenance pointers under `<db>/.sessions/`.
 - **Deterministic quote & number verification:** every LLM-extracted fact MUST carry a verbatim
-  `evidence_quote` from a `[status: ok]` passage; facts whose quote or numeric value does not appear
-  in the verified passage are rejected and logged to `DOCMEM_TRACE` before ever being emitted.
+  `evidence_quote` from a `[status: ok]` passage, and its values and units must be in the sentence or table
+  row of that quote. The rest are rejected, counted by reason and logged to `DOCMEM_TRACE`. The check does
+  not understand the sentence: it cannot tell whether the subject is the right one.
+- **No work is lost:** the cursor is saved after each window of text. Text that could not be read, or for
+  which the model gave no usable answer, is tried again and reported as `incomplete`.
 - **Model-agnostic:** works with local Gemma 4 (`--llm gemma-gpu` / `gemma-cpu`) or any corporate
   OpenAI/Anthropic-compatible gateway (`DOCMEM_API_BASE`, `DOCMEM_MODEL`, `DOCMEM_AUTH=token-cmd`).
 """
@@ -19,10 +22,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from typing import Any
 
@@ -311,6 +316,7 @@ def verify_numbers_in_text(fields: dict, text: str, context: str = "") -> tuple[
     for w in _WORD_RE.findall(text.casefold()):
         if w in _NUMBER_WORDS:
             text_nums.add(str(_NUMBER_WORDS[w]))
+    text_nums |= {raw for raw, _num, word in _measured(text) if _is_unit(word)}  # "5V", without a space
     text_floats: list[float] = []
     for tn in text_nums:
         try:
@@ -353,7 +359,7 @@ def _parse_json_response(raw: str) -> dict:
     if start >= 0 and end > start:
         try:
             data = json.loads(txt[start : end + 1])
-            if isinstance(data, dict):
+            if isinstance(data, dict) and isinstance(data.get("facts"), list):
                 return data
         except json.JSONDecodeError:
             pass
@@ -363,8 +369,8 @@ def _parse_json_response(raw: str) -> dict:
     facts_out = _salvage_fact_objects(txt)
     if facts_out:
         return {"facts": facts_out}
-    data = json.loads(txt[start : end + 1] if start >= 0 and end > start else txt)
-    return data if isinstance(data, dict) else {"facts": []}
+    json.loads(txt[start : end + 1] if start >= 0 and end > start else txt)  # raises when it is no JSON
+    raise ValueError("the answer has no list of facts")
 
 
 def _salvage_fact_objects(txt: str) -> list[dict]:
@@ -454,6 +460,114 @@ def apply_variant_tags(facts: list[dict], variants) -> None:
             f.setdefault("scope_tag_basis", "model")
 
 
+def _split_by_variant(facts: list[dict], variants) -> list[dict]:
+    """``facts`` with their variant tags, where places that belong to different variants are facts of their own."""
+    out = []
+    for f in facts:
+        others = [{**f, "provenance": prov} for prov in f.pop("also_in", [])]
+        same = [f, *others]
+        apply_variant_tags(same, variants)
+        for one in same:
+            if (first := next((o for o in out if _fact_dedup_key(o) == _fact_dedup_key(one)), None)) and one is not f:
+                first.setdefault("also_in", []).append(one["provenance"])
+            else:
+                out.append(one)
+    return out
+
+
+_NEW_BLOCK_RE = re.compile(r"\s*(?:[|#>{*+\-•]|\d+[.)]\s)")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?;])\s+(?=[A-Z])")
+_TABLE_RULE_RE = re.compile(r"\s*\|?\s*:?-{3,}[-:| ]*$")
+_VALUE_UNIT_RE = re.compile(r"(?<![A-Za-z0-9_.])(-?\d+(?:\.\d+)?)[ \t]*([A-Za-zµμ°%Ω][A-Za-z0-9µμ°%Ω/²³^]*)?")
+
+
+def _statements(text: str) -> list[str]:
+    """The sentences, list items and table rows of ``text``; a row comes with the head of its table."""
+    blocks: list[str] = []
+    head, prev = "", ""
+    for line in text.splitlines():
+        s = line.strip()
+        if _TABLE_RULE_RE.match(line) and prev.startswith("|"):
+            head = prev
+        elif not s.startswith("|"):
+            head = ""
+        wrapped = (prev and s and not _NEW_BLOCK_RE.match(line) and prev[0] not in "|#{"
+                   and (s[0].islower() or len(prev) >= 60 and prev[-1] not in ".!?:;"))
+        if wrapped:
+            blocks[-1] += " " + s
+        elif s:
+            blocks.append(f"{head}\n{s}" if head and s != head else s)
+        prev = s
+    return [x for b in blocks for x in ([b] if b[0] in "|{" else _SENTENCE_END_RE.split(b))]
+
+
+def _evidence_text(quote: str, text: str) -> str:
+    """The statements of ``text`` that ``quote`` touches."""
+    nq, found = _norm_ws(quote), []
+    parts = _statements(text)
+    for first in range(len(parts)):
+        joined = ""
+        for last in range(first, len(parts)):
+            joined = _norm_ws(f"{joined} {parts[last].rsplit(chr(10), 1)[-1]}")
+            if nq in joined:
+                found = parts[first : last + 1]  # a later start gives fewer statements
+                break
+        else:
+            break
+    return "\n".join(found) or quote
+
+
+_RATE_UNITS = frozenset({"rpm", "fps", "dpi", "ppm"})  # units that `query` compares only with themselves
+
+
+def _is_unit(word: str) -> bool:
+    from .query import _resolve_unit
+
+    return bool(word) and (not _resolve_unit(word)[0].startswith("unit:") or word.lower() in _RATE_UNITS)
+
+
+def _measured(text: str) -> list[tuple[str, float, str]]:
+    """(number as written, number, the word after it) for each number in ``text``."""
+    return [(m.group(1), float(m.group(1)), m.group(2) or "") for m in _VALUE_UNIT_RE.finditer(_COMMA_NUM_RE.sub("", text))]
+
+
+def _wrong_unit(value: Any, unit: str, evidence: str) -> bool:
+    """Whether ``evidence`` gives ``value`` only in units that say something else than ``unit``. A number without
+    a unit that is known, such as a cell under a heading, says nothing about it."""
+    from .query import _resolve_unit, _to_si
+
+    dim = _resolve_unit(unit)[0]
+    said = _measured(f"{value}")
+    if not said or not _is_unit(unit):
+        return False
+    seen = False
+    for _raw, num, word in _measured(evidence):
+        its_dim = _resolve_unit(word)[0]
+        if not _is_unit(word):
+            if num == said[0][1]:
+                return False
+            continue
+        if its_dim == dim:
+            a, b = _to_si(num, word)[0], _to_si(said[0][1], unit)[0]
+            if abs(a - b) <= 1e-6 * max(abs(a), abs(b)):
+                return False
+        seen |= num == said[0][1] or its_dim == dim
+    return seen
+
+
+def _claim_number_missing(claim: str, evidence: str, context: str, window: str) -> str | None:
+    """A number of ``claim`` that its evidence does not have. One that measures nothing may be a name from nearby."""
+    plain = set(_NUM_RE.findall(_COMMA_NUM_RE.sub("", claim)))
+    for raw, _num, word in _measured(claim):
+        if raw not in plain and not _is_unit(word):  # "16th", "3D"
+            continue
+        if verify_numbers_in_text({"value": raw}, f"{evidence}\n{context}")[0]:
+            continue
+        if _is_unit(word) or not verify_numbers_in_text({"value": raw}, window)[0]:
+            return raw
+    return None
+
+
 def _verify_raw_items(
     items: list,
     *,
@@ -464,6 +578,7 @@ def _verify_raw_items(
 ) -> tuple[list[dict], list[dict]]:
     verified: list[dict] = []
     rejected: list[dict] = []
+    context = f"{doc_title} {section_path}"
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -479,25 +594,32 @@ def _verify_raw_items(
             rejected.append({"reason": "missing_required_field", "item": item})
             continue
 
-        # Match the verbatim quote against a specific verified passage to attach exact byte-range provenance
-        matched_p = None
-        for p in passages:
-            if verify_quote_in_text(quote, p["text"]):
-                matched_p = p
-                break
-        if matched_p is None and verify_quote_in_text(quote, combined):
-            matched_p = passages[0]
-        if matched_p is None:
+        def why_not(evidence: str) -> str:
+            """What is wrong with the fact when ``evidence`` is all that supports it, or nothing."""
+            named = {k: v for k, v in fields.items() if k in _NAME_FIELDS}  # designators, also from nearby
+            ok, bad = verify_numbers_in_text(named, combined, context)
+            if ok:
+                ok, bad = verify_numbers_in_text({k: v for k, v in fields.items() if k not in _NAME_FIELDS}, evidence)
+            bad = bad if not ok else _claim_number_missing(claim, evidence, context, combined)
+            if bad:
+                return f"number_not_in_source:{bad}"
+            unit = str(fields.get("unit") or "").strip()
+            return f"unit_not_in_source:{unit}" if _wrong_unit(fields.get("value", ""), unit, evidence) else ""
+
+        # The passages that hold the quote: one, or those it runs across
+        spans = [[p] for p in passages if verify_quote_in_text(quote, p["text"])]
+        if not spans and verify_quote_in_text(quote, combined):
+            runs = [passages[i:j] for i in range(len(passages)) for j in range(i + 2, len(passages) + 1)
+                    if verify_quote_in_text(quote, "\n\n".join(p["text"].strip() for p in passages[i:j]))]
+            spans = sorted(runs, key=len)[:1]
+        if not spans:
             rejected.append({"reason": "quote_not_found_in_source", "quote": quote, "claim": claim})
             continue
-
-        context = f"{doc_title} {section_path}"
-        nums_ok, bad_num = verify_numbers_in_text(fields, matched_p["text"], context)
-        if not nums_ok:
-            nums_ok, bad_num = verify_numbers_in_text(fields, combined, context)
-        if not nums_ok:
-            rejected.append({"reason": f"number_not_in_source:{bad_num}", "claim": claim, "fields": fields})
+        reasons = [why_not(_evidence_text(quote, "\n\n".join(p["text"].strip() for p in span))) for span in spans]
+        if all(reasons):
+            rejected.append({"reason": reasons[0], "claim": claim, "fields": fields})
             continue
+        span = spans[reasons.index("")]
 
         verified.append(
             {
@@ -508,18 +630,26 @@ def _verify_raw_items(
                 "fields": fields,
                 "evidence_quote": quote,
                 "provenance": {
-                    "uri": matched_p["uri"],
+                    **_place(span[0]),
                     "doc_title": doc_title,
                     "section_path": section_path,
-                    "line": int(matched_p.get("line") or 0),
-                    "offset": int(matched_p.get("offset") or 0),
-                    "length": int(matched_p.get("length") or 0),
-                    "sha256": matched_p.get("sha256", ""),
                     "status": "ok",
+                    **({"continues_in": [_place(p) for p in span[1:]]} if span[1:] else {}),
                 },
             }
         )
     return verified, rejected
+
+
+def _place(p: dict) -> dict:
+    """Where a passage is."""
+    return {
+        "uri": p["uri"],
+        "line": int(p.get("line") or 0),
+        "offset": int(p.get("offset") or 0),
+        "length": int(p.get("length") or 0),
+        "sha256": p.get("sha256", ""),
+    }
 
 
 def _uncovered_measurements(window_text: str, verified: list[dict]) -> list[str]:
@@ -552,100 +682,63 @@ def _extract_facts_from_section(
     kind_filter: str | None = None,
     max_window_chars: int = 1200,
     enable_coverage_followup: bool = True,
+    on_window=None,
 ) -> tuple[list[dict], list[dict]]:
     """Call the configured LLM across compact passage windows of ONE verified section and
     deterministically verify every fact.
 
-    Returns ``(verified_facts, rejected_facts)``.
+    Returns ``(verified_facts, rejected_facts)``. ``on_window(passages, facts, rejected, calls, error)`` is told
+    the outcome of each window as soon as it is known; ``error`` says why there was no usable answer.
     """
-    windows = _group_passage_windows(passages, max_window_chars=max_window_chars)
-    if not windows:
-        return [], []
-
     kind_hint = (
         f"Focus especially on `{kind_filter}` facts, but keep the schema exact.\n"
         if kind_filter and kind_filter != "all"
         else ""
     )
-
     all_verified: list[dict] = []
     all_rejected: list[dict] = []
-    seen_keys: set[tuple[str, str, str]] = set()
+    seen_keys: set[tuple[str, ...]] = set()
 
-    for win_idx, win_passages in enumerate(windows):
-        combined = "\n\n".join(p["text"].strip() for p in win_passages if p.get("text"))
-        if not combined.strip():
-            continue
-        user_msg = (
-            f"Document: {doc_title}\n"
-            f"Section: {section_path}\n"
-            f"{kind_hint}\n"
-            f"--- VERIFIED TEXT ---\n{combined}\n--- END ---"
-        )
-        raw = chat.complete(EXTRACT_SYSTEM, user_msg, max_tokens=16384)
+    for win_idx, win_passages in enumerate(_group_passage_windows(passages, max_window_chars=max_window_chars)):
+        combined = "\n\n".join(p["text"].strip() for p in win_passages)
+        win_v: list[dict] = []
+        win_r: list[dict] = []
+
+        def mine(request: str) -> None:
+            raw = chat.complete(EXTRACT_SYSTEM, f"Document: {doc_title}\nSection: {section_path}\n{request}\n"
+                                f"--- VERIFIED TEXT ---\n{combined}\n--- END ---", max_tokens=16384)
+            v, rej = _verify_raw_items(_parse_json_response(raw)["facts"], doc_title=doc_title, section_path=section_path,
+                                       passages=win_passages, combined=combined)
+            win_r.extend(rej)
+            for f in v:
+                if (dk := _fact_dedup_key(f)) not in seen_keys:
+                    seen_keys.add(dk)
+                    win_v.append(f)
+
+        calls, error, stop = 1, "", None
         try:
-            parsed = _parse_json_response(raw)
-        except Exception as exc:
-            trace_log.emit(
-                "facts.parse_error",
-                min_level=1,
-                section_path=section_path,
-                window=win_idx,
-                error=str(exc),
-                raw_preview=raw[:300],
-            )
-            all_rejected.append({"reason": f"json_parse_error: {exc}", "section_path": section_path})
-            continue
-
-        win_v, win_r = _verify_raw_items(
-            parsed.get("facts") or [],
-            doc_title=doc_title,
-            section_path=section_path,
-            passages=win_passages,
-            combined=combined,
-        )
-        all_rejected.extend(win_r)
-        for f in win_v:
-            dk = _fact_dedup_key(f)
-            if dk not in seen_keys:
-                seen_keys.add(dk)
-                all_verified.append(f)
-
-        # Deterministic coverage check: if >= 3 measured values in this window were missed, run one targeted follow-up
-        if enable_coverage_followup:
-            missing = _uncovered_measurements(combined, win_v)
+            mine(kind_hint)
+            # Deterministic coverage check: if >= 3 measured values in this window were missed, run one targeted follow-up
+            missing = _uncovered_measurements(combined, win_v) if enable_coverage_followup else []
             if len(missing) >= 3:
-                followup_msg = (
-                    f"Document: {doc_title}\n"
-                    f"Section: {section_path}\n"
-                    f"Extract atomic facts for these engineering specifications that were missed: "
-                    f"{', '.join(missing[:12])}.\n\n"
-                    f"--- VERIFIED TEXT ---\n{combined}\n--- END ---"
-                )
-                try:
-                    raw2 = chat.complete(EXTRACT_SYSTEM, followup_msg, max_tokens=16384)
-                    parsed2 = _parse_json_response(raw2)
-                    v2, r2 = _verify_raw_items(
-                        parsed2.get("facts") or [],
-                        doc_title=doc_title,
-                        section_path=section_path,
-                        passages=win_passages,
-                        combined=combined,
-                    )
-                    all_rejected.extend(r2)
-                    for f in v2:
-                        dk = _fact_dedup_key(f)
-                        if dk not in seen_keys:
-                            seen_keys.add(dk)
-                            all_verified.append(f)
-                except Exception as exc:
-                    trace_log.emit(
-                        "facts.followup_error",
-                        min_level=1,
-                        section_path=section_path,
-                        window=win_idx,
-                        error=str(exc),
-                    )
+                calls = 2
+                mine(f"Extract atomic facts for these engineering specifications that were missed: {', '.join(missing[:12])}.\n")
+        except ValueError as exc:  # no answer, or one that is no JSON; other errors are the caller's
+            trace_log.emit("facts.parse_error" if calls == 1 else "facts.followup_error", min_level=1,
+                           section_path=section_path, window=win_idx, error=str(exc))
+            if calls == 1:
+                error = f"json_parse_error: {exc}"
+                win_r.append({"reason": error, "section_path": section_path})
+        except Exception as exc:
+            if calls == 1:
+                raise
+            stop = exc  # the first answer still counts
+        all_verified += win_v
+        all_rejected += win_r
+        if on_window:
+            on_window(win_passages, win_v, win_r, calls, error)
+        if stop:
+            raise stop
     return all_verified, all_rejected
 
 
@@ -654,27 +747,67 @@ def _load_facts_state(db: Path, scope_name: str, *, reset: bool = False) -> dict
     if p.exists() and not reset:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except (OSError, json.JSONDecodeError):
-            pass
+        except (OSError, ValueError) as exc:
+            data, why = None, str(exc)
+        else:
+            why = "it is not a fact cursor"
+        if (isinstance(data, dict) and all(isinstance(data.get(k), list) for k in ("sections_done", "queue", "emitted"))
+                and all(isinstance(f, dict) for k in ("queue", "emitted") for f in data[k])):
+            return data
+        raise SystemExit(f"docmem: cannot read the saved facts of scope {scope_name!r}: {why}\n"
+                         f"The file is left as it is: {p}\n"
+                         "Restore it from a copy, or start over with `docmem next-fact --reset`, which keeps it as .bak")
     return {
         "scope": scope_name,
         "updated_at": _now_iso(),
         "sections_done": [],
+        "sections_failed": {},
         "queue": [],
         "emitted": [],
         "rejected_count": 0,
+        "rejected_reasons": {},
         "llm_calls": 0,
         "unavailable": [],
     }
 
 
-def _fact_dedup_key(f: dict) -> tuple[str, str, str]:
+def saved_facts(db: Path, scope_name: str) -> list[dict]:
+    """The verified facts of a scope as `docmem query` reads them, given out or still queued: one for each place that
+    states it. The id comes from what the fact says and where, so it stays when the fact is given out."""
+    path = facts_path(db, scope_name)
+    if not path.exists():
+        load_scope(db, scope_name)  # says so when there is no such scope
+        raise SystemExit(f"docmem: scope {scope_name!r} has no facts yet: {path}\n"
+                         f"Mine them with: docmem next-fact --db {db} --scope {scope_name}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("facts"), list):  # a list written by hand or by a tool
+            return data["facts"]
+    except (OSError, ValueError):
+        pass  # told by the next line
+    state = _load_facts_state(db, scope_name)
+    out: dict[str, dict] = {}
+    for f in state["emitted"] + state["queue"]:
+        for prov in [f.get("provenance") or {}, *(f.get("also_in") or [])]:
+            says = (f.get("kind"), f.get("subject"), f.get("claim"), f.get("scope_tag"), json.dumps(f.get("fields"), sort_keys=True))
+            sid = "S" + hashlib.sha1(repr((prov.get("uri"), prov.get("sha256"), *says)).encode()).hexdigest()[:10]
+            out.setdefault(sid, {
+                **{k: f.get(k) for k in ("kind", "subject", "claim", "fields", "scope_tag")},
+                "id": sid,
+                "uri": prov.get("uri"),
+                "line": prov.get("line"),
+                "doc": prov.get("doc_title"),
+                "passages_sha256": [p.get("sha256") or "" for p in (prov, *(prov.get("continues_in") or []))],
+            })
+    return list(out.values())
+
+
+def _fact_dedup_key(f: dict) -> tuple[str, ...]:
     return (
         str(f.get("kind") or "").lower(),
         str(f.get("subject") or "").strip().lower(),
         _norm_ws(str(f.get("claim") or "")),
+        _norm_ws(str(f.get("scope_tag") or "common")),
     )
 
 
@@ -698,7 +831,12 @@ async def next_fact(
     (e.g. ``"P-series datasheet › Variants"``) are mined, and only their queued facts are returned.
 
     ``variants`` (product names) tags each returned fact with the variant its section, document or folder
-    names (``variant_tag``); ``only_variant`` returns only facts tagged with that variant or ``common``."""
+    names (``variant_tag``); ``only_variant`` returns only facts tagged with that variant or ``common``.
+
+    Each window of text is saved when it is done. Text that could not be read, or for which the model gave no usable
+    answer, stays open: later calls try it again, after everything unread. ``done`` turns true when each such section
+    has failed twice, and ``incomplete`` names them. When the model cannot be reached, facts already found are
+    returned with an ``error``; without any the error is raised."""
     if batch < 1:
         raise ValueError("batch must be >= 1")
     scope = load_scope(kb.root, scope_name)
@@ -722,59 +860,64 @@ async def next_fact(
 
     lock = FileLock(str(facts_path(kb.root, scope_name).with_suffix(".lock")))
     with lock:
+        path = facts_path(kb.root, scope_name)
         state = _load_facts_state(kb.root, scope_name, reset=reset)
-        done_set = set(state.get("sections_done") or [])
-        seen_keys = {_fact_dedup_key(f) for f in (state.get("emitted") or []) + (state.get("queue") or [])}
+        if reset and path.exists():
+            path.replace(path.with_suffix(".json.bak"))
+        failed: dict[str, dict] = state.setdefault("sections_failed", {})  # section -> why, tries, passages done
+        reasons: dict[str, int] = state.setdefault("rejected_reasons", {})
+        if "cursor" not in state:  # an older version gave up on what it could not read
+            lost = {u.get("section_path") for u in state.get("unavailable") or []}
+            state["sections_done"] = [s for s in state["sections_done"] if sec_nodes.get(s, {}).get("path") not in lost]
+            state["cursor"] = 2
+        done_set = set(state["sections_done"])
+        known = {_fact_dedup_key(f): f for f in state["emitted"] + state["queue"]}
 
         prefixes = [p.strip() for p in (section_prefixes or []) if p and p.strip()]
 
-        def in_target(path: str) -> bool:
-            return not prefixes or any(str(path or "").startswith(p) for p in prefixes)
+        def in_target(sec_path: str) -> bool:
+            return not prefixes or any(str(sec_path or "").startswith(p) for p in prefixes)
 
         def matches(f: dict) -> bool:
             f_path = (f.get("provenance") or {}).get("section_path") or ""
             v_ok = not only_variant or f.get("scope_tag", "common") in ("common", only_variant)
             return (kind == "all" or f.get("kind") == kind) and in_target(f_path) and v_ok
 
-        def pop_matching(limit: int) -> list[dict]:
-            picked_now: list[dict] = []
-            remaining: list[dict] = []
-            if variants:
-                apply_variant_tags(state["queue"], variants)
-            for f in state["queue"]:
-                if len(picked_now) < limit and matches(f):
-                    picked_now.append(f)
-                else:
-                    remaining.append(f)
-            state["queue"] = remaining
-            return picked_now
+        def open_sections() -> list[str]:
+            """What this call may still mine: unread sections first, then those that failed, the least tried first."""
+            rest = [s for s in ordered_secs if s not in done_set and in_target(sec_nodes.get(s, {}).get("path"))]
+            return sorted(rest, key=lambda s: failed.get(s, {}).get("tries", 0))
 
-        picked = pop_matching(batch)
-        mined_now = 0
-        while len(picked) < batch and mined_now < max_sections_per_call:
-            unread = [sid for sid in ordered_secs if sid not in done_set
-                      and in_target(str(sec_nodes.get(sid, {}).get("path") or ""))]
-            if not unread:
+        def save() -> None:
+            state["updated_at"] = _now_iso()
+            _write_private_json(path, state)
+
+        if variants:
+            state["queue"] = _split_by_variant(state["queue"], variants)
+        ready = sum(map(matches, state["queue"]))
+        error = None
+        tried: set[str] = set()
+        while ready < batch and len(tried) < max_sections_per_call:
+            sid = next((s for s in open_sections() if s not in tried), None)
+            if sid is None:
                 break
-            sid = unread[0]
-            done_set.add(sid)
-            state["sections_done"].append(sid)
-            mined_now += 1
+            tried.add(sid)
+            sec_path = str(sec_nodes.get(sid, {}).get("path") or "")
+            doc_title = doc_title_by_id.get(sec_to_doc.get(sid, ""), sec_path.split(" › ")[0] if sec_path else "")
+            before = failed.get(sid, {})
+            mined: list[str] = list(before.get("passages_done") or [])
+            why: list[str] = []
 
-            sec = sec_nodes.get(sid, {})
-            sec_path = str(sec.get("path") or "")
-            doc_id = sec_to_doc.get(sid, "")
-            doc_title = doc_title_by_id.get(doc_id, sec_path.split(" › ")[0] if sec_path else "")
-
-            p_edges = kb.edges(rels=["section"], dst=[sid], src_type="DocPassage")
-            pids = [str(p) for p, _, _, _ in p_edges]
-            if not pids:
-                continue
-            p_nodes = [store.node_props(n) for n in await kb.get_nodes(pids)]
+            pids = [str(p) for p, _, _, _ in kb.edges(rels=["section"], dst=[sid], src_type="DocPassage")]
+            p_nodes = [store.node_props(n) for n in await kb.get_nodes(pids)] if pids else []
             p_nodes.sort(key=lambda n: int(n.get("offset") or 0))
-
-            verified_passages: list[dict] = []
+            uris = {str(pn.get("name") or "") for pn in p_nodes}
+            state["unavailable"] = [u for u in state.get("unavailable") or []
+                                    if not (u.get("section_path") == sec_path and u.get("uri") in uris)]
+            passages: list[dict] = []
             for pn in p_nodes:
+                if str(pn["id"]) in mined:
+                    continue
                 uri = str(pn.get("name") or "")
                 text, status = sources.read_span(
                     uri,
@@ -785,69 +928,83 @@ async def next_fact(
                     doc_sha256=pn.get("doc_sha256") or None,
                     title=doc_title or None,
                 )
-                if status == "ok" and text.strip():
-                    verified_passages.append(
-                        {
-                            "id": str(pn["id"]),
-                            "uri": uri,
-                            "offset": int(pn.get("offset") or 0),
-                            "length": int(pn.get("length") or 0),
-                            "line": int(pn.get("line") or 0),
-                            "sha256": pn.get("sha256", ""),
-                            "text": text,
-                        }
-                    )
-                elif status != "ok":
+                if status != "ok":
                     state["unavailable"].append({"uri": uri, "section_path": sec_path, "status": status})
-
-            if not verified_passages:
-                continue
+                    why.append(f"source {status}: {uri}")
+                elif text.strip():
+                    passages.append({**pn, "uri": uri, "text": text})
 
             t0 = time.perf_counter()
-            v_facts, rej = _extract_facts_from_section(
-                chat,
-                doc_title=doc_title,
-                section_path=sec_path,
-                passages=verified_passages,
-                kind_filter=kind,
-            )
-            state["llm_calls"] = int(state.get("llm_calls") or 0) + 1
-            state["rejected_count"] = int(state.get("rejected_count") or 0) + len(rej)
             added = 0
-            for f in v_facts:
-                dk = _fact_dedup_key(f)
-                if dk not in seen_keys:
-                    seen_keys.add(dk)
+
+            def on_window(win: list[dict], found: list[dict], rejected: list[dict], calls: int, bad: str) -> None:
+                nonlocal added, ready
+                state["llm_calls"] = int(state.get("llm_calls") or 0) + calls
+                state["rejected_count"] = int(state.get("rejected_count") or 0) + len(rejected)
+                for rej in rejected:
+                    reason = rej["reason"].split(":", 1)[0]
+                    reasons[reason] = reasons.get(reason, 0) + 1
+                if variants:
+                    apply_variant_tags(found, variants)
+                for f in found:
+                    if first := known.get(_fact_dedup_key(f)):
+                        places = [first.get("provenance") or {}, *first.get("also_in", [])]
+                        if f["provenance"]["uri"] not in [p.get("uri") for p in places]:  # another document says it too
+                            first.setdefault("also_in", []).append(f["provenance"])
+                        continue
+                    known[_fact_dedup_key(f)] = f
                     state["queue"].append(f)
                     added += 1
+                    ready += matches(f)
+                if bad:
+                    why.append(bad)
+                else:
+                    mined.extend(str(p["id"]) for p in win)
+                    failed[sid] = {**before, "why": "interrupted", "passages_done": mined}
+                    save()
+                trace_log.emit("facts.mine_window", min_level=1, scope=scope_name, section_path=sec_path, passages=len(win),
+                               verified=len(found), rejected=len(rejected), calls=calls, error=bad,
+                               rejected_reasons=[r["reason"] for r in rejected[:5]])
 
-            trace_log.emit(
-                "facts.mine_section",
-                min_level=1,
-                scope=scope_name,
-                section_path=sec_path,
-                passages_ok=len(verified_passages),
-                verified=added,
-                rejected=len(rej),
-                rejected_reasons=[r.get("reason") for r in rej[:5]],
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
-            need = batch - len(picked)
-            if need > 0:
-                picked.extend(pop_matching(need))
+            try:
+                _extract_facts_from_section(chat, doc_title=doc_title, section_path=sec_path, passages=passages,
+                                            kind_filter=kind, on_window=on_window)
+            except (Exception, SystemExit) as exc:  # the model cannot be reached: what is found so far is kept
+                error = exc
+                why.append(f"model error: {exc}")
+            if why:
+                # an error of the model says nothing about this section, so it does not count as a try of it
+                failed[sid] = {"tries": before.get("tries", 0) + (error is None), "why": why[0][:300], "passages_done": mined,
+                               "path": sec_path}
+            else:
+                failed.pop(sid, None)
+                done_set.add(sid)
+                state["sections_done"].append(sid)
+            save()
+            if passages:
+                trace_log.emit("facts.mine_section", min_level=1, scope=scope_name, section_path=sec_path,
+                               passages_ok=len(passages), verified=added, incomplete=why[:1],
+                               duration_ms=round((time.perf_counter() - t0) * 1000, 1))
+            if error is not None:
+                if not ready:
+                    raise error
+                break
 
+        picked = [f for f in state["queue"] if matches(f)][:batch]
+        given = set(map(id, picked))
+        state["queue"] = [f for f in state["queue"] if id(f) not in given]
         for f in picked:
             f["fact_id"] = f"F{len(state['emitted']) + 1}"
             state["emitted"].append(f)
-        state["updated_at"] = _now_iso()
-        _write_private_json(facts_path(kb.root, scope_name), state)
+        save()
 
         # Only work this call could still return counts: sections outside --section and queued facts of
         # another kind or variant are left for other calls, so they must not keep `done` false.
-        remaining_secs = sum(1 for sid in ordered_secs if sid not in done_set
-                             and in_target(str(sec_nodes.get(sid, {}).get("path") or "")))
-        remaining_queued = sum(1 for f in state["queue"] if matches(f))
-        done = (not picked) and (remaining_secs == 0) and (remaining_queued == 0)
+        still_open = open_sections()
+        incomplete = [{"section": failed[s].get("path") or sec_nodes[s].get("path"), "why": failed[s].get("why")}
+                      for s in still_open if s in failed]
+        remaining_queued = sum(map(matches, state["queue"]))
+        done = not picked and not remaining_queued and all(failed.get(s, {}).get("tries", 0) >= 2 for s in still_open)
         trace_log.emit(
             "facts.emit",
             min_level=1,
@@ -855,7 +1012,8 @@ async def next_fact(
             kind=kind,
             returned=len(picked),
             done=done,
-            remaining_sections=remaining_secs,
+            remaining_sections=len(still_open),
+            incomplete_sections=len(incomplete),
             remaining_queued=remaining_queued,
             total_emitted=len(state["emitted"]),
             total_rejected=state["rejected_count"],
@@ -865,12 +1023,15 @@ async def next_fact(
             "kind": kind,
             "done": done,
             "facts": picked,
+            "incomplete": incomplete,
+            **({"error": f"the model could not be reached: {error}"} if error is not None else {}),
             "progress": {
                 "sections_mined": len(done_set),
                 "sections_total": len(ordered_secs),
                 "queued_facts": len(state["queue"]),
                 "emitted_facts": len(state["emitted"]),
                 "rejected_facts": state["rejected_count"],
+                "rejected_reasons": reasons,
                 "llm_calls": state["llm_calls"],
             },
         }
@@ -1017,7 +1178,7 @@ def scope_main(argv=None) -> None:
         return
     if a.cmd == "delete":
         removed = []
-        for p in (scope_path(a.db, a.name), facts_path(a.db, a.name)):
+        for p in (scope_path(a.db, a.name), facts_path(a.db, a.name), facts_path(a.db, a.name).with_suffix(".json.bak")):
             if p.exists():
                 p.unlink()
                 removed.append(str(p))
@@ -1062,7 +1223,7 @@ def next_fact_main(argv=None) -> None:
     ap.add_argument("--kind", choices=("all",) + FACT_KINDS, default="all", help="filter by fact kind")
     ap.add_argument("--batch", type=int, default=1, help="number of facts to return (default: 1)")
     ap.add_argument("--max-sections", type=int, default=5, help="max unread sections to mine in one call")
-    ap.add_argument("--reset", action="store_true", help="reset the fact cursor and start from the first section")
+    ap.add_argument("--reset", action="store_true", help="start over from the first section; the old facts are kept in a .bak file")
     ap.add_argument("--section", action="append", default=[], metavar="PATH_PREFIX",
                     help="only mine/return facts from sections whose path starts with this prefix "
                          "(repeatable), e.g. --section \"P-series datasheet › Variants\"")
@@ -1117,11 +1278,17 @@ def next_fact_main(argv=None) -> None:
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
+    if res.get("error"):
+        print(f"docmem next-fact: {res['error']}", file=sys.stderr)
+    for x in res["incomplete"][:10]:
+        print(f"docmem next-fact: not mined yet: {x['section']} ({x['why']})", file=sys.stderr)
+    if len(res["incomplete"]) > 10:
+        print(f"docmem next-fact: and {len(res['incomplete']) - 10} more sections (--json lists them)", file=sys.stderr)
     if not res["facts"]:
         p = res["progress"]
         print(
             f"No more matching facts in scope '{res['scope']}' (done={res['done']}, "
-            f"sections={p['sections_mined']}/{p['sections_total']}, emitted={p['emitted_facts']}, rejected={p['rejected_facts']})."
+            f"sections={p['sections_mined']}/{p['sections_total']}, incomplete={len(res['incomplete'])}, emitted={p['emitted_facts']}, rejected={p['rejected_facts']})."
         )
         return
     for f in res["facts"]:
@@ -1132,6 +1299,8 @@ def next_fact_main(argv=None) -> None:
             print(f"Fields: {json.dumps(f['fields'], ensure_ascii=False)}")
         print(f"Quote:  \"{f['evidence_quote']}\"")
         print(f"Source: {prov['section_path']} (line {prov['line']}) [{prov['status']}] | {prov['uri']}")
+        for other in f.get("also_in") or []:
+            print(f"Also:   {other['section_path']} (line {other['line']}) | {other['uri']}")
     p = res["progress"]
     print(
         f"Progress: sections {p['sections_mined']}/{p['sections_total']} | "

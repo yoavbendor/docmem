@@ -1038,7 +1038,11 @@ docmem next-fact --db "$KB" --scope apollo_11_13 --batch 3 --llm gemma-gpu
 docmem next-fact --db "$KB" --scope apollo_11_13 --export-kg apollo_kg.json
 ```
 
-Every emitted fact is deterministically verified against the `[status: ok]` source passage (verbatim quote + numeric values including SI metric scaling); hallucinated claims are rejected and logged to `DOCMEM_TRACE` before ever reaching the modeling agent.
+Every emitted fact is checked without a model: the quote must be in a `[status: ok]` source passage, and the values and units of the fact must be in the sentence or table row of that quote (SI scaling included). What fails is rejected, counted by reason (`rejected_reasons`) and logged to `DOCMEM_TRACE`. The check cannot tell whether a value belongs to the named component when one sentence gives values of two.
+
+The cursor is saved after each window of text. Text that cannot be read, or for which the model gives no usable answer, is tried again by later calls and listed as `incomplete`; `done` with an empty `incomplete` means that everything was mined. If the model cannot be reached, the facts found so far are kept. A damaged cursor file stops the command; `--reset` starts over and keeps the old file as `.bak`.
+
+A cursor made by an older version may have gaps: it gave up on a section when the answer was no JSON, and did not say so. Mine such a scope again with `--reset`. The mined facts can be asked with `docmem query --scope <name>` ([docs/MAP.md](docs/MAP.md#symbolic-queries-docmem-query)).
 
 Run the Apollo 11 & 13 scoped modeling benchmark (15 Wikipedia articles including distractor missions Apollo 1/8/10/12/15/17) with:
 
