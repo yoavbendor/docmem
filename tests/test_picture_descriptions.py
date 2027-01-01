@@ -147,9 +147,7 @@ def test_a_dead_server_is_not_asked_for_every_picture(doc, tmp_path):
 
 
 def test_a_refused_login_stops_the_scan(doc, tmp_path):
-    import httpx
-
-    response = httpx.Response(401, request=httpx.Request("POST", "http://x"))
+    response = SimpleNamespace(status_code=401, headers={}, request=None)
     model = Model(lambda n: anthropic.AuthenticationError("no", response=response, body=None))
     with pytest.raises(SystemExit, match="login"):
         recs(doc, describer(tmp_path, model))
