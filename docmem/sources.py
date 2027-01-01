@@ -203,7 +203,7 @@ def converted(extractor: str | None) -> bool:
     """Whether offsets in a file:// document count in the text ``extractor`` makes from it, not in the file."""
     from . import readers
 
-    return extractor in STRUCTURED_LOCAL or (bool(extractor) and readers.get(extractor) is not None)
+    return extractor in STRUCTURED_LOCAL or (bool(extractor) and (readers.get(extractor) is not None or readers.outdated(extractor)))
 
 
 def revision_wikitext(uri: str, doc_sha256: str | None = None):

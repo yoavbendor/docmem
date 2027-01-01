@@ -20,7 +20,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import PROTOCOL, images, store
+from . import PROTOCOL, images, readers, store
 from .keywords import KeywordIndex
 from .store import log
 
@@ -36,11 +36,12 @@ DOC_TYPES = ("DocFile", "DocSection", "DocPassage", "DocSummary", "DocGap")
 
 async def stored_files(graph) -> dict[str, str]:
     """{DocFile id: sha256} of every document in the store, with a blank hash for one whose passages were written
-    but not its file: the run was cut off between the two."""
+    but not its file (the run was cut off between the two) or by another version of their reader."""
     DocFile = store.models()[0]
     files, _ = await graph.get_filtered_graph_data([{"type": ["DocFile"]}])
     stored = {i: props.get("sha256", "") for i, props in files}
-    for uri in graph.names("DocPassage") - {props["name"] for _, props in files}:
+    old = set().union(*(uris for e, uris in graph.extractors().items() if readers.outdated(e)))
+    for uri in graph.names("DocPassage") - {props["name"] for _, props in files} | old:
         cut = DocFile(name=uri, key=store.key("file", uri), title="", sha256="", size=0, mtime=0)
         stored[cut.id] = ""
     return stored
@@ -71,7 +72,8 @@ async def plan_doc(graph, doc: dict, sections: list[dict], passages: list[dict],
     # a blank hash, or passages without a file: a run was cut off while it wrote this document, so what is stored
     # may lack vectors or keywords
     force = force or bool(old_pas if old_file is None else not old_file.get("sha256"))
-    unchanged = bool(old_file) and old_file.get("sha256") == doc["sha256"] and not force
+    unchanged = (bool(old_file) and old_file.get("sha256") == doc["sha256"] and not force
+                 and not any(readers.outdated(p.get("extractor")) for p in old_pas.values()))
     if unchanged and not gap_paths:
         st["docs_unchanged"] += 1
         return None

@@ -233,16 +233,27 @@ class WikiImages:
 # ---------------------------------------------------------------- the index
 
 
-def nodes(doc: dict, found: list[dict]) -> list:
-    """The DocImage nodes of a document's image records."""
+DESCRIBED = "AI description: "  # what follows in an alt text was written by a model, not by the document's author
+
+
+def nodes(doc: dict, found: list[dict], stored: dict[str, dict] | None = None) -> list:
+    """The DocImage nodes of a document's image records. A model's description is kept in the alt text, marked; a record
+    without one keeps the description that ``stored`` has of the same picture of the same file."""
     DocImage, out, seen = store.models()[8], [], {}
     for r in found:
         path = " › ".join(r["path"])
         n = seen[path, r["source"]] = seen.get((path, r["source"]), -1) + 1
         about = {k: r[k] for k in DocImage.model_fields.keys() & r.keys() if k not in ("path", "name", "key")}
         said = r.get("caption") or r.get("alt") or r.get("nearby") or describe(r)
-        out.append(DocImage(**about, name=doc["uri"], key=store.key("image", doc["uri"], path, r["source"], n), path=path,
-                            embed_text=f"{path}\n\n{said}"))
+        x = DocImage(**about, name=doc["uri"], key=store.key("image", doc["uri"], path, r["source"], n), path=path)
+        shows, old = r.get("description") or "", (stored or {}).get(x.id) or {}
+        if not shows and x.hash and old.get("hash") == x.hash:
+            shows = (old.get("alt") or "").partition(DESCRIBED)[2]
+        if shows:
+            x.alt = f"{x.alt} {DESCRIBED}{shows}".strip()
+            said = "\n".join(dict.fromkeys(s for s in (said, shows) if s))
+        x.embed_text = f"{path}\n\n{said}"
+        out.append(x)
     return out
 
 
@@ -253,7 +264,7 @@ def describe(image: dict) -> str:
 def plan(doc: dict, found: list[dict], stored: dict[str, dict], force: bool = False) -> tuple[list, list, list[str]]:
     """(images to embed, images to write with the vector they have, ids to delete), given what the index holds of the
     document's images. Compared row by row, so whatever an interrupted run left is put right."""
-    embed, keep, now = [], [], nodes(doc, found)
+    embed, keep, now = [], [], nodes(doc, found, stored)
     for x in now:
         old = stored.get(x.id)
         same = {k: getattr(x, k) == old.get(k) for k in type(x).model_fields if k in old} if old else {}

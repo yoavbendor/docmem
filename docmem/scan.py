@@ -230,10 +230,12 @@ def yaml_context(data: bytes):
     return at
 
 
-def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), text: bool = False, reader=None):
+def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), text: bool = False, reader=None,
+              image_describer=None):
     """Scan one file. ``reader`` (a ``docmem.readers.Reader``) renders a non-markdown format to markdown first. ``text`` (code and text files, see iter_files; any file whose suffix is not a markdown one)
     cuts it with no heading detection, so its one section is the file: passages carry the path [parent/file name]
-    and the file has no links. A YAML file's passages also carry the names of their enclosing nodes."""
+    and the file has no links. A YAML file's passages also carry the names of their enclosing nodes.
+    ``image_describer`` (a ``docmem.vision.Describer``) describes the pictures a reader reports."""
     if reader is not None and not text:
         from .readers import render_file, render_with_pictures
         images = None
@@ -244,6 +246,10 @@ def scan_file(path: Path, target_words: int, max_words: int, id_patterns=(), tex
                 raise
             raw, md = render_file(path, reader)
             print(f"docmem scan: no pictures of {path}: {type(e).__name__}: {e}", file=sys.stderr)
+        if image_describer is not None and images:
+            from .readers import describe_picture_records
+
+            images = describe_picture_records(raw, path, reader, images, image_describer)
         doc = {"uri": path.resolve().as_uri(), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
                "mtime": path.stat().st_mtime, "title": None, "format": path.suffix.lower(), "extractor": reader.name}
         links = markdown_links(md, doc["uri"], id_patterns) if reader.links else []
@@ -404,6 +410,11 @@ def main(argv=None):
     ap.add_argument("--reader", action="append", default=[], metavar="NAME",
                     help="also scan the files this reader handles (repeatable; `all` = every reader), e.g. html, pdf, "
                          "rst; see --list-readers. A suffix given to --ext stays plain text.")
+    ap.add_argument("--describe-images", action="store_true",
+                    help="let a vision model describe the pictures of Word, PDF and Visio files, so that `docmem images` "
+                         "finds them by what they show. Sends each picture, its caption and the text around it, and the file's name to the "
+                         "model's server")
+    ap.add_argument("--vision-model", default=None, help="the model for --describe-images (default: ANTHROPIC_MODEL or DOCMEM_VISION_MODEL)")
     ap.add_argument("--list-readers", action="store_true", help="list the registered readers and exit")
     a = ap.parse_args(argv)
     from . import readers as readers_mod
@@ -412,6 +423,15 @@ def main(argv=None):
             print(f"{r.short:8} {r.name:18} {' '.join(r.suffixes):22} {r.description}")
         return
     use_readers = readers_mod.select(a.reader)
+    describer = None
+    if a.describe_images:
+        if not any(r.picture for r in use_readers):
+            ap.error("--describe-images needs a reader that has pictures: --reader visio, docx, pdf or all")
+        from .vision import Describer, build_vision_chat
+        try:
+            describer = Describer(build_vision_chat(vision_model=a.vision_model))
+        except RuntimeError as e:
+            raise SystemExit(f"docmem scan: {e}") from None
     for pattern in a.id_pattern:
         try:
             re.compile(pattern)
@@ -430,7 +450,8 @@ def main(argv=None):
         if is_text(f, exts, a.name):
             recs = scan_file(f, a.target_words, a.max_words, text=True)
         elif reader is not None:
-            recs = scan_file(f, a.target_words, a.max_words, a.id_pattern, reader=reader)
+            recs = scan_file(f, a.target_words, a.max_words, a.id_pattern, reader=reader,
+                             image_describer=describer if reader.picture else None)
         else:
             recs = scan_file(f, a.target_words, a.max_words, a.id_pattern)
         uris.append(f.resolve().as_uri())  # a file that cannot be read still exists: --prune keeps what is indexed
@@ -445,6 +466,8 @@ def main(argv=None):
     out.write(json.dumps({"type": "scan_end", "roots": [Path(r).resolve().as_uri() for r in a.roots],
                           "uris": uris}) + "\n")
     out.flush()
+    if describer:
+        print(f"docmem scan: {describer.summary()}", file=sys.stderr)
     if unread:
         print(f"docmem scan: {len(unread)} of {len(uris)} files could not be read", file=sys.stderr)
 
